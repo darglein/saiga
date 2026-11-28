@@ -32,6 +32,8 @@ struct ChunkInputs
     const std::vector<std::shared_ptr<const SiteContent>>* sites = nullptr;
     // An open-world space has a height map; an enclosed space has none (heights null, tier-1 y = 0)
     bool openWorld = true;
+    // S27d: the oldest placement version this build generates (Generator::retirement; asserted)
+    uint16_t callableFrom = 1;
 };
 
 // The base spacing of the chunk heights: 1 m or 2 m (a template's baseSpacing 1, else 2)

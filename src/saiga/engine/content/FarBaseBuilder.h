@@ -17,6 +17,7 @@
 #include "saiga/export.h"
 
 #include <cstdint>
+#include <map>
 #include <vector>
 
 namespace Saiga
@@ -24,6 +25,12 @@ namespace Saiga
 namespace Engine
 {
 struct SpaceGeneration;
+
+// S27d (H16): the instances of retired chunks of a node by chunk index (in the node, row-major) as a streaming client
+// received them in a RegionSnapshot (bit 2: at least the counters below keptCount(v, slot, L), in (slot, counter)
+// order). A retired chunk without an entry takes the space's stored base, else (a callable version on the host, before
+// its conversion) the generator
+using FarRetiredBases = std::map<int32_t, std::vector<TierOneInstance>>;
 
 class SAIGA_ENGINE_API FarBaseBuilder
 {
@@ -48,15 +55,16 @@ class SAIGA_ENGINE_API FarBaseBuilder
     // The number of 4 x 4 blocks per side of a node's chunk range
     static int32_t blocksX(const RegionId& node, int32_t sizeChunks);
     static int32_t blocksZ(const RegionId& node, int32_t sizeChunks);
-    // One block's chunks (pool job): versions per chunk of the node, parent null for the direct path
+    // One block's chunks (pool job): versions per chunk of the node, parent null for the direct path; retired: the
+    // received instances of retired chunks (S27d; null: none)
     static Block buildBlock(const SpaceGeneration& space, const RegionId& node, const std::vector<uint16_t>& versions,
-                            const FarBase* parent, int32_t bx, int32_t bz);
+                            const FarBase* parent, int32_t bx, int32_t bz, const FarRetiredBases* retired = nullptr);
     // The base of the node from its blocks (any order)
     static FarBase assemble(const SpaceGeneration& space, const RegionId& node, const std::vector<uint16_t>& versions,
                             uint64_t key, std::vector<Block> blocks);
     // The whole build in the calling thread (tests, the hash file)
     static FarBase build(const SpaceGeneration& space, const RegionId& node, const std::vector<VersionRun>& runs,
-                         uint64_t farHash, const FarBase* parent);
+                         uint64_t farHash, const FarBase* parent, const FarRetiredBases* retired = nullptr);
     // The hash of a base's content (the hash file's far block): the node, per chunk its version and its instances
     static uint64_t contentHash(const FarBase& base);
 };

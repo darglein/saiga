@@ -19,6 +19,7 @@ bool evaluateCandidate(const ChunkInputs& in, const ChunkId& chunk, uint16_t ver
                        const ChunkBase* base, TierOneInstance& out)
 {
     const Generator& g = *in.generator;
+    SAIGA_ASSERT(version >= in.callableFrom, "a candidate of a placement version this build no longer generates");
     Candidate c;
     if (!g.candidate(version, *in.plan, chunk, slot, counter, c)) return false;
     if (c.x < 0 || c.z < 0 || c.x >= 65536 || c.z >= 65536)

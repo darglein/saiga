@@ -1,0 +1,107 @@
+/**
+ * Copyright (c) 2021 Darius Rückert
+ * Licensed under the MIT License.
+ * See LICENSE file for more information.
+ */
+
+#include "saiga/engine/content/StoredBases.h"
+
+#include "saiga/core/util/assert.h"
+#include "saiga/engine/content/StoredBaseCodec.h"
+
+namespace Saiga
+{
+namespace Engine
+{
+std::optional<StoredBase> StoredBases::find(const ChunkId& chunk) const
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    auto it = byChunk.find(chunk);
+    if (it == byChunk.end()) return std::nullopt;
+    return it->second;
+}
+
+bool StoredBases::has(const ChunkId& chunk) const
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    return byChunk.count(chunk) != 0;
+}
+
+bool StoredBases::placement(const ChunkId& chunk, uint16_t version, ChunkPlacement& out) const
+{
+    std::shared_ptr<const std::vector<uint8_t>> frame;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        auto it = byChunk.find(chunk);
+        if (it == byChunk.end() || it->second.version != version) return false;
+        frame = it->second.frame;
+    }
+    std::string error;
+    if (!decompressStoredBase(frame->data(), frame->size(), chunk, out, error))
+        SAIGA_EXIT_ERROR("the stored base of chunk (" + std::to_string(chunk.space) + ", " + std::to_string(chunk.x) +
+                         ", " + std::to_string(chunk.z) + "): " + error);
+    return true;
+}
+
+size_t StoredBases::count() const
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    return byChunk.size();
+}
+
+uint64_t StoredBases::bytes() const
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    return totalBytes;
+}
+
+StoredBases::Map StoredBases::all() const
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    return byChunk;
+}
+
+void StoredBases::set(const ChunkId& chunk, StoredBase base)
+{
+    SAIGA_ASSERT(base.frame, "StoredBases::set: no frame");
+    std::lock_guard<std::mutex> lock(mutex);
+    auto it = byChunk.find(chunk);
+    if (it != byChunk.end()) totalBytes -= it->second.frame->size();
+    totalBytes += base.frame->size();
+    byChunk[chunk] = std::move(base);
+}
+
+void StoredBases::erase(const ChunkId& chunk)
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    auto it = byChunk.find(chunk);
+    if (it == byChunk.end()) return;
+    totalBytes -= it->second.frame->size();
+    byChunk.erase(it);
+}
+
+void StoredBases::clear()
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    byChunk.clear();
+    totalBytes = 0;
+}
+
+void StoredBases::replace(Map entries)
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    byChunk    = std::move(entries);
+    totalBytes = 0;
+    for (const auto& kv : byChunk) totalBytes += kv.second.frame->size();
+}
+
+StoredBase makeStoredBase(const ChunkPlacement& placement)
+{
+    StoredBase b;
+    b.version = placement.placementVersion;
+    b.frame   = compressStoredBase(placement);
+    return b;
+}
+
+}  // namespace Engine
+}  // namespace Saiga
