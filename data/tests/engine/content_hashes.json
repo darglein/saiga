@@ -214,6 +214,113 @@
         }
       },
       "seed": "12345"
+    },
+    {
+      "chunks": {
+        "0:0:0": {
+          "grass": "0x4f5937440dd3e620",
+          "heights": "0xf36450c4044170a3",
+          "stamps": "0xdb8986f0691576b6",
+          "statics": "0x9bd5e65337003011",
+          "tier1": "0x1fc133e74d2e55ab",
+          "total": "0xaeafef00e96c0488"
+        },
+        "0:117:3": {
+          "grass": "0x4938470d09c462fa",
+          "heights": "0x16ade3074a8a45d9",
+          "stamps": "0xdb8986f0691576b6",
+          "statics": "0x9bd5e65337003011",
+          "tier1": "0xa8b7c3054a5103d6",
+          "total": "0x7de7a1a3e1d298c5"
+        },
+        "0:127:127": {
+          "grass": "0xeafc8f4e1d286eb1",
+          "heights": "0xa9ce2abedfb4f4d3",
+          "stamps": "0xdb8986f0691576b6",
+          "statics": "0x9bd5e65337003011",
+          "tier1": "0x7fe7baf7744bcd4f",
+          "total": "0x49c4590a88a1aad1"
+        },
+        "0:4:5": {
+          "grass": "0x10ce2ddce3492280",
+          "heights": "0x5261fc111f43690a",
+          "stamps": "0xad4f01d5d957599c",
+          "statics": "0xc15d7313e58e3145",
+          "tier1": "0x02ae10247455e1a9",
+          "total": "0xb3112ec369cc3c10"
+        },
+        "0:5:5": {
+          "grass": "0xbff518857c00209c",
+          "heights": "0x615b494a9cba5e94",
+          "stamps": "0xdb8986f0691576b6",
+          "statics": "0x9bd5e65337003011",
+          "tier1": "0xe6af99aba3f308a7",
+          "total": "0x03cce04d70b05edb"
+        },
+        "0:6:6": {
+          "grass": "0x732abf6d4cf50167",
+          "heights": "0xe7bbbec147e73821",
+          "stamps": "0xdb8986f0691576b6",
+          "statics": "0xc90aeea3490a8e6f",
+          "tier1": "0x5ee796a6821bb96d",
+          "total": "0x68f37b105fa91c10"
+        },
+        "1:0:0": {
+          "grass": "0x68e7cce6f7bf0f63",
+          "heights": "0x694778210ecdd9c6",
+          "stamps": "0xdb8986f0691576b6",
+          "statics": "0x9bd5e65337003011",
+          "tier1": "0xd2bb6bea1b7d6657",
+          "total": "0xfd50df400f9e1f1f"
+        },
+        "1:15:15": {
+          "grass": "0x052050df8ae946e5",
+          "heights": "0xe7063a545e317304",
+          "stamps": "0xdb8986f0691576b6",
+          "statics": "0x9bd5e65337003011",
+          "tier1": "0xbbab14afa8369631",
+          "total": "0xdf7ba45c76b9a619"
+        },
+        "2:8:8": {
+          "grass": "0x5985eff0d1b8fb42",
+          "heights": "0x99fd4c60759ede1c",
+          "stamps": "0x127a3702a84234a5",
+          "statics": "0xec1133e95e39eb10",
+          "tier1": "0x157ded2f805fedf9",
+          "total": "0x7213313474092946"
+        }
+      },
+      "combined_plan_hash": "0x48d09ef1b97bfba7",
+      "digest": "0x1a681644c79e3eac",
+      "digest_block": [0, 0, 8, 8],
+      "generators": {
+        "test_dungeon": {
+          "placement_version": 1,
+          "plan_version": 1,
+          "slots": []
+        },
+        "test_terrain": {
+          "placement_version": 3,
+          "plan_version": 3,
+          "slots": ["test_tree", "test_rock"]
+        }
+      },
+      "name": "test",
+      "plans": {
+        "0": {
+          "generator": "test_terrain",
+          "hash": "0x44810e4624530009"
+        },
+        "1": {
+          "generator": "test_terrain",
+          "hash": "0xc283c8fc1897fba2"
+        },
+        "2": {
+          "generator": "test_dungeon",
+          "hash": "0x0b61a11673919e3b"
+        }
+      },
+      "seed": "12345"
     }
   ],
   "toolkit": {
