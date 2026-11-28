@@ -13,6 +13,7 @@
 #include "saiga/engine/components/Player.h"
 #include "saiga/engine/components/RenderInstance.h"
 #include "saiga/engine/components/StreamingAnchor.h"
+#include "saiga/engine/content/ContentCache.h"
 #include "saiga/engine/content/ContentHashFile.h"
 #include "saiga/engine/content/GenerationPipeline.h"
 #include "saiga/engine/content/GeneratorList.h"
@@ -547,9 +548,16 @@ void flightScenarios(ScenarioList& list)
                     return;
                 file = root + "/data/flight/content_hashes.json";
             }
-            const ContentHashReport report = checkContentHashes(w.setup(), file, update);
+            // Both entries (v1, v2) share one content cache (the plan is the same; the chunks differ by version)
+            auto cache                     = std::make_shared<ContentCache>();
+            const ContentHashReport report = checkContentHashes(w.setup(), file, update, cache);
             std::cout << "flight_content_hashes: " << report.summary() << std::endl;
             w.check(report.ok, report.summary());
+            // S27e: v2's far block (the thinning hash, the level-1..4 nodes over the fixed ruin and the circuit centre,
+            // the digest); after the update of the entries above (an update rewrites the far block only)
+            const ContentHashReport far = checkFarHashes(w.setup(), file, update, cache);
+            std::cout << "flight_content_hashes (far): " << far.summary() << std::endl;
+            w.check(far.ok, far.summary());
         },
         true);
 }

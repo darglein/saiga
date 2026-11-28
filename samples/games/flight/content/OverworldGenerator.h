@@ -5,8 +5,9 @@
  */
 
 // OverworldGenerator (docs/engine_design.md §12.1, §18.4, R-CONTENT-1; S23c): the flight demo's integer content
-// generator "flight_overworld", version 1. Content code: integer only, linted (the ContentLint test scans the games'
-// content/ directories). Everything here enters the committed hashes of data/flight/content_hashes.json.
+// generator "flight_overworld", versions 1 and 2. Content code: integer only, linted (the ContentLint test scans the
+// games' content/ directories). Everything here enters the committed hashes of data/flight/content_hashes.json (one
+// entry per version; v2's with its far block).
 //
 // - Layout (after the live demo: land over the whole 32 km space): a land mask (Q16, land where > 0): a continent
 //   fbm of 8 km cells (3 octaves) plus a bias towards land; around the circuit centre (the centre of the space) at
@@ -27,6 +28,11 @@
 // - Slots: spruce and broadleaf (TombstoneOnEdit) share an 8 m jittered grid (one species per cell by the biome's
 //   density), rock (ReSnapOnEdit) on a 32 m grid; v1's counters are row-major, so keptCount
 //   keeps every candidate at every far level (S27a).
+// - Version 2 (S27e, H17 of docs/stages/S27_far_content.plan.md; placement only: the plan and the heights are v1's) =
+//   v1 with the hierarchical counter order (hierarchicalCell: trees 32 x 32 cells, rocks 8 x 8, seeded per chunk and
+//   kind; both tree slots use the same seed without the slot, so a counter is one cell for both and a cell never holds
+//   two species) and the thinning curves of the far levels: trees the default (keep 0.85 per level, at least 1/32),
+//   rocks keep 0.7 (at least 1/16).
 // - Grass: from the natural heights on a 4 m lattice (height above the sea, below 700 m, slope), the density by biome.
 // - Sites (prefab "ruin", an 80 m footprint): the fixed ruin (key 1) in front of the demo's screenshot point (its
 //   ground is checked in every build), grid ruins (keys 100 + cell) on a 2 km grid over the whole space where the
@@ -78,15 +84,16 @@ class OverworldGenerator final : public Engine::Generator
     };
 
     const char* name() const override { return "flight_overworld"; }
-    uint16_t version() const override { return 1; }
+    uint16_t version() const override { return 2; }
     std::vector<Engine::GeneratorSlot> slots() const override;
     void plan(uint16_t version, Engine::WorldPlan& plan) const override;
     int32_t height(uint16_t version, const Engine::WorldPlan& plan, int64_t x, int64_t z) const override;
     bool candidate(uint16_t version, const Engine::WorldPlan& plan, ChunkId chunk, uint32_t slot, uint32_t counter,
                    Engine::Candidate& out) const override;
     uint32_t candidatesPerChunk(uint32_t slot) const override { return slot == Rock ? 64 : 1024; }
-    // v1's counters are row-major (S27a, H2): every far level keeps the whole chunk (a row prefix is no even subset)
-    uint32_t keptCount(uint16_t, uint32_t slot, int) const override { return candidatesPerChunk(slot); }
+    // v1's counters are row-major (S27a, H2): every far level keeps the whole chunk (a row prefix is no even subset);
+    // v2 (S27e): the thinning curves of the slots
+    uint32_t keptCount(uint16_t version, uint32_t slot, int level) const override;
     void grassMask(uint16_t version, const Engine::WorldPlan& plan, ChunkId chunk,
                    Engine::GrassMask& out) const override;
 

@@ -10,7 +10,9 @@
 #include "OverworldGenerator.h"
 
 #include "saiga/core/util/assert.h"
+#include "saiga/engine/content/gen/FarThinning.h"
 #include "saiga/engine/content/gen/FixedMath.h"
+#include "saiga/engine/content/gen/HierarchicalOrder.h"
 #include "saiga/engine/content/gen/IntNoise.h"
 #include "saiga/engine/content/gen/SitePatch.h"
 #include "saiga/engine/content/gen/TrigTable.h"
@@ -118,6 +120,30 @@ int64_t clearance(int64_t d256)
 uint32_t gridIndex(const PlanGrid& g, int64_t x, int64_t z)
 {
     return uint32_t(z * g.width + x);
+}
+
+// v2's thinning curves (S27e): trees the default (keep 0.85 per level, at least 1/32), rocks keep 0.7 (45875) with at
+// least 1/16 (4096)
+constexpr FarThinning kTreeThinning = kDefaultFarThinning;
+constexpr FarThinning kRockThinning = farThinningUniform(45875, 4096);
+// The tag of the hierarchical order's seed (above every counter of the per-candidate hashes)
+constexpr uint64_t kOrderTag = 0x41E70000;
+
+// The cell (i, j) of a candidate counter in a 2^bits grid: v1 row-major, v2 the hierarchical order seeded by the chunk
+// and the kind (seed: the slot kind's noise seed; both tree slots share it)
+void candidateCell(uint16_t version, uint64_t seed, int64_t cx, int64_t cz, uint32_t counter, int32_t bits, int64_t& i,
+                   int64_t& j)
+{
+    if (version < 2)
+    {
+        i = int64_t(counter & ((1u << bits) - 1));
+        j = int64_t(counter >> bits);
+        return;
+    }
+    int32_t hi = 0, hj = 0;
+    hierarchicalCell(contentHash64(seed, uint64_t(cx), uint64_t(cz), kOrderTag, 0), counter, bits, hi, hj);
+    i = hi;
+    j = hj;
 }
 
 }  // namespace
@@ -521,7 +547,8 @@ bool OverworldGenerator::candidate(uint16_t version, const WorldPlan& plan, Chun
     {
         // One cell of the 8 m grid: one species (or none) by the biome's density, shared by both slots
         const uint64_t h = contentHash64(seedOf(plan.seed, TagTrees), uint64_t(cx), uint64_t(cz), counter, 0);
-        const int64_t i = counter & 31, j = counter >> 5;
+        int64_t i = 0, j = 0;
+        candidateCell(version, seedOf(plan.seed, TagTrees), cx, cz, counter, 5, i, j);
         const int64_t x  = i * 2048 + 256 + int64_t((h >> 16) % 1536);
         const int64_t z  = j * 2048 + 256 + int64_t((h >> 32) % 1536);
         const int64_t mx = cx * 256 + x / kPos, mz = cz * 256 + z / kPos;
@@ -555,7 +582,8 @@ bool OverworldGenerator::candidate(uint16_t version, const WorldPlan& plan, Chun
     {
         // One candidate per 32 m cell
         const uint64_t h = contentHash64(seedOf(plan.seed, TagRocks), uint64_t(cx), uint64_t(cz), counter, 0);
-        const int64_t i = counter & 7, j = counter >> 3;
+        int64_t i = 0, j = 0;
+        candidateCell(version, seedOf(plan.seed, TagRocks), cx, cz, counter, 3, i, j);
         const int64_t x  = i * 8192 + 1024 + int64_t((h >> 16) % 6144);
         const int64_t z  = j * 8192 + 1024 + int64_t((h >> 32) % 6144);
         const int64_t mx = cx * 256 + x / kPos, mz = cz * 256 + z / kPos;
@@ -572,6 +600,13 @@ bool OverworldGenerator::candidate(uint16_t version, const WorldPlan& plan, Chun
         return true;
     }
     return false;
+}
+
+uint32_t OverworldGenerator::keptCount(uint16_t version, uint32_t slot, int level) const
+{
+    const uint32_t n = candidatesPerChunk(slot);
+    if (version < 2) return n;
+    return farKeptCount(slot == Rock ? kRockThinning : kTreeThinning, n, level);
 }
 
 void OverworldGenerator::grassMask(uint16_t version, const WorldPlan& plan, ChunkId chunk, GrassMask& out) const
