@@ -710,6 +710,8 @@ TEST_F(ImpostorRender, KindsMatchMesh)
         ASSERT_GT(Mask(mi, &mesh).count, 400) << v.elevation;
         Mask(bi, &bb);
         Mask(oi, &oct);
+        std::cout << "elevation " << v.elevation << ", azimuth " << v.azimuth << ": IoU octahedral " << IoU(mesh, oct)
+                  << ", billboard " << IoU(mesh, bb) << std::endl;
         EXPECT_GE(IoU(mesh, oct), 0.85) << "octahedral, elevation " << v.elevation << " azimuth " << v.azimuth;
         EXPECT_GE(IoU(mesh, bb), 0.7) << "billboard, elevation " << v.elevation << " azimuth " << v.azimuth;
         const vec3 mo = InteriorMean(mi, mesh, oct), o = InteriorMean(oi, mesh, oct);

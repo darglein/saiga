@@ -45,6 +45,8 @@
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <thread>
@@ -1474,6 +1476,63 @@ TEST_F(EngineAppRender, ScreenshotTool)
     EXPECT_TRUE(isError(callApp(app, "screenshot", obj(R"({"max_width": 63})"), true)));
     EXPECT_TRUE(isError(callApp(app, "screenshot", obj(R"({"max_width": 8193})"), true)));
     EXPECT_TRUE(isError(callApp(app, "screenshot", obj(R"({"format": "bmp"})"), true)));
+}
+
+// S27c: a mesh with an impostor (one box, octahedral beyond 20 m)
+void impostorAssets(World& w)
+{
+    auto lods = std::make_shared<Vulkan::MeshLods>();
+    Vulkan::MeshLod lod;
+    lod.endDistance = 20;
+    for (int k = 0; k < 8; ++k)
+    {
+        Vulkan::MeshVertex v;
+        v.position = vec3((k & 1) ? 1 : -1, (k & 2) ? 2 : 0, (k & 4) ? 1 : -1);
+        v.color    = Vulkan::packColor(ucvec4(200, 120, 60, 255));
+        lod.vertices.push_back(v);
+    }
+    lod.indices = {0, 2, 1, 1, 2, 3, 4, 5, 6, 5, 7, 6, 0, 1, 4, 1, 5, 4,
+                   2, 6, 3, 3, 6, 7, 0, 4, 2, 2, 4, 6, 1, 3, 5, 3, 7, 5};
+    lods->lods.push_back(lod);
+    lods->sphereCenter = vec3(0, 1, 0);
+    lods->sphereRadius = 1.8f;
+    lods->impostor     = Vulkan::octahedralImpostor();
+    w.registerMesh("app/impostor_box", lods, w.registerMaterial("app/flat", Vulkan::MaterialData()));
+}
+
+// S27c: --bake-impostors' bake (EngineApp::bakeImpostors): the file of every mesh with an impostor, named after the
+// mesh, with the scene's source hash; the sink of an app with that directory reads it (no run-time bake)
+TEST_F(EngineAppRender, BakeImpostorsWritesFiles)
+{
+    namespace fs = std::filesystem;
+    const fs::path dir =
+        fs::temp_directory_path() /
+        ("saiga_bake_impostors_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    EngineAppSetup s           = appSetup(true);
+    s.world.renderAssets       = impostorAssets;
+    s.render.impostorDirectory = dir.string();
+    {
+        EngineApp app(s);
+        EXPECT_EQ(app.bakeImpostors(""), 0);
+        const fs::path file = dir / Vulkan::impostorFileName("app/impostor_box", Vulkan::ImpostorKind::Octahedral);
+        ASSERT_TRUE(fs::exists(file));
+        std::ifstream in(file, std::ios::binary);
+        const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        Vulkan::ImpostorAtlasData data;
+        std::string error;
+        ASSERT_TRUE(Vulkan::decodeImpostorFile(bytes.data(), bytes.size(), data, error)) << error;
+        EXPECT_EQ(data.sourceHash, app.scene()->impostorSourceHash(app.scene()->findMesh("app/impostor_box")));
+    }
+    {
+        // The next app reads the file: ready after its first frame, without a bake
+        EngineApp app(s);
+        app.vulkanSink()->finishImpostorLoads();
+        EXPECT_EQ(app.vulkanSink()->impostorLoads().loaded, 1u);
+        app.runFrames(1, 1.0 / 60);
+        EXPECT_EQ(app.scene()->impostorStatistics().ready, 1u);
+        EXPECT_EQ(app.scene()->impostorStatistics().bakes, 0u);
+    }
+    fs::remove_all(dir);
 }
 
 // S27c: set_far_render through handleMessage: reads the far rules and the impostors, sets the debug tint and a far

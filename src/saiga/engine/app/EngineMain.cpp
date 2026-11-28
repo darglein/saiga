@@ -166,6 +166,7 @@ bool parseCommandLine(int argc, const char* const* argv, const std::vector<std::
             // S27c: an optional directory (not another option)
             options.bakeImpostors = true;
             setup.headless        = true;
+            setup.mcpPort         = 0;
             if (i + 1 < argc && std::strncmp(argv[i + 1], "--", 2) != 0 && argv[i + 1][0] != '\0')
                 options.bakeDirectory = argv[++i];
         }
