@@ -146,7 +146,10 @@ src/
                         (EngineApp) / Players (ScenarioWorld), the re-snap queue); S27a far content (§10.4):
                         FarContentSystem (World::farContent: the far nodes of the view, selection by V(λ), swaps,
                         overlays), FarBaseBuilder, FarSummary (derived; S27b: its canonical encoding, the streaming client's far nodes of levels >= 1 from the host's summaries), FarCache (the far disk cache,
-                        WorldSetup::farCache), ContentMeshes (the slots' meshes, shared); content/gen/ (integer only,
+                        WorldSetup::farCache), ContentMeshes (the slots' meshes, shared); S27d: StoredBases (the World's
+                        stored placement bases of retired versions, Generator::retirement), StoredBaseCodec (also the
+                        far cache's per-chunk instance form), StoredBaseConversion (the background conversion after a
+                        load or open); content/gen/ (integer only,
                         linted): FixedMath.h, TrigTable,
                         IntNoise, SitePatch, ChunkGeneration, SectionHash, FlatGenerator (GeneratorId 0),
                         AuthoredSpaceGenerator, S27a HierarchicalOrder, FarThinning.h, FarGeneration; api/ComponentJson (the component-JSON path of spawn and stamping);
@@ -154,7 +157,8 @@ src/
                         tests/content_lint_fixture/, content_test_generator.h, content_test_setup.h),
                         _content_benchmark.cpp; tests/test_engine_far_content.cpp (+ far_test_setup.h),
                         _far_benchmark.cpp, tests/test_vulkan_far_content.cpp (S27a), tests/test_vulkan_impostors.cpp and
-                        tests/test_engine_far_render.cpp (S27c); streaming/ (S24, §12.3; worlds with WorldConfig::streaming):
+                        tests/test_engine_far_render.cpp (S27c), tests/test_engine_retired_versions.cpp (S27d);
+                        streaming/ (S24, §12.3; worlds with WorldConfig::streaming):
                         ChunkResidency (the resident chunk set around the streaming centres: pinned level-0 base tiles,
                         held placements, residency jobs on the streaming pool applied in phase 7, the step-start
                         refresh, synchronous mode for ScenarioWorld, completeResidency, dropAll), SimulationSet (the
@@ -215,7 +219,9 @@ src/
                         RegionMessages (RegionInterest, RegionSnapshot; protocol 2 with the far hash in the
                         handshake), HostRegionSubscriptions (far-node subscriptions, chunk revisions, full and partial
                         snapshots, resends), ClientRegionSync (the far system's interest, the holds of level-0 chunks,
-                        the received summaries, the FarDeltaSource of the coarse terrain); tests/test_engine_far_net.cpp);
+                        the received summaries, the FarDeltaSource of the coarse terrain); tests/test_engine_far_net.cpp;
+                        S27d protocol 3: storeBelow in the handshake, ChunkSnapshot bit 3 (stored bases), the far bases
+                        of RegionSnapshot bit 2);
                         sync/ (S19b, depends on saiga_vulkan): RenderSink, VulkanRenderSink (over RenderScene),
                         RecordingRenderSink (tests, every scenario world), ExtractSystem (render instances from the
                         structural log, pose pairs from Transform or RenderPose, the catch-up between steps,
@@ -256,7 +262,11 @@ data/                   Sample assets (textures, models); test goldens in data/t
                         --gtest_filter='ChunkRecords.CommittedSaveLoads'); S25: the save directory save_dir_s25/ (a stored
                         group, edited chunks, an unloaded space; rewritten only for a new directory format version with
                         SAIGA_UPDATE_GOLDEN=1 ./build/tests/test_engine_save_directory
-                        --gtest_filter='SaveDirectory.CommittedDirectoryOpens', in a dedicated commit)
+                        --gtest_filter='SaveDirectory.CommittedDirectoryOpens', in a dedicated commit); S27d: save_s27d.bin
+                        (BASE: stored bases of a retired v1) and save_dir_s27d/ (RBAS, CIDX format 2), rewritten only for
+                        a new BASE / RBAS / CIDX format version with SAIGA_UPDATE_GOLDEN=1
+                        ./build/tests/test_engine_retired_versions --gtest_filter='Retirement.Committed*', in a
+                        dedicated commit
 samples/<module>/       One sample executable per sample_<module>_*.cpp/.cu
 samples/games/          Games on saiga_engine, one executable per samples/games/<name>/ (game_<name>, built with samples,
                         the engine and GLFW): the world game world/ (the world prototype on
@@ -453,7 +463,9 @@ ctest -R test_core_ini --output-on-failure             # one test
     once), S27c's `test_vulkan_impostors` 1.6 s (14 tests: the bakes of the test meshes shared by the process, the
     impostor pipelines' first compiles, the shadow scenes with 1024 cascades) and `test_engine_far_render` 1.5 s (the
     golden far_forest 1.25 s: the far nodes within 2.5 km, the first frame's pipelines and bakes, one 512 x 512 frame of
-    about 25 k impostors), every other binary <= 2 s. These
+    about 25 k impostors), S27d's `test_engine_retired_versions` 1 s (measured 0.35 s: six recorded chunks of the far
+    test setup, one ContentCache per generator build, the counting tests on their own caches), every other binary
+    <= 2 s. These
     are ceilings: a change that makes a binary slower than its budget makes it
     faster again or explains why. `ctest --parallel 4` on lavapipe: 14 s (before: 60 s, 30 s after the first pass); the
     10 compile-fail cases run one at a time (one build directory) and cost ~0.75 s each with Makefiles (most of it the
