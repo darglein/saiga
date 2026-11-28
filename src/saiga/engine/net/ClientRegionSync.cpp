@@ -1,0 +1,377 @@
+/**
+ * Copyright (c) 2021 Darius Rückert
+ * Licensed under the MIT License.
+ * See LICENSE file for more information.
+ */
+
+#include "saiga/engine/net/ClientRegionSync.h"
+
+#include "saiga/engine/content/FarContentSystem.h"
+#include "saiga/engine/content/GenerationPipeline.h"
+#include "saiga/engine/core/Log.h"
+#include "saiga/engine/net/RegionMessages.h"
+#include "saiga/engine/net/Replication.h"
+#include "saiga/engine/terrain/TerrainSystem.h"
+#include "saiga/engine/world/World.h"
+
+#include <algorithm>
+
+namespace Saiga
+{
+namespace Engine
+{
+namespace
+{
+ChunkId chunkOfIndex(const FarSummary& s, int32_t index)
+{
+    ChunkId c;
+    c.space = s.node.space;
+    c.x     = s.chunks.x0 + index % s.chunks.nx;
+    c.z     = s.chunks.z0 + index / s.chunks.nx;
+    return c;
+}
+}  // namespace
+
+ClientRegionSync::ClientRegionSync(World& world) : w(world) {}
+
+const FarSummary* ClientRegionSync::summary(const RegionId& node) const
+{
+    auto it = table.find(node);
+    return it != table.end() && it->second.received ? &it->second.summary : nullptr;
+}
+
+uint32_t ClientRegionSync::ticket(const RegionId& node) const
+{
+    auto it = table.find(node);
+    return it == table.end() ? 0 : it->second.ticket;
+}
+
+size_t ClientRegionSync::receivedCount() const
+{
+    size_t n = 0;
+    for (const auto& kv : table) n += kv.second.received ? 1 : 0;
+    return n;
+}
+
+uint32_t ClientRegionSync::newTicket()
+{
+    if (nextTicket == 0) nextTicket = 1;
+    return nextTicket++;
+}
+
+// ---- the coarse terrain (H12) ---------------------------------------------------------------------------------------
+
+void ClientRegionSync::farChunks(SpaceId space, int64_t x0, int64_t z0, int64_t x1, int64_t z1,
+                                 std::vector<Chunk>& out) const
+{
+    if (deltaChunks.empty()) return;
+    x0 = std::max<int64_t>(x0, 0);
+    z0 = std::max<int64_t>(z0, 0);
+    if (space >= w.spaceCount()) return;
+    const int64_t last = w.spaceTemplate(space).sizeChunks - 1;
+    x1                 = std::min<int64_t>(x1, last);
+    z1                 = std::min<int64_t>(z1, last);
+    for (int64_t x = x0; x <= x1; ++x)
+    {
+        ChunkId first;
+        first.space = space;
+        first.x     = int32_t(x);
+        first.z     = int32_t(z0);
+        for (auto it = deltaChunks.lower_bound(first);
+             it != deltaChunks.end() && it->first.space == space && it->first.x == x && it->first.z <= z1; ++it)
+        {
+            if (it->second.empty() || localChunk(it->first)) continue;
+            // The finest received summary (RegionId orders by level first)
+            const Entry& e          = table.at(*it->second.begin());
+            const FarChunkState* st = e.summary.find(e.summary.chunks.indexOf(it->first.x, it->first.z));
+            if (!st || st->deltas.empty()) continue;
+            out.push_back(Chunk{it->first, &e.summary, st});
+        }
+    }
+}
+
+bool ClientRegionSync::localChunk(const ChunkId& chunk) const
+{
+    return w.replication().chunkSync().state(chunk) != ClientChunkSync::State::None;
+}
+
+void ClientRegionSync::deltasChanged(const RegionId& node, const FarSummary& s, int32_t index, bool hasDeltas)
+{
+    const ChunkId c = chunkOfIndex(s, index);
+    if (hasDeltas)
+        deltaChunks[c].insert(node);
+    else
+    {
+        auto it = deltaChunks.find(c);
+        if (it != deltaChunks.end())
+        {
+            it->second.erase(node);
+            if (it->second.empty()) deltaChunks.erase(it);
+        }
+    }
+    if (localChunk(c) || !w.spaceHasTerrain(c.space)) return;
+    const int64_t S = 256 / w.spaceTemplate(c.space).baseSpacing;
+    SampleRect box;
+    box.i0 = int64_t(c.x) * S;
+    box.k0 = int64_t(c.z) * S;
+    box.i1 = box.i0 + S;
+    box.k1 = box.k0 + S;
+    w.terrain().terrainChanged(c.space, box);
+}
+
+void ClientRegionSync::drop(const RegionId& node)
+{
+    auto it = table.find(node);
+    if (it == table.end()) return;
+    Entry e = std::move(it->second);
+    table.erase(it);
+    statistics.unsubscribed++;
+    if (!e.received) return;
+    for (const FarChunkState& st : e.summary.states)
+        if (!st.deltas.empty()) deltasChanged(node, e.summary, st.index, false);
+}
+
+// ---- snapshots ------------------------------------------------------------------------------------------------------
+
+void ClientRegionSync::onSnapshot(uint8_t from, const uint8_t* data, size_t size)
+{
+    if (w.isHost() || from != 0)
+    {
+        w.rejectInput(from, "RegionSnapshot: only the host sends it to clients");
+        return;
+    }
+    RegionSnapshotMessage m;
+    std::string error;
+    if (!decodeRegionSnapshot(data, size, m, error))
+    {
+        w.rejectInput(from, error);
+        return;
+    }
+    // Another epoch: dropped (as chunk snapshots, S26 D11)
+    if (m.epoch != w.replication().epoch()) return;
+    const RegionId& node = m.node;
+    if (node.space >= w.spaceCount())
+    {
+        w.rejectInput(from, "RegionSnapshot: unknown space " + std::to_string(node.space));
+        return;
+    }
+    const SpaceTemplate& t = w.spaceTemplate(node.space);
+    const FarNodeChunks nc = farNodeChunks(node, t.sizeChunks);
+    if (node.level > t.farLevels || node.x < 0 || node.z < 0 || nc.count() == 0)
+    {
+        w.rejectInput(from, "RegionSnapshot: a node outside the space or its far levels");
+        return;
+    }
+    const SpaceGeneration& g = w.generation().space(node.space);
+    FarSummary next          = emptyFarSummary(node, t.sizeChunks, t.baseSpacing, g.current);
+    std::vector<FarChunkState> states;
+    if (!decodeFarSummary(m.body.data(), m.body.size(), m.hasDeltas, next.samples, states, error))
+    {
+        w.rejectInput(from, "RegionSnapshot: " + error);
+        return;
+    }
+    // Validation against the generation, in scratch (nothing applies on a failure)
+    const size_t slots = w.generators().find(g.generatorId)->slots.size();
+    for (const FarChunkState& st : states)
+    {
+        if (st.index >= nc.count())
+        {
+            w.rejectInput(from, "RegionSnapshot: a chunk index beyond the node");
+            return;
+        }
+        if (st.version < g.pinned || st.version > g.current)
+        {
+            w.rejectInput(from, "RegionSnapshot: placement version " + std::to_string(st.version) + " not in v" +
+                                    std::to_string(g.pinned) + "..v" + std::to_string(g.current));
+            return;
+        }
+        for (const InstanceKey& k : st.tombstones)
+            if (k.generatorSlot >= slots ||
+                k.counter >= g.generator->keptCount(st.version, k.generatorSlot, node.level))
+            {
+                w.rejectInput(from, "RegionSnapshot: a tombstone the node does not hold (slot " +
+                                        std::to_string(k.generatorSlot) + ", counter " + std::to_string(k.counter) +
+                                        ")");
+                return;
+            }
+    }
+    // Only the snapshot of the current subscription; a partial one after its full one
+    auto it = table.find(node);
+    if (it == table.end() || it->second.ticket != m.ticket || (m.partial && !it->second.received))
+    {
+        statistics.snapshotsStale++;
+        return;
+    }
+    Entry& e = it->second;
+    statistics.bytes += size;
+    const FarSummary before = e.received ? e.summary : emptyFarSummary(node, t.sizeChunks, t.baseSpacing, g.current);
+    if (m.partial)
+    {
+        next = e.summary;
+        for (FarChunkState& st : states) next.set(std::move(st), g.current);
+        statistics.partialsApplied++;
+    }
+    else
+    {
+        // A full snapshot lists only chunks that differ (a clean entry would be redundant: dropped)
+        for (FarChunkState& st : states) next.set(std::move(st), g.current);
+        statistics.snapshotsApplied++;
+    }
+    next.runs  = farVersionRunsOf(next, g.current);
+    e.summary  = std::move(next);
+    e.received = true;
+    // The changed chunks: the far system and the coarse terrain
+    std::vector<int32_t> changed;
+    {
+        size_t a = 0, b = 0;
+        const auto& x = before.states;
+        const auto& y = e.summary.states;
+        while (a < x.size() || b < y.size())
+        {
+            if (b == y.size() || (a < x.size() && x[a].index < y[b].index))
+            {
+                changed.push_back(x[a].index);
+                if (!x[a].deltas.empty()) deltasChanged(node, e.summary, x[a].index, false);
+                a++;
+            }
+            else if (a == x.size() || y[b].index < x[a].index)
+            {
+                changed.push_back(y[b].index);
+                if (!y[b].deltas.empty()) deltasChanged(node, e.summary, y[b].index, true);
+                b++;
+            }
+            else
+            {
+                if (!x[a].sameContent(y[b])) changed.push_back(y[b].index);
+                if (x[a].deltas != y[b].deltas) deltasChanged(node, e.summary, y[b].index, !y[b].deltas.empty());
+                a++;
+                b++;
+            }
+        }
+    }
+    if (!changed.empty()) w.farContentForUpdate().summaryChanged(node, changed);
+}
+
+// ---- interest (phase 8) ---------------------------------------------------------------------------------------------
+
+void ClientRegionSync::extract()
+{
+    stagedAdds.clear();
+    stagedRemoves.clear();
+    if (w.isHost() || w.joinState() != JoinState::Joined || !w.streaming()) return;
+    const FarContentSystem& f = w.farContent();
+    std::vector<RegionId> order;
+    std::set<RegionId> wanted;
+    std::set<ChunkId> chunks;
+    auto want = [&](const RegionId& id)
+    {
+        if (id.level == 0)
+        {
+            ChunkId c;
+            c.space = id.space;
+            c.x     = id.x;
+            c.z     = id.z;
+            chunks.insert(c);
+        }
+        else if (wanted.insert(id).second)
+            order.push_back(id);
+    };
+    for (const RegionId& id : f.desiredNodes()) want(id);
+    for (const RegionId& id : f.installedNodes()) want(id);
+    // The level-0 chunks: held (their chunk snapshots), before the chunk sync's diff of this phase 8
+    ClientChunkSync& sync = w.replication().chunkSync();
+    for (const ChunkId& c : held)
+        if (!chunks.count(c)) sync.release(c);
+    for (const ChunkId& c : chunks)
+        if (!held.count(c)) sync.hold(c);
+    held = std::move(chunks);
+    // The far nodes: removes, then the adds nearest first (the desired order) up to maxRegionsPerPeer
+    std::vector<RegionId> removes;
+    for (const auto& kv : table)
+        if (!wanted.count(kv.first)) removes.push_back(kv.first);
+    const size_t limit = w.worldConfig().network.maxRegionsPerPeer;
+    size_t total       = table.size() - removes.size();
+    std::vector<StagedAdd> adds;
+    for (const RegionId& id : order)
+    {
+        if (table.count(id)) continue;
+        if (total >= limit)
+        {
+            if (statistics.capped++ == 0)
+                SAIGA_LOG("net", "the far-node subscriptions reached maxRegionsPerPeer (%zu): nodes wait unsubscribed",
+                          limit);
+            break;
+        }
+        adds.push_back(StagedAdd{id, newTicket()});
+        total++;
+    }
+    if (removes.empty() && adds.empty()) return;
+    const uint32_t epoch = w.replication().epoch();
+    std::set<SpaceId> spaces;
+    for (const RegionId& r : removes) spaces.insert(r.space);
+    for (const StagedAdd& a : adds) spaces.insert(a.node.space);
+    for (SpaceId space : spaces)
+    {
+        std::vector<RegionInterestMessage::Node> rs;
+        std::vector<RegionInterestMessage::Add> as;
+        for (const RegionId& r : removes)
+            if (r.space == space) rs.push_back({r.level, r.x, r.z});
+        for (const StagedAdd& a : adds)
+            if (a.node.space == space) as.push_back({{a.node.level, a.node.x, a.node.z}, a.ticket});
+        // Messages of at most kMaxRegionInterestEntries entries: removes first
+        size_t ri = 0, ai = 0;
+        while (ri < rs.size() || ai < as.size())
+        {
+            RegionInterestMessage m;
+            m.epoch = epoch;
+            m.space = space;
+            while (ri < rs.size() && m.removes.size() < kMaxRegionInterestEntries) m.removes.push_back(rs[ri++]);
+            while (ai < as.size() && m.removes.size() + m.adds.size() < kMaxRegionInterestEntries)
+                m.adds.push_back(as[ai++]);
+            bytes.clear();
+            encodeRegionInterest(m, bytes);
+            w.sendRaw(0, MessageId(EngineMessage::RegionInterest), bytes.data(), bytes.size());
+            statistics.interestMessages++;
+        }
+    }
+    stagedRemoves = std::move(removes);
+    stagedAdds    = std::move(adds);
+}
+
+void ClientRegionSync::commit()
+{
+    for (const RegionId& r : stagedRemoves) drop(r);
+    for (const StagedAdd& a : stagedAdds)
+    {
+        Entry& e   = table[a.node];
+        e.ticket   = a.ticket;
+        e.received = false;
+        e.summary  = FarSummary();
+        statistics.subscribed++;
+    }
+    stagedAdds.clear();
+    stagedRemoves.clear();
+}
+
+void ClientRegionSync::abort()
+{
+    stagedAdds.clear();
+    stagedRemoves.clear();
+}
+
+void ClientRegionSync::reset()
+{
+    std::vector<RegionId> nodes;
+    for (const auto& kv : table) nodes.push_back(kv.first);
+    for (const RegionId& r : nodes) drop(r);
+    deltaChunks.clear();
+    ClientChunkSync& sync = w.replication().chunkSync();
+    for (const ChunkId& c : held) sync.release(c);
+    held.clear();
+    abort();
+    // The far nodes were built from the old epoch's summaries and chunk state
+    w.farContentForUpdate().dropAll();
+}
+
+}  // namespace Engine
+}  // namespace Saiga

@@ -17,6 +17,7 @@
 #include "saiga/engine/content/Tombstones.h"
 #include "saiga/engine/core/Log.h"
 #include "saiga/engine/core/StreamingPool.h"
+#include "saiga/engine/net/Replication.h"
 #include "saiga/engine/terrain/TerrainEditStore.h"
 #include "saiga/engine/terrain/TerrainSystem.h"
 #include "saiga/engine/world/World.h"
@@ -120,10 +121,63 @@ bool FarContentSystem::servesSpace(SpaceId s) const
     if (!config.enabled || !sink || s >= w.spaceCount()) return false;
     if (w.contentRender().settings().centres != ContentCentres::View) return false;
     const SpaceTemplate& t = w.spaceTemplate(s);
-    if (t.farLevels <= 0 || t.kind != SpaceKind::OpenWorld) return false;
-    // S27a: a streaming client's local state is incomplete (S27b adds the region levels)
-    if (w.streaming() && !w.isHost()) return false;
+    // S27b: also on a streaming client (the levels >= 1 from the region summaries)
+    return t.farLevels > 0 && t.kind == SpaceKind::OpenWorld;
+}
+
+bool FarContentSystem::remoteNode(const RegionId& id) const
+{
+    return id.level > 0 && w.streaming() && !w.isHost();
+}
+
+bool FarContentSystem::inputsReady(const RegionId& node) const
+{
+    if (w.isHost() || !w.streaming()) return true;
+    if (node.level > 0) return w.replication().regionSync().summary(node) != nullptr;
+    ChunkId c;
+    c.space = node.space;
+    c.x     = node.x;
+    c.z     = node.z;
+    return w.replication().chunkSync().state(c) == ClientChunkSync::State::Synced;
+}
+
+bool FarContentSystem::runsOf(const RegionId& node, std::vector<VersionRun>& out) const
+{
+    if (!remoteNode(node))
+    {
+        out = farVersionRuns(w, node);
+        return true;
+    }
+    const FarSummary* s = w.replication().regionSync().summary(node);
+    if (!s) return false;
+    out = s->runs;
     return true;
+}
+
+const FarSummary* FarContentSystem::summaryFor(const RegionId& node, FarSummary& scratch) const
+{
+    if (remoteNode(node)) return w.replication().regionSync().summary(node);
+    scratch = deriveFarSummary(w, node);
+    return &scratch;
+}
+
+std::vector<InstanceKey> FarContentSystem::tombstonesOf(const Node& n, int32_t k) const
+{
+    std::vector<InstanceKey> out;
+    if (remoteNode(n.id))
+    {
+        if (const FarSummary* s = w.replication().regionSync().summary(n.id))
+            if (const FarChunkState* st = s->find(k)) out = st->tombstones;
+        return out;
+    }
+    const ChunkId c          = n.base->chunk(k);
+    const uint16_t v         = n.base->versions[size_t(k)];
+    const SpaceGeneration& g = w.generation().space(c.space);
+    if (const ChunkRecord* r = w.contentRecords().find(c))
+        for (const InstanceKey& key : r->tombstones)
+            if (key.generatorSlot < 200 && key.counter < g.generator->keptCount(v, key.generatorSlot, n.id.level))
+                out.push_back(key);
+    return out;
 }
 
 double FarContentSystem::fullDistance(SpaceId s) const
@@ -272,17 +326,21 @@ std::shared_ptr<const FarBase> FarContentSystem::parentBase(const RegionId& node
     const RegionId parent = ancestorOf(node, node.level + 1);
     auto p                = nodes.find(parent);
     if (p != nodes.end() && !p->second.stale) return p->second.base;
-    // A parent base in the memory cache (its key at the current versions)
+    // A parent base in the memory cache (its key at the current versions; none without the parent's runs)
+    std::vector<VersionRun> runs;
+    if (!runsOf(parent, runs)) return nullptr;
     const SpaceGeneration& g = w.generation().space(node.space);
     const uint64_t farHash   = w.generators().find(g.generatorId)->farHash;
-    return w.generation().cache().findFar(FarBaseBuilder::key(g, parent, farVersionRuns(w, parent), farHash));
+    return w.generation().cache().findFar(FarBaseBuilder::key(g, parent, runs, farHash));
 }
 
 std::shared_ptr<const FarBase> FarContentSystem::farBaseNow(const RegionId& node)
 {
-    const SpaceGeneration& g             = w.generation().space(node.space);
-    const uint64_t farHash               = w.generators().find(g.generatorId)->farHash;
-    const std::vector<VersionRun> runs   = farVersionRuns(w, node);
+    const SpaceGeneration& g = w.generation().space(node.space);
+    const uint64_t farHash   = w.generators().find(g.generatorId)->farHash;
+    std::vector<VersionRun> runs;
+    const bool ready = runsOf(node, runs);
+    SAIGA_ASSERT(ready, "FarContentSystem::farBaseNow: a far node without its region summary");
     const uint64_t key                   = FarBaseBuilder::key(g, node, runs, farHash);
     std::shared_ptr<const FarBase> found = w.generation().cache().findFar(key);
     if (found) return found;
@@ -293,10 +351,11 @@ std::shared_ptr<const FarBase> FarContentSystem::farBaseNow(const RegionId& node
 
 bool FarContentSystem::request(const RegionId& node)
 {
-    const SpaceGeneration& g           = w.generation().space(node.space);
-    const uint64_t farHash             = w.generators().find(g.generatorId)->farHash;
-    const std::vector<VersionRun> runs = farVersionRuns(w, node);
-    const uint64_t key                 = FarBaseBuilder::key(g, node, runs, farHash);
+    const SpaceGeneration& g = w.generation().space(node.space);
+    const uint64_t farHash   = w.generators().find(g.generatorId)->farHash;
+    std::vector<VersionRun> runs;
+    if (!runsOf(node, runs)) return false;
+    const uint64_t key = FarBaseBuilder::key(g, node, runs, farHash);
     statistics.requests++;
     if (std::shared_ptr<const FarBase> b = w.generation().cache().findFar(key))
     {
@@ -410,9 +469,18 @@ StaticInstance FarContentSystem::convertTier(const Node& n, int32_t k, uint32_t 
 
 void FarContentSystem::convertNode(Node& n, std::vector<std::vector<StaticInstance>>& inst)
 {
-    const RegionId& id       = n.id;
-    const FarBase& base      = *n.base;
-    const FarSummary summary = deriveFarSummary(w, id);
+    const RegionId& id  = n.id;
+    const FarBase& base = *n.base;
+    FarSummary scratch;
+    const FarSummary* received = summaryFor(id, scratch);
+    if (!received)
+    {
+        // A remote node whose summary went (not reached: the summary lives while the node is wanted)
+        const SpaceTemplate& t = w.spaceTemplate(id.space);
+        scratch  = emptyFarSummary(id, t.sizeChunks, t.baseSpacing, w.generation().space(id.space).current);
+        received = &scratch;
+    }
+    const FarSummary& summary = *received;
     std::map<RegionId, int32_t> setIndex;
     n.chunks.assign(size_t(base.chunkCount()), Chunk());
     n.sets.clear();
@@ -505,21 +573,16 @@ void FarContentSystem::applyTombstones(Node& n, int32_t k)
 {
     Chunk& ch = n.chunks[size_t(k)];
     if (ch.set < 0 || ch.tier == 0) return;
-    const FarBase& b         = *n.base;
-    const ChunkId c          = b.chunk(k);
-    const uint16_t v         = b.versions[size_t(k)];
-    const SpaceGeneration& g = w.generation().space(c.space);
-    const auto first         = b.instances.begin() + b.chunkFirst[size_t(k)];
-    const auto last          = b.instances.begin() + b.chunkFirst[size_t(k) + 1];
+    const FarBase& b = *n.base;
+    const auto first = b.instances.begin() + b.chunkFirst[size_t(k)];
+    const auto last  = b.instances.begin() + b.chunkFirst[size_t(k) + 1];
     std::vector<InstanceKey> now;
-    if (const ChunkRecord* r = w.contentRecords().find(c))
-        for (const InstanceKey& key : r->tombstones)
-        {
-            if (key.generatorSlot >= 200 || key.counter >= g.generator->keptCount(v, key.generatorSlot, n.id.level))
-                continue;
-            auto it = std::lower_bound(first, last, key, keyLess);
-            if (it != last && it->key == key) now.push_back(key);
-        }
+    // S27b: a remote node's from its summary
+    for (const InstanceKey& key : tombstonesOf(n, k))
+    {
+        auto it = std::lower_bound(first, last, key, keyLess);
+        if (it != last && it->key == key) now.push_back(key);
+    }
     Set& s = n.sets[size_t(ch.set)];
     for (const InstanceKey& key : now)
         if (!std::binary_search(ch.applied.begin(), ch.applied.end(), key))
@@ -529,11 +592,23 @@ void FarContentSystem::applyTombstones(Node& n, int32_t k)
             s.current[pos].scale = 0;
             statistics.tombstonesHidden++;
         }
-    std::unique_ptr<FarSummary> summary;
+    std::unique_ptr<FarSummary> scratch;
+    const FarSummary* summary = nullptr;
     for (const InstanceKey& key : ch.applied)
         if (!std::binary_search(now.begin(), now.end(), key))
         {
-            if (!summary) summary = std::make_unique<FarSummary>(deriveFarSummary(w, n.id));
+            if (!summary)
+            {
+                scratch = std::make_unique<FarSummary>();
+                summary = summaryFor(n.id, *scratch);
+                if (!summary)
+                {
+                    const SpaceTemplate& t = w.spaceTemplate(n.id.space);
+                    *scratch =
+                        emptyFarSummary(n.id, t.sizeChunks, t.baseSpacing, w.generation().space(n.id.space).current);
+                    summary = scratch.get();
+                }
+            }
             const uint32_t index = uint32_t(std::lower_bound(first, last, key, keyLess) - b.instances.begin());
             const uint32_t pos   = ch.first + (index - b.chunkFirst[size_t(k)]);
             s.current[pos]       = convertTier(n, k, index, *summary, false);
@@ -562,7 +637,8 @@ void FarContentSystem::recordChanged(const ChunkId& chunk)
     {
         const RegionId id = farNodeOf(chunk, level);
         const int32_t k   = farNodeChunks(id, size).indexOf(chunk.x, chunk.z);
-        if (k < 0) continue;
+        // S27b: a remote node follows its summary (summaryChanged), not the local records
+        if (k < 0 || remoteNode(id)) continue;
         auto p = pending.find(id);
         if (p != pending.end() && versionIn(p->second.runs, k) != v) cancelPending(id);
         auto b = built.find(id);
@@ -580,6 +656,52 @@ void FarContentSystem::recordChanged(const ChunkId& chunk)
     }
 }
 
+void FarContentSystem::summaryChanged(const RegionId& node, const std::vector<int32_t>& chunks)
+{
+    if (!haveSpace || node.space != space || !sink) return;
+    std::vector<VersionRun> runs;
+    if (!runsOf(node, runs)) return;
+    auto p = pending.find(node);
+    if (p != pending.end() && p->second.runs != runs) cancelPending(node);
+    auto b = built.find(node);
+    if (b != built.end() && b->second.runs != runs) built.erase(b);
+    auto it = nodes.find(node);
+    if (it == nodes.end()) return;
+    Node& n = it->second;
+    if (n.runs != runs)
+    {
+        // Another placement: rebuilt (the installed node stays until the new one is built)
+        if (!n.stale) statistics.rebuilds++;
+        n.stale = true;
+        return;
+    }
+    if (n.stale) return;
+    const SpaceTemplate& t = w.spaceTemplate(node.space);
+    const int64_t S        = 256 / t.baseSpacing;
+    for (int32_t k : chunks)
+    {
+        if (k < 0 || k >= n.base->chunkCount()) continue;
+        applyTombstones(n, k);
+        // The re-snap of the chunk's instances with the new deltas (drained by the view updates)
+        const ChunkId c = n.base->chunk(k);
+        SampleRect box;
+        box.i0 = int64_t(c.x) * S;
+        box.k0 = int64_t(c.z) * S;
+        box.i1 = box.i0 + S;
+        box.k1 = box.k0 + S;
+        if (n.dirty.empty())
+            n.dirty.push_back(box);
+        else
+        {
+            SampleRect& d = n.dirty.front();
+            d.i0          = std::min(d.i0, box.i0);
+            d.k0          = std::min(d.k0, box.k0);
+            d.i1          = std::max(d.i1, box.i1);
+            d.k1          = std::max(d.k1, box.k1);
+        }
+    }
+}
+
 void FarContentSystem::terrainChanged(SpaceId s, const SampleRect& box)
 {
     if (!haveSpace || s != space || box.empty() || nodes.empty()) return;
@@ -587,6 +709,8 @@ void FarContentSystem::terrainChanged(SpaceId s, const SampleRect& box)
     const int64_t S        = 256 / t.baseSpacing;
     for (auto& [id, n] : nodes)
     {
+        // S27b: a remote node's deltas come with its summary (summaryChanged)
+        if (remoteNode(id)) continue;
         const FarNodeChunks c = farNodeChunks(id, t.sizeChunks);
         // The node's samples grown by one level-L step (Δ_L reaches one step cell)
         const int64_t grow = farDeltaStep(t.baseSpacing, id.level) / t.baseSpacing;
@@ -620,10 +744,14 @@ void FarContentSystem::drainResnaps(bool all)
         // round 3)
         if (n.dirty.empty() || (n.stale && !capSkipped.count(id))) continue;
         if (budget <= 0) break;
-        const SampleRect box     = n.dirty.front();
-        const FarSummary summary = deriveFarSummary(w, id);
-        const int64_t cell       = int64_t(t.baseSpacing) * 256;
-        const int64_t grow       = int64_t(farDeltaStep(t.baseSpacing, id.level)) * 256;
+        const SampleRect box = n.dirty.front();
+        FarSummary scratch;
+        const FarSummary* received = summaryFor(id, scratch);
+        // No summary yet (a streaming client): the area stays dirty until it arrives
+        if (!received) continue;
+        const FarSummary& summary = *received;
+        const int64_t cell        = int64_t(t.baseSpacing) * 256;
+        const int64_t grow        = int64_t(farDeltaStep(t.baseSpacing, id.level)) * 256;
         const int64_t x0 = box.i0 * cell - grow, x1 = box.i1 * cell + grow;
         const int64_t z0 = box.k0 * cell - grow, z1 = box.k1 * cell + grow;
         const FarBase& b = *n.base;
@@ -844,6 +972,8 @@ bool FarContentSystem::allInstalled() const
 {
     for (const RegionId& d : desired)
     {
+        // S27b: a node waiting for its network inputs does not hold up completeView
+        if (!inputsReady(d)) continue;
         auto it = nodes.find(d);
         if ((it == nodes.end() || it->second.stale) && !capSkipped.count(d)) return false;
     }
@@ -880,13 +1010,15 @@ void FarContentSystem::update(SpaceId s, const Vec3& camera, bool complete)
     for (const auto& kv : pending)
         if (!desiredSet.count(kv.first)) stalePending.push_back(kv.first);
     for (const RegionId& id : stalePending) cancelPending(id);
+    // S27b: built results whose inputs went (a summary dropped meanwhile) wait for them again
+    for (auto it = built.begin(); it != built.end();) it = inputsReady(it->first) ? std::next(it) : built.erase(it);
     int budget = complete ? std::numeric_limits<int>::max() : config.nodesPerUpdate;
     for (const RegionId& d : desired)
     {
         if (budget <= 0) break;
         auto it = nodes.find(d);
         if (it != nodes.end() && !it->second.stale) continue;
-        if (built.count(d) || pending.count(d)) continue;
+        if (built.count(d) || pending.count(d) || !inputsReady(d)) continue;
         if (request(d)) budget--;
     }
     swap(complete);
@@ -926,7 +1058,7 @@ bool FarContentSystem::viewUpdate(SpaceId s, const Vec3& camera, bool complete, 
         {
             auto it = nodes.find(d);
             if (it != nodes.end() && !it->second.stale) continue;
-            if (!built.count(d) && !pending.count(d)) request(d);
+            if (!built.count(d) && !pending.count(d) && inputsReady(d)) request(d);
         }
         swap(true);
     }

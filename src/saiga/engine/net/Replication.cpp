@@ -171,6 +171,8 @@ struct Immediate
 Replication::Replication(World& world)
     : hostChunks(std::make_unique<HostChunkSubscriptions>(world)),
       clientChunks(std::make_unique<ClientChunkSync>(world)),
+      hostRegions(std::make_unique<HostRegionSubscriptions>(world)),
+      clientRegions(std::make_unique<ClientRegionSync>(world)),
       w(world)
 {
     if (w.isHost()) logConsumer = w.log.addConsumer();
@@ -414,6 +416,9 @@ void Replication::commit()
     // S26: the snapshots served and the interest sent in phase 8
     hostChunks->commit();
     clientChunks->commit();
+    // S27b: the region snapshots served and the region interest sent in phase 8
+    hostRegions->commit();
+    clientRegions->commit();
 }
 
 void Replication::abort(Phase aborted)
@@ -423,6 +428,8 @@ void Replication::abort(Phase aborted)
     // S26 (D16): staged in phase 8 only; the outbox drops the encoded messages
     hostChunks->abort();
     clientChunks->abort();
+    hostRegions->abort();
+    clientRegions->abort();
     // In reverse order, only what the aborted phase staged (finished phases keep their changes, as their messages)
     for (size_t i = slotUndo.size(); i-- > 0;)
         if (slotUndo[i].phase == aborted) host[slotUndo[i].index] = slotUndo[i].old;
@@ -505,6 +512,8 @@ void Replication::onHostLoad()
     netIdUndo.clear();
     // S26 (D11): every subscription goes; the clients subscribe again in the new epoch
     hostChunks->clear();
+    // S27b: the far-node subscriptions and the revisions too
+    hostRegions->clear();
     if (w.net)
     {
         // Resync v2: the epoch and the loaded generation info (the clients adopt the loaded pins)
@@ -984,7 +993,11 @@ void Replication::hostReplicate(bool networkOnly)
     snapshotSeqBefore  = snapshotSeq;
 
     // S26: a peer that left loses its chunk subscriptions
-    for (uint8_t p : w.peersLeft()) hostChunks->removePeer(p);
+    for (uint8_t p : w.peersLeft())
+    {
+        hostChunks->removePeer(p);
+        hostRegions->removePeer(p);
+    }
     // A peer admitted in this receive gets JoinAccept and the full spawn set of the current state; the others the
     // regular messages
     regularPeers.clear();
@@ -1259,6 +1272,8 @@ void Replication::hostReplicate(bool networkOnly)
             w.prof.addCounter(w.counterSnapshotBytes, double(bytes));
             w.prof.addCounter(w.counterSnapshots, double(hostChunks->servedCount()));
         }
+        // S27b (H11): the region snapshots after the chunk snapshots, under their own budget
+        hostRegions->serve(currentEpoch);
     }
 
     if (!anyPeer) return;
@@ -1744,6 +1759,8 @@ void Replication::extract(bool networkOnly)
     else
     {
         ownerStateSend(networkOnly);
+        // S27b: the far-node interest and the holds of the level-0 far nodes first (the chunk interest reads the holds)
+        clientRegions->extract();
         // S26 (D16): the chunk interest of this phase 8 (staged; commit applies it)
         clientChunks->extract();
         if (w.debugAfterReplication) w.debugAfterReplication();
@@ -2454,6 +2471,8 @@ void Replication::onResync(uint8_t from, const uint8_t* data, size_t size)
     // in the new epoch
     clearReplicatedChunkState();
     clientChunks->reset();
+    // S27b: the summaries and the far nodes built from them; the far nodes are subscribed again in the new epoch
+    clientRegions->reset();
     // D18: a streaming client's residency is dropped also when the pins stayed (replaceGeneration drops it only for
     // other pins): its resident chunks lost their state with the table and must wait for their new snapshots (the gate
     // acts only on promotion)

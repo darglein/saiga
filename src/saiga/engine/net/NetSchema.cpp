@@ -111,8 +111,9 @@ NetSchema NetSchema::fromWorld(const World& world)
     for (const SpaceTemplate& t : world.worldConfig().spaceTemplates)
         s.templates.push_back(Template{t.name, uint8_t(t.kind), t.baseSpacing, t.sizeChunks, uint16_t(t.generator),
                                        uint8_t(t.farLevels)});
-    s.worldFlags       = world.streaming() ? 1u : 0u;
-    s.maxChunksPerPeer = uint32_t(world.worldConfig().network.maxChunksPerPeer);
+    s.worldFlags        = world.streaming() ? 1u : 0u;
+    s.maxChunksPerPeer  = uint32_t(world.worldConfig().network.maxChunksPerPeer);
+    s.maxRegionsPerPeer = uint32_t(world.worldConfig().network.maxRegionsPerPeer);
     return s;
 }
 
@@ -200,6 +201,7 @@ void NetSchema::encodeSection(NetSchemaSection section, std::vector<uint8_t>& ou
         case NetSchemaSection::Flags:
             putU32(out, worldFlags);
             putU32(out, maxChunksPerPeer);
+            putU32(out, maxRegionsPerPeer);
             break;
     }
 }

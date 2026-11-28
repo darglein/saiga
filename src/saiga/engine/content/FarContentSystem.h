@@ -6,8 +6,11 @@
 
 // FarContentSystem (docs/engine_design.md §10.4; S27a, H4-H9 of docs/stages/S27_far_content.plan.md), owned by the
 // World (World::farContent()): the far nodes of the view camera's space. Active in a space with
-// SpaceTemplate::farLevels > 0 while the content render centres are View and a sink is set (off on streaming clients
-// until S27b: their local state is incomplete); the ContentRenderSystem then builds no View sets there.
+// SpaceTemplate::farLevels > 0 while the content render centres are View and a sink is set; the ContentRenderSystem
+// then builds no View sets there. S27b (H11): on a streaming client (whose local state covers only its subscribed
+// chunks) the nodes of levels >= 1 are built from the region summaries the host sends (ClientRegionSync: the version
+// runs, tombstones and level-L deltas) and the level-0 nodes from the held chunks' synced state; a node without its
+// inputs is not built and waits (completeView does not wait for it; readiness counts it as missing).
 //
 // A far node RegionId{space, L, x, z} (L in 0..farLevels; 0: one chunk) holds the tier-1 instances of its chunks with
 // counter < keptCount(v, slot, L) (the subset property: tombstones and re-snaps apply at every level) plus the plan's
@@ -102,7 +105,7 @@ class SAIGA_ENGINE_API FarContentSystem
     // A load or a pin change: every node is removed and selected again
     void dropAll();
 
-    // The far system draws the space (enabled, a sink, View centres, farLevels > 0, not a streaming client)
+    // The far system draws the space (enabled, a sink, View centres, farLevels > 0)
     bool servesSpace(SpaceId space) const;
     // View (TerrainSystem::updateView / completeView through the World): complete requests every desired node and runs
     // the pool with the caller until they are installed (false at the deadline: steady_clock seconds)
@@ -113,6 +116,13 @@ class SAIGA_ENGINE_API FarContentSystem
     void recordChanged(const ChunkId& chunk);
     // World::onTerrainChanged: the re-snap queue of the installed nodes
     void terrainChanged(SpaceId space, const SampleRect& box);
+    // S27b: the received summary of a node changed (ClientRegionSync; the indices of the chunks whose state changed):
+    // other version runs rebuild the node (the installed one stays until then), tombstones are diffed, the chunks'
+    // instances are re-snapped
+    void summaryChanged(const RegionId& node, const std::vector<int32_t>& chunks);
+    // S27b: the node's inputs are present (a streaming client: the received summary of a level >= 1 node, the Synced
+    // chunk of a level-0 node; otherwise always)
+    bool inputsReady(const RegionId& node) const;
     // The installed fraction of the desired nodes whose square lies within radius of the camera (1 when the space is
     // not served)
     double readiness(SpaceId space, const Vec3& camera, double radius) const;
@@ -226,6 +236,14 @@ class SAIGA_ENGINE_API FarContentSystem
     std::map<std::tuple<SpaceId, uint16_t, uint32_t>, std::array<uint32_t, kMaxFarLevels + 1>> keptCache;
     std::map<std::tuple<SpaceId, uint32_t, uint16_t>, MeshId> meshCache;
 
+    // S27b: a streaming client's node of level >= 1 (its inputs come from the region summary)
+    bool remoteNode(const RegionId& id) const;
+    // The version runs of a node (false: a remote node without its summary)
+    bool runsOf(const RegionId& node, std::vector<VersionRun>& out) const;
+    // The summary of a node: the received one of a remote node (null: none), else derived into scratch
+    const FarSummary* summaryFor(const RegionId& node, FarSummary& scratch) const;
+    // The tombstones of a chunk of the node (counter < keptCount at the node's level), sorted
+    std::vector<InstanceKey> tombstonesOf(const Node& n, int32_t chunk) const;
     void sendParameters(SpaceId space);
     void drainPool();
     void removeNode(const RegionId& id);

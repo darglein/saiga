@@ -18,8 +18,10 @@
 #include "saiga/engine/ecs/Ids.h"
 #include "saiga/engine/gameplay/PlayerAction.h"
 #include "saiga/engine/net/ClientChunkSync.h"
+#include "saiga/engine/net/ClientRegionSync.h"
 #include "saiga/engine/net/HostChunkSubscriptions.h"
 #include "saiga/engine/net/HostClock.h"
+#include "saiga/engine/net/HostRegionSubscriptions.h"
 #include "saiga/engine/net/InterpolationSystem.h"
 #include "saiga/engine/net/NetIds.h"
 #include "saiga/engine/net/NetVisitors.h"
@@ -156,6 +158,11 @@ class SAIGA_ENGINE_API Replication final : public NetIdResolver
     const HostChunkSubscriptions& subscriptions() const { return *hostChunks; }
     ClientChunkSync& chunkSync() { return *clientChunks; }
     const ClientChunkSync& chunkSync() const { return *clientChunks; }
+    // S27b: the region levels (host: the far-node subscriptions and revisions; client: the received summaries)
+    HostRegionSubscriptions& regionSubscriptions() { return *hostRegions; }
+    const HostRegionSubscriptions& regionSubscriptions() const { return *hostRegions; }
+    ClientRegionSync& regionSync() { return *clientRegions; }
+    const ClientRegionSync& regionSync() const { return *clientRegions; }
 
     // ---- the host state list (S22, §13.2): ordered host state messages, unencoded, sent by extract to every regular
     // peer after the component changes (also by stepNetworkOnly's extract), the sent ones removed when the step commits
@@ -266,6 +273,9 @@ class SAIGA_ENGINE_API Replication final : public NetIdResolver
     // S26: the chunk sync of both roles
     std::unique_ptr<HostChunkSubscriptions> hostChunks;
     std::unique_ptr<ClientChunkSync> clientChunks;
+    // S27b
+    std::unique_ptr<HostRegionSubscriptions> hostRegions;
+    std::unique_ptr<ClientRegionSync> clientRegions;
     std::vector<uint8_t> filtered;
     // Host: the step (+ 1; 0 = never) of the last JoinReject per peer (one per peer and step)
     std::array<uint64_t, 256> joinRejectedAtStep{};

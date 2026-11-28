@@ -1285,9 +1285,10 @@ TEST(FarContent, SubSetsOfLargeNodes)
     EXPECT_GE(total, fw.far().baseOf(n)->instances.size());
 }
 
-// Off on streaming clients (S27a: their local state is incomplete until S27b's region levels): the content render
-// sets serve the space and the far parameters are off
-TEST(FarContent, OffOnStreamingClients)
+// S27b: a streaming client serves its far space too, but a node without its inputs (the region summary of a level >= 1
+// node, the synced chunk of a level-0 node) is not built: completeView does not wait for it and readiness counts it as
+// missing (the client has not joined here: nothing arrives)
+TEST(FarContent, StreamingClientWaitsForInputs)
 {
     auto transports = LoopbackTransport::createNetwork(2);
     auto setup      = [&](NetRole role, uint8_t peer)
@@ -1306,11 +1307,15 @@ TEST(FarContent, OffOnStreamingClients)
     FarTest::attachView(host, hs);
     FarTest::attachView(client, cs);
     EXPECT_TRUE(host.farContent().servesSpace(0));
-    EXPECT_FALSE(client.farContent().servesSpace(0));
-    EXPECT_TRUE(client.farContentForUpdate().viewUpdate(0, kSquareCam, false));
+    EXPECT_TRUE(client.farContent().servesSpace(0));
+    EXPECT_TRUE(client.farContentForUpdate().viewUpdate(0, kSquareCam, true, nowMs() / 1000 + 60));
     ASSERT_TRUE(cs.farParameters());
-    EXPECT_EQ(cs.farParameters()->fullDistance, 0.0f);
+    EXPECT_EQ(cs.farParameters()->fullDistance, 512.0f);
+    EXPECT_FALSE(client.farContent().desiredNodes().empty());
     EXPECT_TRUE(client.farContent().installedNodes().empty());
+    EXPECT_EQ(client.farContent().pendingRequests(), 0);
+    for (const RegionId& d : client.farContent().desiredNodes()) EXPECT_FALSE(client.farContent().inputsReady(d));
+    EXPECT_LT(client.farContent().readiness(0, kSquareCam, 2000), 1.0);
 }
 
 // far_content through handleMessage: the settings and statistics, a settings change, a refused value

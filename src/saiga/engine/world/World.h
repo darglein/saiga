@@ -77,6 +77,12 @@ struct NetworkConfig
     size_t chunkSnapshotBytesPerStep = size_t(1) << 20;
     // The per-chunk subscriptions of one peer (a ChunkInterest beyond it is rejected input)
     size_t maxChunksPerPeer = 16384;
+    // S27b (H11): the encoded RegionSnapshot bytes per step, all peers together (at least one snapshot per step); the
+    // steps between two resends of a subscribed far node whose chunks changed; the far-node subscriptions of one peer
+    // (a RegionInterest beyond it is rejected input; in the network schema as maxChunksPerPeer)
+    size_t regionSnapshotBytesPerStep = size_t(256) << 10;
+    int regionResendSteps             = 30;
+    size_t maxRegionsPerPeer          = 4096;
 };
 
 // Game policies of a world (R-MECH-1; docs/engine_design.md §7.9). Later stages add their fields.
@@ -1039,6 +1045,9 @@ class SAIGA_ENGINE_API World
     // S26: the chunk sync of both roles (rejected input, the net counters)
     friend class HostChunkSubscriptions;
     friend class ClientChunkSync;
+    // S27b: the region-level sync (rejected input)
+    friend class HostRegionSubscriptions;
+    friend class ClientRegionSync;
     NetRole role     = NetRole::Host;
     uint8_t selfPeer = 0;
     std::unique_ptr<Replication> repl;

@@ -681,7 +681,7 @@ void TerrainSystem::sendPyramid(SpaceId space, const Vulkan::TerrainPyramidData&
     {
         VisualTimer t(visualMs);
         Vulkan::TerrainPyramidData merged;
-        if (TerrainVisualPatch::mergePyramid(*edits, space, pyramid, merged))
+        if (TerrainVisualPatch::mergePyramid(*edits, space, pyramid, merged, farDeltas))
         {
             p = merged;
             statistics.mergedSends++;
@@ -704,7 +704,7 @@ void TerrainSystem::sendTile(const RegionId& region, const Vulkan::TerrainTileDa
     {
         VisualTimer t(visualMs);
         Vulkan::TerrainTileData merged;
-        if (TerrainVisualPatch::mergeTile(*edits, region, layout(region.space), tile, merged))
+        if (TerrainVisualPatch::mergeTile(*edits, region, layout(region.space), tile, merged, farDeltas))
         {
             sink->setTerrainTile(region, merged);
             sentTiles.insert(region);
@@ -874,7 +874,7 @@ int64_t TerrainSystem::patchTileBox(SpaceId space, const SampleRect& box, bool p
         patchScratch.resize(size_t(w) * size_t(h));
         TerrainVisualPatch::mergedHeights(*edits, space, ti0 + a0 * span, tk0 + b0 * span, span, w, h,
                                           tile->data.heights->data() + size_t(b0 * N + a0), size_t(N),
-                                          patchScratch.data());
+                                          patchScratch.data(), farDeltas);
         sink->patchTerrainTile(r, int(a0), int(b0), w, h, patchScratch.data());
         statistics.patchCalls++;
     }
@@ -896,7 +896,8 @@ int64_t TerrainSystem::patchPyramidBox(SpaceId space, const SampleRect& box, boo
     {
         patchScratch.resize(size_t(w) * size_t(h));
         TerrainVisualPatch::mergedHeights(*edits, space, a0 * step, b0 * step, step, w, h,
-                                          p->heights->data() + size_t(b0 * P + a0), size_t(P), patchScratch.data());
+                                          p->heights->data() + size_t(b0 * P + a0), size_t(P), patchScratch.data(),
+                                          farDeltas);
         sink->patchTerrainPyramid(space, int(a0), int(b0), w, h, patchScratch.data());
         statistics.patchCalls++;
     }
