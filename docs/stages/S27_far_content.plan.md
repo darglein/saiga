@@ -1,8 +1,8 @@
 # S27: Far content
 
 Status: planned (plan written 2026-11-28 on branch `stage-s27`, based on `master` at 84b2209f7 with S24, S25 and S26
-merged; two review rounds applied (cited as "review round N, finding X"); open question 1 awaits the user; not
-implemented).
+merged; two review rounds applied (cited as "review round N, finding X"); open questions answered by the user (defaults
+accepted; frame-time and GPU budgets are reported, not gates: the games are tech demos); not implemented).
 
 Sections follow the stage plan template of S05; "Interfaces used", "Decisions", "Budget estimate", "Implementation
 steps", "Risks", "Open questions" and "Design-doc amendments" are added for this stage, as in S24-S26 and S36. Decision
@@ -56,7 +56,8 @@ Generated worlds are visible to the horizon (`docs/engine_design.md` §10.4, §1
   such a version store their generated bases once (in the background after a load or open), and clients receive those
   bases.
 - **Tech demo**: the flight demo shows forests, rocks and ruins to the horizon over its 32 km world; a flight across
-  the world at 200 m/s has p99 <= 1.5x median frame time, no frame above 33 ms and 0 streaming stalls (local).
+  the world at 200 m/s with 0 streaming stalls (local); p99, max frame time and the far GPU time are reported, not
+  gated (the user, 2026-11-28: tech demos, no ms budget for the content).
 
 ## Depends on
 
@@ -447,7 +448,7 @@ flat-colour model, the `SmoothTextured` base colour and the prototype foliage), 
   temporary directory per run (the **cold** run, the acceptance); `--far-cache <dir>` with a filled directory gives the
   warm run, reported separately (`far.cache: cold|warm` in the JSON); JSON: the common keys plus `p99`,
   `max_ms`, `frames_over_33ms`, `streaming_stalls`, `far {nodes_per_level, resident_instances, drawn_impostors,
-  band_ms, node_builds, cache_hits, cache_misses, max_pending, install_bytes}`; exit code non-zero if the acceptance
+  band_ms, node_builds, cache_hits, cache_misses, max_pending, install_bytes}`; exit code non-zero on streaming stalls or an unfinished run (the frame times are reported only), not if the old acceptance
   fails. Allowed with `--headless` (`EngineAppSetup::headlessBenchmarks`; offscreen, `headless: true` in the JSON) so an
   agent can measure without a window; the windowed run is the user's acceptance.
 - **H20 Statistics.** `RenderStatistics::instancesPerLod` and `TrackedMesh::perLod` get a fifth entry (the impostor
@@ -1082,7 +1083,7 @@ acceptance run).
   `game_world --benchmark flyover|forest` need a window and are run by the user (memory "no windows"), reported in
   Results.
 - `test_engine_far_benchmark` (S27a) with `SAIGA_FAR_BENCHMARK=full`, reported.
-- S27e: `game_flight --headless --benchmark crossing` (agent) and the windowed run (user, the acceptance: p99 <= 1.5x
+- S27e: `game_flight --headless --benchmark crossing` (agent) and the windowed run (user; reported, not gated: p99 <= 1.5x
   median, max <= 33 ms, 0 streaming stalls); the far GPU sections against §17.10 reported; a baseline committed.
 
 ## Done when
