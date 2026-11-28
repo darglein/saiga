@@ -33,6 +33,8 @@ namespace Engine
 {
 class World;
 struct FarSummary;
+struct FarChunkState;
+struct FarChunkBase;
 
 class SAIGA_ENGINE_API HostRegionSubscriptions
 {
@@ -40,8 +42,9 @@ class SAIGA_ENGINE_API HostRegionSubscriptions
     struct Stats
     {
         uint64_t interestMessages = 0, adds = 0, removes = 0, droppedEpoch = 0;
-        // Full and partial snapshots sent, their encoded bytes
-        uint64_t sent = 0, resent = 0, bytes = 0;
+        // Full and partial snapshots sent, their encoded bytes; S27d: the far bases of retired chunks sent, the
+        // snapshots deferred for a stored base
+        uint64_t sent = 0, resent = 0, bytes = 0, farBases = 0, deferredForBase = 0;
         // Chunks whose terrain deltas were left out of a snapshot to fit its body (CodeRabbit #98)
         uint64_t deltasOmitted = 0;
     };
@@ -78,6 +81,9 @@ class SAIGA_ENGINE_API HostRegionSubscriptions
 
     // The summary of a node with the host's revisions per chunk (a full snapshot's content)
     FarSummary summaryOf(const RegionId& node) const;
+    // S27d: the far bases of the retired chunks among the states (false: a stored base is missing; its conversion is
+    // requested)
+    bool farBasesOf(const RegionId& node, const std::vector<FarChunkState>& states, std::vector<FarChunkBase>& out);
 
    private:
     struct Sub
@@ -107,6 +113,8 @@ class SAIGA_ENGINE_API HostRegionSubscriptions
     size_t walked            = 0;
     size_t servedBytes       = 0;
     std::vector<Served> served;
+    // S27d: walked full snapshots whose retired chunks wait for their stored bases (re-queued by commit)
+    std::vector<std::pair<uint8_t, RegionId>> deferred;
     Stats statistics;
     bool loggedOversized = false;
     std::vector<uint8_t> bytes, body;

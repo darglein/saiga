@@ -345,8 +345,17 @@ std::shared_ptr<const FarBase> FarContentSystem::farBaseNow(const RegionId& node
     std::shared_ptr<const FarBase> found = w.generation().cache().findFar(key);
     if (found) return found;
     const std::shared_ptr<const FarBase> parent = parentBase(node);
+    // S27d: a streaming client's received far bases of retired chunks
+    const std::shared_ptr<const FarRetiredBases> retired = retiredBasesOf(node);
     return w.generation().cache().insertFar(
-        std::make_shared<const FarBase>(FarBaseBuilder::build(g, node, runs, farHash, parent.get())));
+        std::make_shared<const FarBase>(FarBaseBuilder::build(g, node, runs, farHash, parent.get(), retired.get())));
+}
+
+std::shared_ptr<const FarRetiredBases> FarContentSystem::retiredBasesOf(const RegionId& node) const
+{
+    if (!remoteNode(node)) return nullptr;
+    const FarSummary* s = w.replication().regionSync().summary(node);
+    return s ? s->farBases : nullptr;
 }
 
 bool FarContentSystem::request(const RegionId& node)
@@ -389,7 +398,7 @@ bool FarContentSystem::request(const RegionId& node)
                             if (r && r->fromDisk) statistics.diskHits++;
                             if (r) statistics.buildMs += r->buildMs;
                         },
-                        jobHookForTests);
+                        jobHookForTests, retiredBasesOf(node));
     statistics.maxPending = std::max(statistics.maxPending, int(pending.size()));
     return true;
 }

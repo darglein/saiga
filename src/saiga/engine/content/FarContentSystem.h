@@ -38,6 +38,7 @@
 #include "saiga/core/math/ChunkId.h"
 #include "saiga/core/math/Types.h"
 #include "saiga/engine/content/ChunkContent.h"
+#include "saiga/engine/content/FarBaseBuilder.h"
 #include "saiga/engine/content/gen/FarThinning.h"
 #include "saiga/engine/sync/RenderSink.h"
 #include "saiga/engine/terrain/SampleRect.h"
@@ -239,6 +240,8 @@ class SAIGA_ENGINE_API FarContentSystem
     // S27b: a streaming client's node of level >= 1 (its inputs come from the region summary)
     bool remoteNode(const RegionId& id) const;
     // The version runs of a node (false: a remote node without its summary)
+    // S27d: the far bases of a remote node's retired chunks (its received summary; null: none)
+    std::shared_ptr<const FarRetiredBases> retiredBasesOf(const RegionId& node) const;
     bool runsOf(const RegionId& node, std::vector<VersionRun>& out) const;
     // The summary of a node: the received one of a remote node (null: none), else derived into scratch
     const FarSummary* summaryFor(const RegionId& node, FarSummary& scratch) const;

@@ -19,7 +19,7 @@ namespace Engine
 namespace
 {
 constexpr size_t kZstdBodyBytes  = 1024;
-constexpr uint8_t kSnapshotFlags = kSnapshotZstd | kSnapshotDeltas | kSnapshotRecord;
+constexpr uint8_t kSnapshotFlags = kSnapshotZstd | kSnapshotDeltas | kSnapshotRecord | kSnapshotBase;
 
 uint64_t keyValue(const InstanceKey& k)
 {
@@ -144,6 +144,11 @@ void encodeChunkSnapshot(const ChunkSnapshotMessage& m, std::vector<uint8_t>& ou
         writeVarint(body, e.size());
         body.insert(body.end(), e.begin(), e.end());
     }
+    if (m.hasBase)
+    {
+        writeVarint(body, m.storedBase.size());
+        body.insert(body.end(), m.storedBase.begin(), m.storedBase.end());
+    }
     bool zstd = false;
     std::vector<uint8_t> packed;
     if (body.size() >= kZstdBodyBytes)
@@ -157,7 +162,7 @@ void encodeChunkSnapshot(const ChunkSnapshotMessage& m, std::vector<uint8_t>& ou
         }
     }
     putU8(out, uint8_t((zstd ? kSnapshotZstd : 0) | (m.hasDeltas ? kSnapshotDeltas : 0) |
-                       (m.hasRecord ? kSnapshotRecord : 0)));
+                       (m.hasRecord ? kSnapshotRecord : 0) | (m.hasBase ? kSnapshotBase : 0)));
     putU32(out, m.epoch);
     putU32(out, m.ticket);
     putU16(out, m.chunk.space);
@@ -185,6 +190,8 @@ bool decodeChunkSnapshot(const uint8_t* data, size_t size, ChunkSnapshotMessage&
     if (flags & ~kSnapshotFlags) return (error = "ChunkSnapshot: unknown flags", false);
     out.hasDeltas = (flags & kSnapshotDeltas) != 0;
     out.hasRecord = (flags & kSnapshotRecord) != 0;
+    out.hasBase   = (flags & kSnapshotBase) != 0;
+    if (out.hasBase && !out.hasRecord) return (error = "ChunkSnapshot: a stored base without a record", false);
     if (out.N > 257) return (error = "ChunkSnapshot: N above 257", false);
     if (out.hasDeltas && out.N == 0) return (error = "ChunkSnapshot: deltas without a sample grid", false);
     // The body
@@ -234,6 +241,13 @@ bool decodeChunkSnapshot(const uint8_t* data, size_t size, ChunkSnapshotMessage&
         std::string codecError;
         if (!TerrainDeltaCodec::decode(e, size_t(len), false, out.deltas.size(), out.deltas.data(), &codecError))
             return (error = "ChunkSnapshot: " + codecError, false);
+    }
+    if (out.hasBase)
+    {
+        const uint64_t len = b.varint();
+        const uint8_t* e   = b.bytes(len);
+        if (!b.ok || len == 0) return (error = "ChunkSnapshot: a truncated stored base", false);
+        out.storedBase.assign(e, e + len);
     }
     if (!b.atEnd()) return (error = "ChunkSnapshot: bytes left over", false);
     return true;

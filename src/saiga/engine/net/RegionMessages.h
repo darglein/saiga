@@ -11,11 +11,13 @@
 //                   level (u8), x, z (i32); adds: level (u8), x, z (i32), ticket (u32)
 //   RegionSnapshot  host -> client, ChunkData: flags (u8: bit 0 zstd body, bit 1 deltas present, bit 2 far bases
 //                   (S27d), bit 3 partial: only the chunks whose revision rose); epoch (u32); ticket (u32); space
-//                   (u16); level (u8); x, z (i32); the body (zstd with bit 0) = encodeFarSummary (FarSummary.h)
+//                   (u16); level (u8); x, z (i32); the body (zstd with bit 0) = encodeFarSummary (FarSummary.h),
+//                   with bit 2 (full snapshots only) followed by encodeFarBases (the retired chunks' far bases)
 //
-// Bounds: an interest of 1..1024 entries, levels 1..9; a decompressed body of at most 8 MB; unknown flag bits (bit 2
-// too until S27d) and bytes left over are errors. The decoders check what needs no world; the handlers check the rest
-// (the space, the level against its farLevels, the node inside the space, M, the entries against the generation).
+// Bounds: an interest of 1..1024 entries, levels 1..9; a decompressed body of at most 8 MB; unknown flag bits, far
+// bases in a partial snapshot and bytes left over are errors. The decoders check what needs no world; the handlers
+// check the rest (the space, the level against its farLevels, the node inside the space, M, the entries against the
+// generation).
 
 #pragma once
 
@@ -58,10 +60,11 @@ struct RegionInterestMessage
 
 struct RegionSnapshotMessage
 {
-    bool partial    = false;
-    bool hasDeltas  = false;
-    uint32_t epoch  = 0;
-    uint32_t ticket = 0;
+    bool partial     = false;
+    bool hasDeltas   = false;
+    bool hasFarBases = false;  // S27d
+    uint32_t epoch   = 0;
+    uint32_t ticket  = 0;
     RegionId node;
     // The body uncompressed (encodeFarSummary; decodeFarSummary with the node's M)
     std::vector<uint8_t> body;

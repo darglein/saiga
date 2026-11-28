@@ -8,9 +8,12 @@
 
 #include "saiga/engine/content/ChunkRecords.h"
 #include "saiga/engine/content/GenerationPipeline.h"
+#include "saiga/engine/content/StoredBaseCodec.h"
+#include "saiga/engine/content/StoredBases.h"
 #include "saiga/engine/core/Log.h"
 #include "saiga/engine/net/ChunkMessages.h"
 #include "saiga/engine/net/Replication.h"
+#include "saiga/engine/save/ChunkRecordCodec.h"
 #include "saiga/engine/streaming/ChunkResidency.h"
 #include "saiga/engine/terrain/TerrainEditStore.h"
 #include "saiga/engine/terrain/TerrainMessages.h"
@@ -369,6 +372,35 @@ void ClientChunkSync::onSnapshot(uint8_t from, const uint8_t* data, size_t size)
             return;
         }
     }
+    // S27d (H16): a record at a retired version comes with its stored base (this client never generates it)
+    StoredBase base;
+    const bool retired = m.hasRecord && g.retirement.retired(m.placementVersion);
+    if (retired != m.hasBase)
+    {
+        reject(from,
+               retired ? "ChunkSnapshot: a retired placement version without its stored base"
+                       : "ChunkSnapshot: a stored base of a placement version that is not retired",
+               true);
+        return;
+    }
+    if (m.hasBase)
+    {
+        ChunkPlacement placement;
+        if (!decodeStoredBase(m.storedBase.data(), m.storedBase.size(), c, placement, error))
+        {
+            reject(from, "ChunkSnapshot: " + error, true);
+            return;
+        }
+        if (placement.placementVersion != m.placementVersion || placement.pinnedVersion != g.pinned)
+        {
+            reject(from, "ChunkSnapshot: the stored base's versions differ from the record's and the pin", true);
+            return;
+        }
+        auto frame = std::make_shared<std::vector<uint8_t>>();
+        zstdCompress(m.storedBase.data(), m.storedBase.size(), 3, *frame);
+        base.version = m.placementVersion;
+        base.frame   = std::move(frame);
+    }
     // Only the snapshot of the current subscription (D7)
     auto it = table.find(c);
     if (it == table.end() || it->second.state != State::Pending || it->second.awaitingIndex ||
@@ -397,6 +429,14 @@ void ClientChunkSync::onSnapshot(uint8_t from, const uint8_t* data, size_t size)
         st.setSequence(c, m.sequence);
     else
         st.removeEntry(c);
+    // The stored base before the record's listeners (they read the placement)
+    if (base.frame)
+    {
+        if (!w.storedBases().has(c)) statistics.basesReceived++;
+        w.storedBasesForUpdate().set(c, std::move(base));
+    }
+    else
+        w.storedBasesForUpdate().erase(c);
     if (m.hasRecord)
         records.set(c, m.placementVersion, std::move(m.keys));
     else
@@ -842,6 +882,8 @@ void ClientChunkSync::drop(const ChunkId& c)
     // The shared border with another subscribed chunk (Pending or Synced) stays
     st.dropChunk(c, [&](const ChunkId& n) { return table.count(n) != 0; });
     records.erase(c);
+    // S27d: the received stored base goes with its record
+    w.storedBasesForUpdate().erase(c);
     if (hadDeltas)
     {
         w.reserveTerrainChange();

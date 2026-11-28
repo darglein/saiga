@@ -19,7 +19,7 @@ namespace
 {
 constexpr size_t kZstdBodyBytes = 1024;
 // S27b knows no far bases (bit 2 comes with S27d)
-constexpr uint8_t kRegionFlags = kRegionZstd | kRegionDeltas | kRegionPartial;
+constexpr uint8_t kRegionFlags = kRegionZstd | kRegionDeltas | kRegionFarBases | kRegionPartial;
 }  // namespace
 
 void encodeRegionInterest(const RegionInterestMessage& m, std::vector<uint8_t>& out)
@@ -94,8 +94,8 @@ void encodeRegionSnapshot(const RegionSnapshotMessage& m, std::vector<uint8_t>& 
             zstd = true;
         }
     }
-    putU8(out,
-          uint8_t((zstd ? kRegionZstd : 0) | (m.hasDeltas ? kRegionDeltas : 0) | (m.partial ? kRegionPartial : 0)));
+    putU8(out, uint8_t((zstd ? kRegionZstd : 0) | (m.hasDeltas ? kRegionDeltas : 0) |
+                       (m.hasFarBases ? kRegionFarBases : 0) | (m.partial ? kRegionPartial : 0)));
     putU32(out, m.epoch);
     putU32(out, m.ticket);
     putU16(out, m.node.space);
@@ -120,8 +120,10 @@ bool decodeRegionSnapshot(const uint8_t* data, size_t size, RegionSnapshotMessag
     if (!r.ok) return (error = "RegionSnapshot: truncated header", false);
     if (flags & ~kRegionFlags) return (error = "RegionSnapshot: unknown flags", false);
     if (out.node.level < 1 || out.node.level > 9) return (error = "RegionSnapshot: a level outside 1..9", false);
-    out.hasDeltas       = (flags & kRegionDeltas) != 0;
-    out.partial         = (flags & kRegionPartial) != 0;
+    out.hasDeltas   = (flags & kRegionDeltas) != 0;
+    out.partial     = (flags & kRegionPartial) != 0;
+    out.hasFarBases = (flags & kRegionFarBases) != 0;
+    if (out.partial && out.hasFarBases) return (error = "RegionSnapshot: far bases in a partial snapshot", false);
     const uint8_t* body = data + r.pos;
     const size_t n      = r.remaining();
     if (flags & kRegionZstd)

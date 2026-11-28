@@ -21,6 +21,8 @@
 #include "saiga/export.h"
 
 #include <cstdint>
+#include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -67,6 +69,15 @@ struct FarChunkState
     bool clean(uint16_t current) const { return version == current && tombstones.empty() && deltas.empty(); }
 };
 
+// S27d (H16): the far base of a retired chunk of a node (a RegionSnapshot's bit 2): its version and its instances with
+// counter < keptCount(version, slot, level), in (slot, counter) order
+struct FarChunkBase
+{
+    int32_t index    = 0;
+    uint16_t version = 0;
+    std::vector<TierOneInstance> instances;
+};
+
 struct SAIGA_ENGINE_API FarSummary
 {
     RegionId node;
@@ -75,6 +86,9 @@ struct SAIGA_ENGINE_API FarSummary
     int32_t step = 0, samples = 0;  // the delta step (metres) and M
     // The chunks that differ from {current version, no tombstones, no deltas}, by ascending index
     std::vector<FarChunkState> states;
+    // S27d: the received far bases of the node's retired chunks by chunk index (a streaming client; immutable, sent
+    // once per ticket with the full snapshot; null: none)
+    std::shared_ptr<const std::map<int32_t, std::vector<TierOneInstance>>> farBases;
     // The state of a chunk (null: current version, nothing modified)
     const FarChunkState* find(int32_t index) const;
     // S27b: replaces (or inserts) a chunk's state, a clean one removes it (current: the space's current version)
@@ -102,8 +116,14 @@ SAIGA_ENGINE_API bool encodeFarSummary(const std::vector<FarChunkState>& states,
 // Untrusted input (samples: M of the node's level, from the space): false with the error. Bounds: at most 2^18
 // entries, strictly ascending indices, at most kMaxChunkTombstones keys per chunk (strictly ascending, slot <= 255),
 // M * M deltas, no bytes left over. The handler checks the rest against the world (indices, versions, slots, counters)
+// S27d: with farBases (a RegionSnapshot's bit 2) the far bases follow the entries and are decoded into it
 SAIGA_ENGINE_API bool decodeFarSummary(const uint8_t* data, size_t size, bool deltas, int32_t samples,
-                                       std::vector<FarChunkState>& out, std::string& error);
+                                       std::vector<FarChunkState>& out, std::string& error,
+                                       std::vector<FarChunkBase>* farBases = nullptr);
+// S27d: the far bases after a summary's entries: chunk count (varint); per chunk (ascending index) the index (varint
+// difference to the previous, the first absolute), version (u16) and the instances in the far cache payload's
+// per-chunk form (StoredBaseCodec.h)
+SAIGA_ENGINE_API void encodeFarBases(const std::vector<FarChunkBase>& bases, std::vector<uint8_t>& out);
 // The interpolated delta Δ_L at a chunk-relative position (1/256 m) of a chunk's level-L delta grid (§12.2's
 // triangulation in integers; 0 without deltas)
 SAIGA_ENGINE_API int32_t farDeltaAt(const FarSummary& summary, const FarChunkState& state, int32_t x, int32_t z);
