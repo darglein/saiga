@@ -188,13 +188,19 @@ class FarRenderTest : public RenderSceneTest
     std::unique_ptr<World> world;
     std::unique_ptr<VulkanRenderSink> sink;
 };
+class FarGolden : public FarRenderTest
+{
+};
+class ImpostorFiles : public FarRenderTest
+{
+};
 }  // namespace
 
 // The golden far_forest (§17.6; golden mode: the cascades at 1024 to 800 m, the horizon map; ACES at a fixed EV100,
 // noon): the far test world from 400 m above its corner, looking across it: the far nodes of levels 0..4 (D0 150 m, the
 // view distance 2.5 km) drawn as octahedral impostors (the trees, the rocks) and billboards (the site pillars) beyond
 // their last LOD, with their shadows in the far cascades; the impostors are drawn and cast (statistics)
-TEST_F(FarRenderTest, Forest)
+TEST_F(FarGolden, Forest)
 {
     Vulkan::RenderSceneParameters p = goldenSceneParameters();
     p.impostorBakesPerFrame         = 8;
@@ -240,7 +246,7 @@ TEST_F(FarRenderTest, Forest)
 // The sink's impostor files (H14): a mesh registered with its baked file in the directory takes the file (no run-time
 // bake); a file of another source hash (stale) and a missing one are baked at run time; strict mode lists them as
 // errors (the benchmark's refusal)
-TEST_F(FarRenderTest, SinkReadsImpostorFiles)
+TEST_F(ImpostorFiles, SinkReadsImpostorFiles)
 {
     Create(64, 48, 1);
     namespace fs = std::filesystem;

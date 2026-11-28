@@ -294,6 +294,17 @@ class ImpostorTest : public RenderSceneTest
     }
 };
 
+// The suites of the plan's test list (one fixture)
+class ImpostorBake : public ImpostorTest
+{
+};
+class ImpostorFile : public ImpostorTest
+{
+};
+class ImpostorRender : public ImpostorTest
+{
+};
+
 // The frames' render statistics of the newest frame (waits for it)
 RenderStatistics newestStatistics(RenderScene& scene)
 {
@@ -424,7 +435,7 @@ TEST(ImpostorMath, FrameWeights)
 
 // The bake's frames: a box with a red +x side; every frame shows the box centred (the coverage's centroid at the
 // tile's centre), the red side exactly in the frames whose direction sees it, with the object-space normal +x there
-TEST_F(ImpostorTest, FramesMatchDirections)
+TEST_F(ImpostorBake, FramesMatchDirections)
 {
     scene->addMesh(10, "impostor_marked", markedBox(20, octahedralImpostor(8, false)), 1);
     ImpostorAtlasData d;
@@ -475,7 +486,7 @@ TEST_F(ImpostorTest, FramesMatchDirections)
 // The PrototypeFoliage class bakes with its fragment shader's IMPOSTOR_BAKE variant: a leaf card (layer 0 of the
 // foliage texture) is perforated by the texture's cutoff (less coverage than the opaque card of the same size) and has
 // the leaves' green albedo; the opaque card (layer -1) the bark's
-TEST_F(ImpostorTest, FoliageClassBakes)
+TEST_F(ImpostorBake, FoliageClassBakes)
 {
     scene->setFoliageTexture(3);
     MaterialData m;
@@ -536,7 +547,7 @@ TEST_F(ImpostorTest, FoliageClassBakes)
 // The dilation fills the texels around the silhouette with the neighbouring colours: no empty texel of a frame next to
 // a covered one is darker than half of its covered neighbours' colour (bilinear filtering at the edge does not darken
 // the impostor)
-TEST_F(ImpostorTest, DilationLeavesNoDarkFringe)
+TEST_F(ImpostorBake, DilationLeavesNoDarkFringe)
 {
     scene->addMesh(11, "impostor_tree_dilate", treeMesh(40, octahedralImpostor()), 1);
     ImpostorAtlasData d;
@@ -583,7 +594,7 @@ TEST_F(ImpostorTest, DilationLeavesNoDarkFringe)
 
 // The file round-trips; a corrupt, truncated or foreign file is refused; the source hash covers the generating inputs
 // (the options, the asset version, the material, the palette when used) and not the mesh's float geometry
-TEST_F(ImpostorTest, RoundTripAndStaleness)
+TEST_F(ImpostorFile, RoundTripAndStaleness)
 {
     scene->addMesh(12, "impostor_tree_file", treeMesh(40, billboardImpostor()), 1);
     ImpostorAtlasData d;
@@ -638,7 +649,7 @@ TEST_F(ImpostorTest, RoundTripAndStaleness)
 // The impostor LOD: beyond the last LOD's end the culling selects the impostor bucket (statistics entry 4, also of the
 // tracked meshes) once the atlas is set; before (a deferred bake) the last geometric LOD up to the impostor's end;
 // beyond the impostor's end nothing
-TEST_F(ImpostorTest, LodSelectsImpostorBeyondLastLod)
+TEST_F(ImpostorRender, LodSelectsImpostorBeyondLastLod)
 {
     ImpostorOptions o = octahedralImpostor();
     o.endDistance     = 100;
@@ -677,7 +688,7 @@ TEST_F(ImpostorTest, LodSelectsImpostorBeyondLastLod)
 // The comparison (H13): the test tree drawn as the mesh, as its billboard and as its octahedral impostor just beyond
 // the switch distance (40 m) from five directions (side, 30 and 60 degrees, the top, an oblique one): the coverage's
 // IoU with the mesh's at least 0.85 (octahedral) and 0.7 (billboard), the mean colour of the covered pixels within 0.04
-TEST_F(ImpostorTest, KindsMatchMesh)
+TEST_F(ImpostorRender, KindsMatchMesh)
 {
     scene->addMesh(30, "impostor_tree_mesh", treeMesh(1e5f, ImpostorOptions()), 1);
     scene->addMesh(31, "impostor_tree_bb", treeMesh(40, billboardImpostor()), 1);
@@ -713,7 +724,7 @@ TEST_F(ImpostorTest, KindsMatchMesh)
 
 // Relighting (no baked light): with the studio sun from +x the right half of the tree (the camera looks along -z) is
 // brighter than the left, with the sun from -x the left; the impostor follows the sun like the mesh
-TEST_F(ImpostorTest, Relightable)
+TEST_F(ImpostorRender, Relightable)
 {
     scene->addMesh(40, "impostor_tree_mesh_l", treeMesh(1e5f, ImpostorOptions()), 1);
     scene->addMesh(41, "impostor_tree_oct_l", treeMesh(40, octahedralImpostor()), 1);
@@ -749,7 +760,7 @@ TEST_F(ImpostorTest, Relightable)
 // The reconstructed depth: a red box sunk halfway into a gray ground plate shows above the ground as the mesh does (the
 // card's flat depth in front of the box would show its buried half): the IoU of the red pixels with the mesh's at least
 // 0.85 and their lowest row within 2 rows
-TEST_F(ImpostorTest, DepthIntersectsGround)
+TEST_F(ImpostorRender, DepthIntersectsGround)
 {
     scene->addMaterial(2, "impostor_ground", MaterialData());
     scene->addMesh(50, "impostor_ground", boxLods(vec3(0, -0.5f, 0), vec3(30, 0.5f, 30), ucvec4(30, 30, 30, 255), 1e5f),
@@ -787,7 +798,7 @@ TEST_F(ImpostorTest, DepthIntersectsGround)
 }
 
 // More meshes with impostors than RenderSceneParameters::impostorCapacity is fatal, naming the parameter
-TEST_F(ImpostorTest, CapacityIsFatal)
+TEST_F(ImpostorRender, CapacityIsFatal)
 {
     RenderSceneParameters p;
     p.impostorCapacity = 1;
@@ -805,7 +816,7 @@ TEST_F(ImpostorTest, CapacityIsFatal)
 namespace
 {
 // The cascades of a far caster (S36a2's Shadows fixture): the ShadowFactor view, the studio sun
-class ImpostorShadowTest : public ImpostorTest
+class ImpostorShadows : public ImpostorTest
 {
    protected:
     ivec2 Size() const override { return ivec2(192, 192); }
@@ -839,7 +850,7 @@ class ImpostorShadowTest : public ImpostorTest
 
 // The far cascade (H15): a tower 160 m from the camera, beyond its impostor's switch distance, casts into cascade 3 as
 // its impostor (the card faces the sun, the reconstructed depth): the shadowed pixels within 10 % of the mesh's
-TEST_F(ImpostorShadowTest, CasterInFarCascade)
+TEST_F(ImpostorShadows, CasterInFarCascade)
 {
     scene->addMaterial(2, "impostor_shadow_ground", MaterialData());
     scene->addMesh(70, "impostor_shadow_ground",
@@ -869,7 +880,7 @@ TEST_F(ImpostorShadowTest, CasterInFarCascade)
 // The shadow atlas (H15): a point light 12 m from a tower, beyond its impostor's switch distance (8 m by the light's
 // distance; the atlas faces apply no far rule), casts its impostor into the atlas: the pixels it darkens within 15 % of
 // the mesh's; without the impostor class's shadow entry the shadow is gone
-TEST_F(ImpostorShadowTest, AtlasFaceCaster)
+TEST_F(ImpostorShadows, AtlasFaceCaster)
 {
     LightingParameters p = scene->lightingParameters();
     p.sunShadows         = false;
