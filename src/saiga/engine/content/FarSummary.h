@@ -10,7 +10,9 @@
 // placement version per chunk, run-length coded), per chunk that differs from {the current version, no tombstones, no
 // deltas}: its version, the tombstones the node holds (counter < keptCount(v, slot, L)) and the terrain deltas at the
 // node's level-L samples (step min(baseSpacing * 2^L, 32) m, M = 256 / step + 1 per side; the exact level-0 samples
-// at level 0). S27b sends it as the body of a RegionSnapshot.
+// at level 0). S27b sends it as the body of a RegionSnapshot (encodeFarSummary, the canonical encoding) with a revision
+// per chunk (the host's revision of the chunk's last record or delta change, HostRegionSubscriptions); a streaming
+// client builds its far nodes of levels >= 1 from the received summaries (ClientRegionSync).
 
 #pragma once
 
@@ -19,6 +21,7 @@
 #include "saiga/export.h"
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace Saiga
@@ -49,10 +52,19 @@ struct FarChunkState
 {
     int32_t index    = 0;  // in the node (row-major)
     uint16_t version = 0;  // the effective placement version
+    // S27b: the host's revision of the chunk (0: unchanged since the host's load; not derived locally)
+    uint64_t revision = 0;
     // The tombstones the node holds (counter < keptCount(version, slot, level)), sorted
     std::vector<InstanceKey> tombstones;
     // The terrain deltas at the level's samples (M x M, row-major z then x; empty: none)
     std::vector<int32_t> deltas;
+    // Equal content (the revision is not compared)
+    bool sameContent(const FarChunkState& o) const
+    {
+        return index == o.index && version == o.version && tombstones == o.tombstones && deltas == o.deltas;
+    }
+    // Nothing differs from a chunk without a record or deltas (a partial snapshot's entry that removes the chunk)
+    bool clean(uint16_t current) const { return version == current && tombstones.empty() && deltas.empty(); }
 };
 
 struct SAIGA_ENGINE_API FarSummary
@@ -65,6 +77,8 @@ struct SAIGA_ENGINE_API FarSummary
     std::vector<FarChunkState> states;
     // The state of a chunk (null: current version, nothing modified)
     const FarChunkState* find(int32_t index) const;
+    // S27b: replaces (or inserts) a chunk's state, a clean one removes it (current: the space's current version)
+    void set(FarChunkState state, uint16_t current);
 };
 
 // The version runs of a node (World::effectivePlacementVersion of its chunks in row-major order)
@@ -72,6 +86,24 @@ SAIGA_ENGINE_API std::vector<VersionRun> farVersionRuns(const World& world, cons
 // The versions per chunk of the runs
 SAIGA_ENGINE_API std::vector<uint16_t> expandVersionRuns(const std::vector<VersionRun>& runs);
 SAIGA_ENGINE_API FarSummary deriveFarSummary(const World& world, const RegionId& node);
+// S27b: the state of one chunk (index) of a node (clean when nothing differs; revision 0)
+SAIGA_ENGINE_API FarChunkState deriveFarChunkState(const World& world, const RegionId& node, int32_t index);
+// S27b: an empty summary of a node (no states; runs of the current version) and the runs of a summary's states
+SAIGA_ENGINE_API FarSummary emptyFarSummary(const RegionId& node, int32_t sizeChunks, int32_t baseSpacing,
+                                            uint16_t current);
+SAIGA_ENGINE_API std::vector<VersionRun> farVersionRunsOf(const FarSummary& summary, uint16_t current);
+
+// S27b: the canonical encoding of a summary's chunk entries (the body of a RegionSnapshot): count (varint); per entry
+// (ascending index) the index (varint difference to the previous, the first absolute), revision (varint), version
+// (u16), tombstone key count (varint), keys ascending as varint differences of slot << 24 | counter, and with deltas
+// (any entry has some) the delta length (varint, 0: none) and the dense M x M deltas (TerrainDeltaCodec). Returns
+// whether the delta fields are present
+SAIGA_ENGINE_API bool encodeFarSummary(const std::vector<FarChunkState>& states, std::vector<uint8_t>& out);
+// Untrusted input (samples: M of the node's level, from the space): false with the error. Bounds: at most 2^18
+// entries, strictly ascending indices, at most kMaxChunkTombstones keys per chunk (strictly ascending, slot <= 255),
+// M * M deltas, no bytes left over. The handler checks the rest against the world (indices, versions, slots, counters)
+SAIGA_ENGINE_API bool decodeFarSummary(const uint8_t* data, size_t size, bool deltas, int32_t samples,
+                                       std::vector<FarChunkState>& out, std::string& error);
 // The interpolated delta Δ_L at a chunk-relative position (1/256 m) of a chunk's level-L delta grid (§12.2's
 // triangulation in integers; 0 without deltas)
 SAIGA_ENGINE_API int32_t farDeltaAt(const FarSummary& summary, const FarChunkState& state, int32_t x, int32_t z);

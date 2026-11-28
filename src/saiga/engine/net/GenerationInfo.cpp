@@ -32,6 +32,7 @@ GenerationInfo generationInfoOf(const World& world)
         g.pinned  = plans.pinned.at(g.name);
         g.current = plans.current.at(g.name);
         for (const GeneratorSlot& s : e->slots) g.slots.push_back({s.name, s.flags});
+        g.farHash = farThinningRangeHash(*e->generator, uint32_t(e->slots.size()), g.pinned, g.current);
         m.generators.push_back(std::move(g));
     }
     m.spaceCount   = uint32_t(plans.spaces.size());
@@ -54,6 +55,7 @@ void encodeGenerationInfo(const GenerationInfo& m, std::vector<uint8_t>& out)
             putString(out, s.name);
             putU32(out, s.flags);
         }
+        putU64(out, g.farHash);
     }
     putU32(out, m.spaceCount);
     putU64(out, m.combinedHash);
@@ -65,8 +67,8 @@ bool decodeGenerationInfo(WireReader& r, GenerationInfo& out, std::string& error
     out.seed                  = r.u64();
     const uint16_t generators = r.u16();
     if (!r.ok) return (error = "generation info: truncated", false);
-    // Each generator takes at least 7 bytes, each slot 5
-    if (generators > kMaxGenerators || uint64_t(generators) * 7 > r.remaining())
+    // Each generator takes at least 15 bytes, each slot 5
+    if (generators > kMaxGenerators || uint64_t(generators) * 15 > r.remaining())
         return (error = "generation info: the generator count does not fit", false);
     out.generators.resize(generators);
     for (auto& g : out.generators)
@@ -84,6 +86,7 @@ bool decodeGenerationInfo(WireReader& r, GenerationInfo& out, std::string& error
             s.name  = r.string(kMaxNameBytes);
             s.flags = r.u32();
         }
+        g.farHash = r.u64();
     }
     out.spaceCount   = r.u32();
     out.combinedHash = r.u64();

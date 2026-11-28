@@ -177,7 +177,9 @@ inline WorldSetup contentTestSetup(uint16_t maxVersion, std::shared_ptr<ContentC
     s.renderAssets          = contentTestAssets;
     s.sharedContent         = cache ? cache : std::make_shared<ContentCache>();
     const bool v2           = maxVersion >= 2;
-    SAIGA_ASSERT(maxVersion <= 2 || variant == Variant::Committed, "contentTestSetup: version 3 has no variants");
+    SAIGA_ASSERT(maxVersion <= 2 || variant == Variant::Committed || variant == Variant::FarCurveV3,
+                 "contentTestSetup: version 3 has only the FarCurveV3 variant");
+    SAIGA_ASSERT(variant != Variant::FarCurveV3 || maxVersion >= 3, "contentTestSetup: FarCurveV3 is a v3 variant");
     switch (variant)
     {
         case Variant::Committed:
@@ -196,6 +198,9 @@ inline WorldSetup contentTestSetup(uint16_t maxVersion, std::shared_ptr<ContentC
         case Variant::ReleasedChangeV1:
             s.generators = v2 ? registerContentTestGenerators<2, Variant::ReleasedChangeV1>
                               : registerContentTestGenerators<1, Variant::ReleasedChangeV1>;
+            break;
+        case Variant::FarCurveV3:
+            s.generators = registerContentTestGenerators<3, Variant::FarCurveV3>;
             break;
     }
     return s;

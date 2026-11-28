@@ -25,7 +25,8 @@
 //   thinning curves (test_tree kDefaultFarThinning, test_rock keep 0.7 with the default minimum); v1 and v2 are
 //   row-ordered and keep every candidate at every far level.
 // The variants (tests only, never in the committed file): PlanChangeV2 moves site 1 by 256 m in v2 (the same space
-// table, other heights), TableChangeV2 lists a second test_valley instance in v2, ReleasedChangeV1 moves site 1 in v1.
+// table, other heights), TableChangeV2 lists a second test_valley instance in v2, ReleasedChangeV1 moves site 1 in v1,
+// FarCurveV3 (S27b) thins test_rock of v3 faster (keep 0.6: another far hash, the same content).
 
 #pragma once
 
@@ -52,7 +53,8 @@ enum class Variant : uint8_t
     Committed,
     PlanChangeV2,
     TableChangeV2,
-    ReleasedChangeV1
+    ReleasedChangeV1,
+    FarCurveV3
 };
 
 class TestTerrainGenerator final : public Generator
@@ -207,8 +209,9 @@ class TestTerrainGenerator final : public Generator
     uint32_t keptCount(uint16_t version, uint32_t slot, int level) const override
     {
         if (version < 3) return candidatesPerChunk(slot);
-        return farKeptCount(slot == 0 ? kDefaultFarThinning : farThinningUniform(45875, 2048), candidatesPerChunk(slot),
-                            level);
+        const uint32_t rockKeep = variant == Variant::FarCurveV3 ? 39322 : 45875;
+        return farKeptCount(slot == 0 ? kDefaultFarThinning : farThinningUniform(rockKeep, 2048),
+                            candidatesPerChunk(slot), level);
     }
 
     void grassMask(uint16_t version, const WorldPlan& plan, ChunkId chunk, GrassMask& out) const override

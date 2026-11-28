@@ -400,7 +400,8 @@ TEST(JoinMessages, RoundTripsAndBounds)
     encodeJoinRequest(r, bytes);
     // The frozen prefix (D3): the protocol version, little-endian
     ASSERT_GE(bytes.size(), 4u);
-    EXPECT_EQ((std::vector<uint8_t>(bytes.begin(), bytes.begin() + 4)), (std::vector<uint8_t>{1, 0, 0, 0}));
+    EXPECT_EQ((std::vector<uint8_t>(bytes.begin(), bytes.begin() + 4)),
+              (std::vector<uint8_t>{uint8_t(kProtocolVersion), 0, 0, 0}));
     JoinRequest d;
     std::string error;
     ASSERT_TRUE(decodeJoinRequest(bytes.data(), bytes.size(), d, error)) << error;
@@ -415,6 +416,9 @@ TEST(JoinMessages, RoundTripsAndBounds)
         EXPECT_EQ(d.generators[i].name, r.generators[i].name);
         EXPECT_EQ(d.generators[i].version, r.generators[i].version);
         EXPECT_EQ(d.generators[i].slots, r.generators[i].slots);
+        // S27b: the far hash of each generator
+        EXPECT_EQ(d.generators[i].farHash, r.generators[i].farHash);
+        EXPECT_EQ(d.generators[i].farHash, w.generators().findByName(d.generators[i].name)->farHash);
     }
     // Truncation, bytes left over, an unknown flag bit
     for (size_t cut = 1; cut < bytes.size(); cut += 7)
@@ -862,14 +866,46 @@ TEST(Handshake, RejectionReasons)
     }
 }
 
+// S27b (H4): a client whose generator build thins differently (the same name, version and slots) is rejected by the
+// host; a newer client whose curve differs only in a version the host's world does not use joins (the generation info's
+// far hash covers the host's pinned..current versions)
+TEST(Handshake, JoinRejectsAnotherFarHash)
+{
+    {
+        NetPeers n(worldNetTestSetup(false, 3, std::make_shared<ContentCache>()), 1, {},
+                   [&](WorldSetup& s, int peer)
+                   {
+                       if (peer != 1) return;
+                       s.generators = ContentTest::registerContentTestGenerators<3, ContentTest::Variant::FarCurveV3>;
+                       s.sharedContent = std::make_shared<ContentCache>();
+                   });
+        n.step(4);
+        EXPECT_EQ(n.client().joinState(), JoinState::Rejected);
+        EXPECT_NE(n.client().joinRejection().find("far thinning of generator test_terrain differs"), std::string::npos)
+            << n.client().joinRejection();
+        EXPECT_EQ(n.host->netStats().joinsRejected, 1u);
+    }
+    {
+        NetPeers n(worldNetTestSetup(false, 2), 1, {},
+                   [&](WorldSetup& s, int peer)
+                   {
+                       if (peer != 1) return;
+                       s.generators = ContentTest::registerContentTestGenerators<3, ContentTest::Variant::FarCurveV3>;
+                       s.sharedContent = std::make_shared<ContentCache>();
+                   });
+        ASSERT_TRUE(n.stepUntil([&] { return n.allJoined(); })) << n.client().joinRejection();
+        EXPECT_EQ(n.client().generation().space(0).current, 2);
+    }
+}
+
 TEST(Handshake, ProtocolVersionMismatchIsRejected)
 {
     auto net      = LoopbackTransport::createNetwork(2);
     WorldSetup hs = worldNetTestSetup(false);
     hs.transport  = net[0].get();
     World host(hs);
-    // Version 2 with a layout of another shape after the version
-    const std::vector<uint8_t> request{2, 0, 0, 0, 0xAB, 0xCD, 0xEF};
+    // The next version with a layout of another shape after the version (S27b: protocol 2, so version 3)
+    const std::vector<uint8_t> request{uint8_t(kProtocolVersion + 1), 0, 0, 0, 0xAB, 0xCD, 0xEF};
     net[1]->send(0, Channel::Control, framed(MessageId(EngineMessage::JoinRequest), request), Reliability::Reliable);
     host.step();
     host.step();
@@ -907,7 +943,7 @@ TEST(Handshake, MalformedRequestAndEarlyMessages)
     EXPECT_EQ(host.netStats().rejected, rejected + 2);
     EXPECT_TRUE(host.replication().subscriptions().peers().empty());
     // A garbage JoinRequest of this version: JoinReject{Malformed}, counted
-    const std::vector<uint8_t> garbage{1, 0, 0, 0, 1, 2, 3};
+    const std::vector<uint8_t> garbage{uint8_t(kProtocolVersion), 0, 0, 0, 1, 2, 3};
     net[1]->send(0, Channel::Control, framed(MessageId(EngineMessage::JoinRequest), garbage), Reliability::Reliable);
     host.step();
     host.step();

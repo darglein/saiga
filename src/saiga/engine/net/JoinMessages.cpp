@@ -57,6 +57,7 @@ void encodeJoinRequest(const JoinRequest& m, std::vector<uint8_t>& out)
         putU16(out, g.version);
         putU16(out, uint16_t(g.slots.size()));
         for (const std::string& s : g.slots) putString(out, s);
+        putU64(out, g.farHash);
     }
 }
 
@@ -87,8 +88,8 @@ bool decodeJoinRequest(const uint8_t* data, size_t size, JoinRequest& out, std::
         return (error = "JoinRequest: unknown flags", false);
     out.environment = (flags & kJoinFlagEnvironment) != 0;
     out.nonLegacy   = (flags & kJoinFlagNonLegacy) != 0;
-    // A generator takes at least 5 bytes, a slot 1
-    if (gens > kMaxGenerators || uint64_t(gens) * 5 > r.remaining())
+    // A generator takes at least 13 bytes, a slot 1
+    if (gens > kMaxGenerators || uint64_t(gens) * 13 > r.remaining())
         return (error = "JoinRequest: the generator count does not fit", false);
     out.generators.resize(gens);
     for (JoinRequest::Generator& g : out.generators)
@@ -101,6 +102,7 @@ bool decodeJoinRequest(const uint8_t* data, size_t size, JoinRequest& out, std::
             return (error = "JoinRequest: the slot count does not fit", false);
         g.slots.resize(slots);
         for (std::string& s : g.slots) s = r.string(kMaxNameBytes);
+        g.farHash = r.u64();
         if (!r.ok) return (error = "JoinRequest: truncated or a name above 256 bytes", false);
     }
     if (!r.atEnd()) return (error = "JoinRequest: bytes left over", false);
