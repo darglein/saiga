@@ -8,6 +8,7 @@
 
 #include "saiga/engine/content/ChunkRecords.h"
 #include "saiga/engine/content/GenerationPipeline.h"
+#include "saiga/engine/content/StoredBases.h"
 #include "saiga/engine/core/EngineVersion.h"
 #include "saiga/engine/core/Log.h"
 #include "saiga/engine/gameplay/Behaviour.h"
@@ -175,6 +176,28 @@ std::vector<uint8_t> World::saveBlob(bool worldStateForm) const
                     w.write(uint8_t(k.generatorSlot));
                     w.write(k.counter);
                 }
+            }
+        }
+        s.end();
+    }
+    // BASE (S27d): only with stored bases (S25: not in the world-state form, the records hold them in RBAS)
+    if (!worldStateForm && storedBaseStore->count() > 0)
+    {
+        const StoredBases::Map bases = storedBaseStore->all();
+        s.beginOptional(kTagStoredBases, kStoredBaseSectionVersion);
+        std::map<SpaceId, std::vector<std::pair<ChunkId, const StoredBase*>>> bySpace;
+        for (const auto& [c, b] : bases) bySpace[c.space].push_back({c, &b});
+        w.write(uint32_t(bySpace.size()));
+        for (const auto& [space, list] : bySpace)
+        {
+            w.write(space);
+            w.write(uint32_t(list.size()));
+            for (const auto& [c, b] : list)
+            {
+                w.write(c.x);
+                w.write(c.z);
+                w.write(uint32_t(b->frame->size()));
+                out.insert(out.end(), b->frame->begin(), b->frame->end());
             }
         }
         s.end();

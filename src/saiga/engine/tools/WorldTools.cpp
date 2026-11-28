@@ -106,7 +106,8 @@ std::vector<ToolSpec> toolSpecs()
          "world hash, the content generation {seed (a string), mismatch, checked: a client's check of the host's "
          "generation state}, per space (spaces) the entity count and the players in it, streaming {enabled, resident "
          "and "
-         "pending chunks, stalls, islands, simulated entities}; in an app with --coop (the "
+         "pending chunks, stalls, islands, simulated entities}, stored_bases {count, bytes, converted, remaining: the "
+         "stored bases of retired placement versions and their background conversion}; in an app with --coop (the "
          "tools see the client world) also host: the hidden host world's step, time, paused, time scale, counts, "
          "dropped steps and hash. Changes nothing.",
          S::ObjectSchema({})},
@@ -220,9 +221,9 @@ std::vector<ToolSpec> toolSpecs()
          "recorded, stamped (host), sequence (the modification sequence of terrain edits and tombstones), tombstones "
          "[{slot, counter}] (at most 200, truncated), tombstone_count, instances per slot (the accepted tier-1 "
          "instances of the placement), the site keys of the chunk, the content_hash (generated on demand) and its "
-         "residency on this peer {state none / requested / resident, parts, requested}. The chunk by chunk [x, z] or "
-         "by "
-         "position [x, z] in metres. Changes nothing.",
+         "residency on this peer {state none / requested / resident, parts, requested}, the stored_base {version, "
+         "bytes} of a record at a retired placement version (null: none). The chunk by chunk [x, z] or by position "
+         "[x, z] in metres. Changes nothing.",
          S::ObjectSchema(
              {{"space", S::IntegerProperty("Space (default 0)")},
               {"chunk", chunkProperty("Chunk [x, z]")},

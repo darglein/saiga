@@ -15,6 +15,9 @@
 #include "saiga/engine/content/ChunkRecords.h"
 #include "saiga/engine/content/ContentHash.h"
 #include "saiga/engine/content/GenerationPipeline.h"
+#include "saiga/engine/content/StoredBaseCodec.h"
+#include "saiga/engine/content/StoredBaseConversion.h"
+#include "saiga/engine/content/StoredBases.h"
 #include "saiga/engine/core/Log.h"
 #include "saiga/engine/gameplay/Behaviour.h"
 #include "saiga/engine/net/Replication.h"
@@ -72,6 +75,10 @@ class WorldLoader : public StagingCore
     // pins with their phase B: the combined plan hash and the space table), the records against the plans; a save
     // without GENR only with legacyTerrain generators
     bool stageGeneration();
+    // S27d: BASE (or the directory's RBAS) against the staged records and plans: a stored base only for a record at
+    // a retired version, its version and pin equal to the record's and the space's, the codec's bounds and hashes;
+    // every record below the build's callableFrom has one; the current versions are not retired
+    bool stageStoredBases(const std::vector<uint8_t>& data);
     // S23a: other pins replace the plans and drop everything derived from the old ones; the records are replaced
     void commitGeneration();
     // S22: the staged terrain replaces the store; every chunk with deltas before or after goes through
@@ -95,6 +102,7 @@ class WorldLoader : public StagingCore
     std::optional<GenerationPlans> stagedPlans;  // only when the pins change the plans
     std::map<ChunkId, ChunkRecord> stagedRecords;
     std::set<ChunkId> stagedStamped;
+    std::map<ChunkId, StoredBase> stagedBases;
 };
 
 namespace
@@ -746,6 +754,7 @@ void WorldLoader::commit()
             for (const auto& kv : st.chunks(SpaceId(i))) w.store->markDirty(kv.first);
         for (const auto& kv : w.chunkRecords->records()) w.store->markDirty(kv.first);
         for (const ChunkId& c : w.chunkRecords->stamped()) w.store->markDirty(c);
+        for (const auto& kv : w.storedBaseStore->all()) w.store->markDirty(kv.first);
     }
     w.afterStoreLoad(directory != nullptr);
 }
@@ -1083,6 +1092,76 @@ bool WorldLoader::stageGeneration()
     return true;
 }
 
+bool WorldLoader::stageStoredBases(const std::vector<uint8_t>& data)
+{
+    stagedBases.clear();
+    const GenerationPlans& plans = stagedPlans ? *stagedPlans : w.pipeline->plans();
+    const std::string retirement = GenerationPipeline::checkRetirement(plans);
+    if (!retirement.empty()) return fail(retirement);
+    // The frames by chunk (BASE of a blob, RBAS of a directory's records)
+    std::map<ChunkId, std::vector<uint8_t>> frames;
+    if (p.storedBases)
+    {
+        StoredBaseSection section;
+        std::string e;
+        if (!parseStoredBaseSection(data.data() + p.storedBases->begin, p.storedBases->end - p.storedBases->begin,
+                                    p.storedBases->version, section, e))
+            return fail(e);
+        for (StoredBaseSection::Space& sp : section.spaces)
+            for (StoredBaseSection::Chunk& c : sp.chunks)
+            {
+                ChunkId id;
+                id.space   = sp.space;
+                id.x       = c.x;
+                id.z       = c.z;
+                frames[id] = std::move(c.frame);
+            }
+    }
+    if (directory)
+        for (auto& kv : directory->storedBases) frames[kv.first] = std::move(kv.second);
+    for (auto& [c, frame] : frames)
+    {
+        const std::string where =
+            "BASE: chunk (" + std::to_string(c.space) + ", " + std::to_string(c.x) + ", " + std::to_string(c.z) + ")";
+        auto rec = stagedRecords.find(c);
+        if (c.space >= plans.spaces.size() || rec == stagedRecords.end())
+            return fail(where + ": a stored base without a chunk record");
+        const SpaceGeneration& g = *plans.spaces[c.space];
+        const uint16_t version   = rec->second.placementVersion;
+        if (!g.retirement.retired(version))
+            return fail(where + ": a stored base of placement version " + std::to_string(version) +
+                        ", which is not retired (storeBelow " + std::to_string(g.retirement.storeBelow) + ")");
+        ChunkPlacement placement;
+        std::string e;
+        if (!decompressStoredBase(frame.data(), frame.size(), c, placement, e)) return fail(where + ": " + e);
+        if (placement.placementVersion != version)
+            return fail(where + ": the stored base has placement version " +
+                        std::to_string(placement.placementVersion) + ", its record " + std::to_string(version));
+        if (placement.pinnedVersion != g.pinned)
+            return fail(where + ": the stored base has pinned version " + std::to_string(placement.pinnedVersion) +
+                        ", the space " + std::to_string(g.pinned));
+        if (placement.hashes.stamps != hashStamps(computeStampList(g, c)) ||
+            placement.hashes.statics != hashStatics(computeStaticList(g, c)))
+            return fail(where + ": the stored base's stamp or static hashes differ from the plan's");
+        StoredBase b;
+        b.version      = version;
+        b.frame        = std::make_shared<const std::vector<uint8_t>>(std::move(frame));
+        stagedBases[c] = std::move(b);
+    }
+    // A record this build can no longer generate needs its stored base
+    for (const auto& [c, r] : stagedRecords)
+    {
+        if (c.space >= plans.spaces.size()) continue;
+        const SpaceGeneration& g = *plans.spaces[c.space];
+        if (!g.retirement.callable(r.placementVersion) && !stagedBases.count(c))
+            return fail("chunk (" + std::to_string(c.space) + ", " + std::to_string(c.x) + ", " + std::to_string(c.z) +
+                        ") needs placement version " + std::to_string(r.placementVersion) + " of generator '" +
+                        g.generatorName +
+                        "', which this build no longer generates: open the world once with a build that stores it");
+    }
+    return true;
+}
+
 void WorldLoader::rebuildStreaming()
 {
     if (!w.config.streaming)
@@ -1125,6 +1204,10 @@ void WorldLoader::commitGeneration()
     std::set<ChunkId> changed;
     for (const auto& kv : w.chunkRecords->records()) changed.insert(kv.first);
     for (const auto& kv : stagedRecords) changed.insert(kv.first);
+    // S27d: the stored bases before the records' listeners (they read the placements)
+    for (const auto& kv : w.storedBaseStore->all()) changed.insert(kv.first);
+    for (const auto& kv : stagedBases) changed.insert(kv.first);
+    w.storedBaseStore->replace(std::move(stagedBases));
     w.chunkRecords->replace(std::move(stagedRecords), std::move(stagedStamped));
     for (const ChunkId& c : changed) w.onRecordChanged(c);
 }
@@ -1308,9 +1391,9 @@ LoadResult WorldLoader::run(const std::vector<uint8_t>& data, DirectoryLoad* dir
     if (directory)
     {
         // S25: the world-state form carries no store state (it comes from the records and the index)
-        if (p.terrain || p.chunkRecords || p.storedGroups)
+        if (p.terrain || p.chunkRecords || p.storedGroups || p.storedBases)
         {
-            result.error = "the world-state blob of a save directory contains TERR, CREC or EGRP";
+            result.error = "the world-state blob of a save directory contains TERR, CREC, BASE or EGRP";
             return result;
         }
         if (directory->records) p.chunkRecords = std::move(directory->records);
@@ -1318,7 +1401,7 @@ LoadResult WorldLoader::run(const std::vector<uint8_t>& data, DirectoryLoad* dir
     current = SchemaTable::fromWorld(w);
     if (!stageComponents(data) || !stageEvents(data) || !mapClasses() || !dropEntities() || !checkHierarchy() ||
         !checkSpaces() || !checkPersistent(p.persistentCounter) || !checkFreedStateEntities() || !checkRenderMeshes() ||
-        !stageTerrain(data) || !stageGeneration() || !stageStore(data))
+        !stageTerrain(data) || !stageGeneration() || !stageStoredBases(data) || !stageStore(data))
     {
         result.error = error;
         return result;
@@ -1332,6 +1415,8 @@ LoadResult WorldLoader::run(const std::vector<uint8_t>& data, DirectoryLoad* dir
     commit();
     result.committed = true;
     w.loads++;
+    // S27d: the records at retired versions without a stored base are converted in the background from here
+    w.baseConversion->start();
     // The extract's catch-up between steps sends the loaded poses (the structural log recreates the instances); marked
     // before the hooks and listeners, so a listener that renders (catchUp) sees the load
     w.extractor->markDirty();

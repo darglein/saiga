@@ -19,6 +19,8 @@
 #include "saiga/engine/content/ContentConvert.h"
 #include "saiga/engine/content/GenerationPipeline.h"
 #include "saiga/engine/content/GeneratorList.h"
+#include "saiga/engine/content/StoredBaseConversion.h"
+#include "saiga/engine/content/StoredBases.h"
 #include "saiga/engine/content/Systems.h"
 #include "saiga/engine/content/Tombstones.h"
 #include "saiga/engine/core/Hash.h"
@@ -97,8 +99,11 @@ World::World(const WorldSetup& setup)
             setup.sharedContent ? setup.sharedContent : std::make_shared<ContentCache>();
         GenerationPlans plans = GenerationPipeline::build(setup, GenerationPins(), *cache);
         if (!plans.ok()) SAIGA_EXIT_ERROR("content generation: " + plans.error);
-        pipeline     = std::make_unique<GenerationPipeline>(std::move(plans), std::move(cache));
-        chunkRecords = std::make_unique<ChunkRecords>();
+        const std::string retirement = GenerationPipeline::checkRetirement(plans);
+        if (!retirement.empty()) SAIGA_EXIT_ERROR("content generation: " + retirement);
+        storedBaseStore = std::make_shared<StoredBases>();
+        pipeline        = std::make_unique<GenerationPipeline>(std::move(plans), std::move(cache), storedBaseStore);
+        chunkRecords    = std::make_unique<ChunkRecords>();
         std::vector<TerrainSpace> spaces;
         std::vector<SpaceTemplate> templates;
         for (size_t i = 0; i < pipeline->spaceCount(); ++i)
@@ -120,6 +125,8 @@ World::World(const WorldSetup& setup)
         terrainEditStore = std::make_unique<TerrainEditStore>(templates);
         terrainSys->setEdits(terrainEditStore.get());
         terrainSys->setPlacementVersions([this](const ChunkId& c) { return effectivePlacementVersion(c); });
+        // S27d: the conversion of retired records into stored bases (host; started by loads)
+        baseConversion = std::make_unique<StoredBaseConversion>(*this);
         // S23b: the content render sets and their part of the view updates
         contentRenderSys = std::make_unique<ContentRenderSystem>(*this);
         // S27a: the far nodes after the content sets (both run)
@@ -1923,6 +1930,8 @@ void World::step(int n)
         prof.endSample();
         // S25: a requested or automatic commit, the IO lane's completions (between steps, before the listeners)
         if (saveDir) saveDir->afterStep();
+        // S27d: the stored-base conversion's completions and jobs
+        baseConversion->update();
         runStepListeners();
     }
 }
@@ -1939,6 +1948,7 @@ void World::advance(double frameDt)
     if (paused)
     {
         if (saveDir) saveDir->afterStep();
+        baseConversion->update();
         return;
     }
     // NaN would poison the accumulator for good; +inf is a very long frame (the backlog is dropped below)
@@ -1953,12 +1963,14 @@ void World::advance(double frameDt)
             // After runStep: its step timer has stopped
             prof.endSample();
             if (saveDir) saveDir->afterStep();
+            baseConversion->update();
             runStepListeners();
         }
         accumulator -= stepDt;
         n++;
     }
     if (n == 0 && saveDir) saveDir->afterStep();
+    if (n == 0) baseConversion->update();
     if (accumulator >= stepDt)
     {
         // The backlog beyond maxStepsPerAdvance is dropped (a slow frame does not cause a spiral of catch-up steps)

@@ -39,6 +39,9 @@
 //         space in SpaceId order: SpaceId (u16), record count (u32); per record in ChunkId order: x (i32), z (i32),
 //         placement version (u16), stamped (u8: 0 or 1, the host's stamped set); version 2: the tombstone count (u32)
 //         and per key in (slot, counter) order the slot (u8) and the counter (u32). Version 1 reads as no tombstones
+//   BASE? (S27d, version 1; only with stored bases) the count of spaces with stored bases (u32); per such space in
+//         SpaceId order: SpaceId (u16), chunk count (u32); per chunk in ChunkId order: x, z (i32), length (u32), one
+//         zstd frame of the stored base codec (StoredBaseCodec.h); every chunk has a record at a retired version
 //   EGRP? (S25, version 1; only when the chunk store has stored groups or unloaded spaces) the count of extra schema
 //         tables (u32) and the tables (SchemaTable::write) that stored groups use other than SCHM (number 0 is SCHM,
 //         the extra tables 1..); the count of chunks with groups (u32); per chunk in ChunkId order: space (u16), x, z
@@ -70,6 +73,7 @@ constexpr uint32_t kTagSpaces       = saveTag("SPCE");
 constexpr uint32_t kTagGeneration   = saveTag("GENR");
 constexpr uint32_t kTagTerrain      = saveTag("TERR");
 constexpr uint32_t kTagChunkRecords = saveTag("CREC");
+constexpr uint32_t kTagStoredBases  = saveTag("BASE");
 constexpr uint32_t kTagStoredGroups = saveTag("EGRP");
 constexpr uint32_t kTagEntities     = saveTag("ENTS");
 constexpr uint32_t kTagComponents   = saveTag("COMP");
@@ -77,9 +81,9 @@ constexpr uint32_t kTagEvents       = saveTag("EVNT");
 constexpr uint32_t kTagActions      = saveTag("ACTN");
 constexpr uint32_t kTagState        = saveTag("STAT");
 
-// The section order (D7): HEAD, SCHM, SPCE?, GENR?, TERR?, CREC?, EGRP?, ENTS, COMP, EVNT, ACTN, STAT (? optional).
-// S22 inserts TERR, S23a GENR and CREC, S25 EGRP at their positions (the recipe of the S21 plan, Scope 5). maxVersion:
-// the highest format version of an optional section this build reads (0 for the required ones)
+// The section order (D7): HEAD, SCHM, SPCE?, GENR?, TERR?, CREC?, BASE?, EGRP?, ENTS, COMP, EVNT, ACTN, STAT (?
+// optional). S22 inserts TERR, S23a GENR and CREC, S27d BASE, S25 EGRP at their positions (the recipe of the S21 plan,
+// Scope 5). maxVersion: the highest format version of an optional section this build reads (0 for the required ones)
 struct SaveSectionEntry
 {
     uint32_t tag;
@@ -87,9 +91,10 @@ struct SaveSectionEntry
     uint32_t maxVersion;
 };
 constexpr SaveSectionEntry kSaveSections[] = {
-    {kTagHeader, false, 0},     {kTagSchema, false, 0},      {kTagSpaces, true, 1},       {kTagGeneration, true, 1},
-    {kTagTerrain, true, 1},     {kTagChunkRecords, true, 2}, {kTagStoredGroups, true, 1}, {kTagEntities, false, 0},
-    {kTagComponents, false, 0}, {kTagEvents, false, 0},      {kTagActions, false, 0},     {kTagState, false, 0},
+    {kTagHeader, false, 0},   {kTagSchema, false, 0},      {kTagSpaces, true, 1},      {kTagGeneration, true, 1},
+    {kTagTerrain, true, 1},   {kTagChunkRecords, true, 2}, {kTagStoredBases, true, 1}, {kTagStoredGroups, true, 1},
+    {kTagEntities, false, 0}, {kTagComponents, false, 0},  {kTagEvents, false, 0},     {kTagActions, false, 0},
+    {kTagState, false, 0},
 };
 
 // SPCE: the template name and kind per SpaceId
@@ -165,6 +170,23 @@ struct ChunkRecordSection
     std::vector<Space> spaces;
 };
 constexpr uint32_t kChunkRecordSectionVersion = 2;
+
+// BASE (S27d): the stored bases (frames not decoded by the parser; the loader decodes and checks them)
+struct StoredBaseSection
+{
+    struct Chunk
+    {
+        int32_t x = 0, z = 0;
+        std::vector<uint8_t> frame;
+    };
+    struct Space
+    {
+        SpaceId space = 0;
+        std::vector<Chunk> chunks;
+    };
+    std::vector<Space> spaces;
+};
+constexpr uint32_t kStoredBaseSectionVersion = 1;
 
 inline std::string tagName(uint32_t tag)
 {

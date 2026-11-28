@@ -207,6 +207,8 @@ class SimulationSet;
 class ChunkStore;
 class EntityUnloading;
 class SaveDirectory;
+class StoredBases;
+class StoredBaseConversion;
 class GroupLoader;
 struct DirectoryLoad;
 struct PendingTransition;
@@ -562,6 +564,13 @@ class SAIGA_ENGINE_API World
     std::optional<Vec3> tierOnePosition(ChunkId chunk, InstanceKey key) const;
     // The chunk's record (null: none; the effective record is {current version, no tombstones})
     const ChunkRecord* chunkRecord(ChunkId chunk) const;
+    // S27d (H16, §15.3): the stored placement bases of chunks whose record is at a retired placement version (state:
+    // saved in BASE / RBAS, sent with ChunkSnapshot bit 3; not in hash()); the background conversion after a load or
+    // an open (host)
+    const StoredBases& storedBases() const { return *storedBaseStore; }
+    StoredBases& storedBasesForUpdate() { return *storedBaseStore; }
+    const StoredBaseConversion& storedBaseConversion() const { return *baseConversion; }
+    StoredBaseConversion& storedBaseConversionForUpdate() { return *baseConversion; }
     // Engine-internal: the listeners of onRecordChanged (the content render system, the terrain's grass path)
     int addRecordListener(std::function<void(const ChunkId&)> fn)
     {
@@ -1352,6 +1361,9 @@ class SAIGA_ENGINE_API World
     std::unique_ptr<GenerationPipeline> pipeline;
     WorldSetup generationSetup;
     std::unique_ptr<ChunkRecords> chunkRecords;
+    // S27d: the stored bases (shared with the pipeline's spaces: pool jobs read them) and their conversion
+    std::shared_ptr<StoredBases> storedBaseStore;
+    std::unique_ptr<StoredBaseConversion> baseConversion;
     std::vector<std::pair<int, std::function<void(const ChunkId&)>>> recordListeners;
     bool generationMismatchFlag = false, generationCheckedFlag = false, nonIntegerWarned = false;
     uint64_t setupSeed = 0;
