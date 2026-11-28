@@ -2,7 +2,8 @@
 
 Status: planned (plan written 2026-11-28 on branch `stage-s27`, based on `master` at 84b2209f7 with S24, S25 and S26
 merged; two review rounds applied (cited as "review round N, finding X"); open questions answered by the user (defaults
-accepted; frame-time and GPU budgets are reported, not gates: the games are tech demos); not implemented).
+accepted; frame-time and GPU budgets are reported, not gates: the games are tech demos); S27a implemented on branch
+`stage-s27a` (Deviations and Results below), S27b-S27e not implemented).
 
 Sections follow the stage plan template of S05; "Interfaces used", "Decisions", "Budget estimate", "Implementation
 steps", "Risks", "Open questions" and "Design-doc amendments" are added for this stage, as in S24-S26 and S36. Decision
@@ -1337,9 +1338,95 @@ Each step builds with the CI recipe and passes `ctest`.
 
 ## Deviations during the implementation
 
-(Filled in when the stage is implemented.)
+- S27a: the far cache (`FarCache`) serialises its `SaveFileSystem` calls with one mutex instead of a pool lane of the
+  `SaveIoQueue` pattern (the same guarantee: one IO at a time; the reads and writes run inside the far pool jobs, the
+  world-creation stamp and bound in the World constructor). Temporary names use a process-wide counter (two worlds of
+  one process, `--coop`, may share a directory). `FarCache::decode` takes the chunks' versions from the caller (the key
+  covers them; the file format is the plan's). The disk root is created with `std::filesystem::create_directories`.
+- S27a: `SaveFileSystem` gains only the non-virtual `removeTree(dir)` (list and remove); `list(dir)` existed, so
+  `MemorySaveFileSystem` is unchanged (2 files fewer).
+- S27a: `RenderSink` also gains `staticInstanceLimit()` and `reserveStaticInstances(count)` (virtual, with defaults;
+  `VulkanRenderSink` forwards to `RenderScene::staticInstanceLimit()` / `reserveInstances`, `RecordingRenderSink` has a
+  settable limit): the effective cap needs the device limit, which the engine sees only through the sink.
+  `RenderScene` gains `staticInstanceLimit()`, `staticInstanceCapacity()` and `farParameters()`; `SubAllocatedBuffer`
+  gains `reserve(capacity)` (2 files more).
+- S27a: installed nodes "pin" their `FarBase` by the far system's `shared_ptr` (an evicted cache entry stays alive
+  there); the `ContentCache` has no pin API (`findFar`, `insertFar`, `setFarBudget`).
+- S27a: `ContentSource::requestFarBase(pool, node, runs, farHash, parent, disk, priority, done, hook)` returns a
+  `FarBuildRequest` (its `cancel(pool)` cancels the queued jobs; the block jobs are submitted later) instead of a job ID;
+  with a disk cache the first job reads the file, its completion submits the block jobs on a miss (one frame later).
+  The last block job assembles the base, inserts it into the cache and writes the file; the first completion after the
+  assembly delivers it once.
+- S27a: `FarSummary` is an in-memory value without revisions and without an encoding (S27b adds the canonical
+  `encodeFarSummary` with `RegionSnapshot`); `deriveFarSummary` and `farVersionRuns` are free functions with
+  `FarNodeChunks`, `farNodeOf`, `farDeltaStep`, `farDeltaAt` (`FarSummary.h`).
+- S27a: the far pool priority is 2 000 000 (`FarContentSystem::kFarPriority`): behind the residency (required -100 000 +
+  d, prefetch 50 000 + d), the terrain tiles (1 .. about 8 000) and the grass masks (100 000 + d).
+- S27a: the resident cap stops refining nodes, but nodes already requested or built still install (the full benchmark
+  reached 9.8 M resident instances with the cap 6 M: the test generator v3 is about 5 times as dense as flight); the
+  log line says so once.
+- S27a: `TerrainSystem` is unchanged: the World's `setContentView` callback calls the content render system and then
+  the far system (both run; 2 files fewer). `ChunkGeneration.h` gains `chunkSpacing(in)` and `GenerationPipeline.h`
+  `chunkInputsOf(space)` (moved out of an anonymous namespace: `FarBaseBuilder` and the tests use them).
+- S27a: flight's `OverworldGenerator` v1 returns `candidatesPerChunk` at every level (H2: a released row-ordered
+  version) instead of Scope 2's "unchanged values" (`n >> level`).
+- S27a: the test generator v3 seeds `hierarchicalCell` per chunk and slot (the test generator's two slots have their own
+  grids; flight's two tree slots share cells, S27e uses the seed without the slot as H17 says); rocks keep 0.7 with the
+  default minimum 1/32. The v3 hash entry pins plan v3 and placement v3. `ContentHash.CommittedHashesReproduce` and
+  `ContentHashFile.UpdateAndMismatch` run on `contentTestSetup(3)` and share one cache (a generator identity per
+  cache): `test_engine_content` got faster (5.6 s alone, 6.97 s before).
+- S27a: the far block's nodes: the level-1..3 nodes containing chunks (4, 5) and (5, 5) are the same three nodes
+  ((1, 2, 2), (2, 1, 1), (3, 0, 0)); the level-1 node (1, 3, 3) of the shrine's chunk (6, 6) is added (4 nodes). The
+  digest: FNV-1a 64 seeded `saiga.far.digest.v1` over the thinning hashes and per node (space, level, x, z, hash); the
+  node hash `FarBaseBuilder::contentHash` (seeded `saiga.far.content.v1`). `checkFarHashes` builds a node's blocks on a
+  `JobPool(3)`.
+- S27a: the far tests' camera paths use D0 16..300 m and view distances 60..400 m (not 2 km; the binary's 1.5 s budget);
+  the level-4 node of the tombstone test (256 chunks) is built once. `FarContent.CompensationOnlyForFlaggedMeshes` is
+  part of `FarRender.CompensationScalesInstanceAndBounds` in `test_vulkan_far_content` (the rule is the GPU's: static
+  parts (λ 15), an uncompensated mesh and flags 0 are drawn unscaled); `FarRender.AtlasFaceIgnoresTheCamera` is
+  `AtlasTest.FarInstancesIgnoreTheCamera` in `test_vulkan_local_lights.cpp` (its atlas fixture: the faces rendered from
+  60 m away, beyond V(0), still hold the pillars' shadows when the camera comes near; not re-rendered). The
+  compensation test measures the projected height in the colour image of thin boards (not by a depth readback).
+- S27a: the vertex shaders compute the far scale from the instance origin's distance (as specified); the count pass also
+  grows the bounding sphere's centre offset with the compensation (the sphere about the scaled mesh). The shadow
+  pipelines' atlas variants (`ATLAS_DEPTH`) skip the far scale at compile time. The count pass counts `farInstances` /
+  `farFaded` with atomics in the two unused words of the statistics block (`bucket_scan.comp` names them).
+- S27a: `far_content` is not an edit operation (its settings are runtime render settings, also in read-only mode); its
+  arguments are the settings' fields in snake case (`level_ratio`, `full_distance`, ...); a change drops every node
+  (the next update selects again). `WorldApi.h` declares it (1 file more); `test_engine_world_api.cpp`'s
+  every-tool test calls it.
+- S27a: the Engine tab's node overlay draws each installed node's square 2 m above the terrain at its corners (not a 3D
+  box), one colour per level; `EngineApp.h` / `EngineApp.cpp` hold the toggle and call the overlay (2 files more).
+- S27a: `NetSchema.h` gains the template's `farLevels` (1 file more).
+- S27a: file count: 83 files changed against `stage-s27` (the plan's 76, plus `bucket_scan.comp`, `WorldApi.h`,
+  `EngineApp.h`, `EngineApp.cpp`, `ContentHashFile.h` (`checkFarHashes`), `NetSchema.h`, `SubAllocatedBuffer.h`,
+  `SubAllocatedBuffer.cpp`, `tests/content_test_setup.h` (`contentTestSetup(3)`), `tests/test_engine_world_api.cpp`,
+  `tests/test_vulkan_local_lights.cpp`; minus `MemorySaveFileSystem.{h,cpp}` and `TerrainSystem.{h,cpp}`).
 
 ## Results
 
-(Filled in when the stage is implemented: the measured generation and GPU costs, the benchmark numbers before and
-after each part, the crossing acceptance, the screenshots.)
+(The measured generation and GPU costs, the benchmark numbers before and after each part, the crossing acceptance,
+the screenshots; per part.)
+
+**S27a** (RelWithDebInfo build, GCC 15, RTX 5080 Laptop GPU and lavapipe; 2026-11-28):
+
+- Tests: `ctest --parallel 8` 99 / 99 passed (GPU and lavapipe); the existing goldens and the committed content hashes
+  unchanged (the hash file gains the v3 entry and its far block only); Clang 19 with `SAIGA_CONTENT_UBSAN=ON`:
+  `test_engine_content` and `test_engine_far_content` pass (the v3 entry and the far block reproduce). Runtimes alone on
+  lavapipe: `test_engine_far_content` 1.46 s (28 tests), `test_vulkan_far_content` 0.30 s (6 tests),
+  `test_engine_far_benchmark` 0.16 s (quick form), `test_engine_content` 5.6 s (6.97 s before: the shared v3 cache),
+  `test_vulkan_local_lights` 1.6 s (+1 test, 29 ms).
+- Generation (the test generator v3, 2 m, single thread, `test_engine_far_benchmark`): about 2.9 M band evaluations per
+  second (1 m, release: 3.0-4.8 M); a chunk's full band 4-6 ms (1 300 instances of 17 408 candidates, about 5x flight's
+  density); a level-2 node (16 chunks, 13 918 instances) 41-49 ms direct; its far cache file 161 KB (11.6 bytes per
+  instance), encode 1.5 ms, decode 0.5 ms; a level-4 node (256 chunks, 152 k instances) 0.49 s single thread.
+- `SAIGA_FAR_BENCHMARK=full` (release build without asserts; the test generator at 1 m over 128 chunks, farLevels 5,
+  D0 1200 m, view 30 km, a 30.7 km path at 200 m/s, 9 216 updates, the asynchronous pool with 2 workers, no disk
+  cache): update 0.053 ms mean, 1.0 ms max on the main thread; 346 node builds with 31.4 s of pool time; the far lag:
+  9 015 of 9 216 frames had desired nodes not yet installed (at most 24; the coarser parents stayed: no hole); 9.8 M
+  resident instances (the cap 6 M reached: the generator's density, see Deviations). The cold build rate is the main
+  cost; S27e measures flight (about 5x sparser) with the disk cache and the crossing.
+- `sample_vulkan_scene_benchmark` (release, RTX 5080 Laptop GPU, far flags 0), median of two runs each, before /
+  after: `cull_ms` 0.0678 / 0.0678 -> 0.0699 / 0.0690 (+2-3 %), `draw_ms` 1.290 / 1.290 -> 1.328 / 1.287 (+3 % / -0.2 %),
+  `scene_ms` 1.334 / 1.335 -> 1.378 / 1.332: within 5 %. `game_world --benchmark flyover|forest` need a window: not
+  run (the user's runs).
