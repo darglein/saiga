@@ -70,6 +70,91 @@
         }
       },
       "seed": "1"
+    },
+    {
+      "chunks": {
+        "0:0:0": {
+          "grass": "0xaab8c5e0b471426d",
+          "heights": "0xf9a2a66bac0ea580",
+          "stamps": "0xdb8986f0691576b6",
+          "statics": "0x9bd5e65337003011",
+          "tier1": "0x157ded2f805fedf9",
+          "total": "0xf827e91d5b6299b6"
+        },
+        "0:100:60": {
+          "grass": "0x3cd893b7c9010b9f",
+          "heights": "0x384d3c216b99a81c",
+          "stamps": "0xdb8986f0691576b6",
+          "statics": "0x9bd5e65337003011",
+          "tier1": "0x2356761a7da2e2b6",
+          "total": "0xe47be72876586b77"
+        },
+        "0:127:127": {
+          "grass": "0xaab8c5e0b471426d",
+          "heights": "0xf9a2a66bac0ea580",
+          "stamps": "0xdb8986f0691576b6",
+          "statics": "0x9bd5e65337003011",
+          "tier1": "0x157ded2f805fedf9",
+          "total": "0x705d3a6211f8ab66"
+        },
+        "0:64:64": {
+          "grass": "0xed6dd916ed0b8cb2",
+          "heights": "0x8d080eb90e4a362a",
+          "stamps": "0xdb8986f0691576b6",
+          "statics": "0x9bd5e65337003011",
+          "tier1": "0x863c44d3372f3472",
+          "total": "0xd6ba0ac68424393b"
+        },
+        "0:72:70": {
+          "grass": "0x44a6812f5d2b0447",
+          "heights": "0x8da8e5a78c7beac4",
+          "stamps": "0x190611a0a5a1dab8",
+          "statics": "0x7f25d3e390911329",
+          "tier1": "0xf3d2ec40647beffa",
+          "total": "0x8d7cbc8bc894e739"
+        },
+        "0:73:64": {
+          "grass": "0x412df402ccc24445",
+          "heights": "0x97adf9633330d715",
+          "stamps": "0xdb8986f0691576b6",
+          "statics": "0x9bd5e65337003011",
+          "tier1": "0xcc05a9982ba51e4d",
+          "total": "0x82912caf212ecc31"
+        }
+      },
+      "combined_plan_hash": "0x76f8b14ce15ccd45",
+      "digest": "0xf3f102bf8375ab28",
+      "digest_block": [60, 60, 76, 76],
+      "far": {
+        "digest": "0xd08cf3637a8f7237",
+        "nodes": {
+          "0:1:32:32": "0x1a123cd941e4021d",
+          "0:1:36:35": "0x448a8e3abcf80053",
+          "0:2:16:16": "0x9704c1c989fb31eb",
+          "0:2:18:17": "0xbc4ab94f3b5b7d42",
+          "0:3:8:8": "0x39c240998cd4f46b",
+          "0:3:9:8": "0x043ebad1b7fdd858",
+          "0:4:4:4": "0xd14ccd0340c84b77"
+        },
+        "thinning": {
+          "flight_overworld": "0xf419ccfa707fda6b"
+        }
+      },
+      "generators": {
+        "flight_overworld": {
+          "placement_version": 2,
+          "plan_version": 2,
+          "slots": ["spruce", "broadleaf", "rock"]
+        }
+      },
+      "name": "flight",
+      "plans": {
+        "0": {
+          "generator": "flight_overworld",
+          "hash": "0xc893f37c1f25d6bf"
+        }
+      },
+      "seed": "1"
     }
   ]
 }
