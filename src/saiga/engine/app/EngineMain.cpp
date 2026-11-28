@@ -207,9 +207,11 @@ bool parseCommandLine(int argc, const char* const* argv, const std::vector<std::
     }
     if (!options.benchmark.empty())
     {
-        if (setup.headless)
+        // S27e: a game may allow headless benchmarks (offscreen; never without rendering)
+        if (setup.headless && (setup.noRender || !setup.headlessBenchmarks))
         {
-            error = "--benchmark needs a window (not --headless)";
+            error = setup.noRender ? "--benchmark needs rendering (not --no-render)"
+                                   : "--benchmark needs a window (not --headless)";
             return false;
         }
         if (std::find(setup.benchmarks.begin(), setup.benchmarks.end(), options.benchmark) == setup.benchmarks.end())

@@ -120,8 +120,9 @@ EngineApp::EngineApp(const EngineAppSetup& setup, const AppOptions& options)
 {
     if (!appOptions.benchmark.empty())
     {
-        // A benchmark measures the world only: a fixed size, no vsync, validation, GUI or MCP (§17.7)
-        appSetup.headless = false;
+        // A benchmark measures the world only: a fixed size, no vsync, validation, GUI or MCP (§17.7); S27e: headless
+        // (offscreen) only where the game allows it (EngineAppSetup::headlessBenchmarks)
+        appSetup.headless = appSetup.headless && appSetup.headlessBenchmarks;
         appSetup.noRender = false;
         appSetup.width = 1920, appSetup.height = 1080;
         appSetup.vsync = false, appSetup.validation = false;
@@ -608,8 +609,9 @@ int EngineApp::run()
         frame();
         if (appWindow && appWindow->shouldClose() && !appSetup.headless) break;
         // Headless, or no frame presented (rendering disabled, a minimized window): paced to the step rate, MCP and the
-        // world keep going
-        if (appSetup.headless || !lastFrameRendered)
+        // world keep going. S27e: a headless benchmark runs unpaced (its frames are measured as a window's without
+        // vsync)
+        if ((appSetup.headless && appOptions.benchmark.empty()) || !lastFrameRendered)
             std::this_thread::sleep_until(start + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
                                                       std::chrono::duration<double>(stepDt)));
     }

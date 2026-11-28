@@ -239,6 +239,23 @@ TEST(AppCommandLine, OptionsGameFlagsAndErrors)
         AppOptions q;
         EXPECT_FALSE(parseCommandLine(int(bad.size()), bad.data(), {}, u, q, error)) << bad[1];
     }
+
+    // S27e: a game that allows headless benchmarks takes --benchmark with --headless (never with --no-render)
+    {
+        EngineAppSetup u;
+        u.benchmarks         = {"crossing"};
+        u.headlessBenchmarks = true;
+        AppOptions q;
+        auto ok = argv({"--benchmark", "crossing", "--headless"});
+        EXPECT_TRUE(parseCommandLine(int(ok.size()), ok.data(), {}, u, q, error)) << error;
+        EXPECT_TRUE(u.headless);
+        EngineAppSetup n;
+        n.benchmarks         = {"crossing"};
+        n.headlessBenchmarks = true;
+        AppOptions r;
+        auto bad = argv({"--benchmark", "crossing", "--no-render"});
+        EXPECT_FALSE(parseCommandLine(int(bad.size()), bad.data(), {}, n, r, error));
+    }
 }
 
 // S36: --time-of-day / --day-length (valued engine options; applied after the game's start)
