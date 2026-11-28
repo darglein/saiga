@@ -31,9 +31,11 @@ std::shared_ptr<const Vulkan::MeshLods> meshLods(const MeshData& mesh, float end
 Vulkan::MaterialData demoMaterial();
 
 // A mesh of WorldSetup::renderAssets: built once per process (a static cache by name, shared by every world of the
-// process, e.g. the scenario worlds) and registered in the world
+// process, e.g. the scenario worlds) and registered in the world; S27e: with an impostor LOD beyond endDistance
+// (MeshLods::impostor; the first registration of a name in the process sets it)
 Vulkan::MeshId registerDemoMesh(Engine::World& world, const std::string& name, const std::function<MeshData()>& build,
-                                Vulkan::MaterialId material, float endDistance = 3000);
+                                Vulkan::MaterialId material, float endDistance = 3000,
+                                const Vulkan::ImpostorOptions& impostor = Vulkan::ImpostorOptions());
 
 // Constant level geometry (the platformer's level, the race track; S19b): one mesh registered directly on the scene
 // (an ID of the game range, RenderScene::reserveIds; its material too) and one instance set in the region of level 0

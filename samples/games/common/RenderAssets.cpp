@@ -68,7 +68,7 @@ Vulkan::MaterialData demoMaterial()
 }
 
 Vulkan::MeshId registerDemoMesh(Engine::World& world, const std::string& name, const std::function<MeshData()>& build,
-                                Vulkan::MaterialId material, float endDistance)
+                                Vulkan::MaterialId material, float endDistance, const Vulkan::ImpostorOptions& impostor)
 {
     // Built once per process: the scenario worlds of a run share the data
     static std::mutex mutex;
@@ -77,7 +77,12 @@ Vulkan::MeshId registerDemoMesh(Engine::World& world, const std::string& name, c
     {
         std::lock_guard<std::mutex> lock(mutex);
         auto& entry = cache[name];
-        if (!entry) entry = meshLods(build(), endDistance);
+        if (!entry)
+        {
+            auto m      = std::make_shared<Vulkan::MeshLods>(convert(build(), endDistance, Vec3::Zero()));
+            m->impostor = impostor;
+            entry       = std::move(m);
+        }
         lods = entry;
     }
     return world.registerMesh(name, std::move(lods), material);

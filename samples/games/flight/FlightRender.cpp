@@ -37,12 +37,14 @@ void FlightRender::init(EngineApp& _app)
     // The world prototype's settings and tree counts as a section of the debug UI (S19c)
     app->debugUi().addSection(DebugTab::Engine, "World", [this]() { prototype.imgui(); });
 
-    // The content sets of the 3 km radius (flightSpaceTemplate) are generated on the terrain's streaming pool: more
+    // The content sets and far nodes (flightSpaceTemplate) are generated on the terrain's streaming pool: more
     // workers than the default 2 (a third of the hardware threads, 2 to 6) keep the first frame (completeView) and the
     // streaming at cruise speed fast; set before the pool is created by the first frame
     TerrainViewSettings streaming = app->world().terrain().viewSettings();
     streaming.workers             = std::clamp(int(std::thread::hardware_concurrency()) / 3, 2, 6);
     app->world().terrain().setViewSettings(streaming);
+    // S27e: the far content to the horizon (the render settings of the game; the space's farLevels)
+    app->world().setFarContentSettings(flightFarContentSettings());
 
     camera.distance     = 24;
     camera.height       = 5;
