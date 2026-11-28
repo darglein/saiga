@@ -18,6 +18,7 @@
 #include "saiga/engine/ecs/Visit.h"
 #include "saiga/export.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstring>
@@ -63,6 +64,9 @@ enum class SlotState : uint8_t
  * - Structural changes (create, destroy, add, remove) are not allowed while a view iterates (asserted), and they may
  *   move components: references stay valid only until the next structural change. Slots and Transforms live in
  *   stable pages: reserve() (allowed during a view) never moves a Transform.
+ * - A mutable Transform (get/tryGet, a view with a writable Transform) marks the change tracking when it is handed out:
+ *   write it in the step it was obtained in (a reference kept across a step end is not marked again; asserts builds
+ *   report such a write at the end of the step, checkDerivedState).
  * - Not thread-safe; parallelEach reads and writes components of disjoint entities only.
  */
 class SAIGA_ENGINE_API Registry
@@ -155,7 +159,20 @@ class SAIGA_ENGINE_API Registry
     static constexpr uint8_t kSpaceState = 4;
     uint8_t flags(Entity e) const;
     void setFlags(Entity e, uint8_t flags);
-    const ComponentMask& entityMask(Entity e) const;
+    // The components of an alive entity (Transform included), derived from the pools: one membership test per
+    // registered component type (S26b: no mask is stored per entity, so add and remove touch only the pool). Prefer
+    // hasId / hasAll for single tests.
+    ComponentMask entityMask(Entity e) const;
+    // The alive entity has the component with this ID (Transform: always; an unregistered ID: never)
+    bool hasId(Entity e, ComponentId id) const
+    {
+        checkAlive(e, "hasId");
+        if (id == Transform::id) return true;
+        const PoolBase* p = pools[id].get();
+        return p && p->has(e.index);
+    }
+    // The alive entity has every component of the mask
+    bool hasAll(Entity e, const ComponentMask& m) const;
 
     // ---- components ------------------------------------------------------------------------------------------------
 
@@ -197,10 +214,20 @@ class SAIGA_ENGINE_API Registry
     // End of a world step for every entity (§7.4): changedLastStep = changedThisStep, teleportedLastStep = teleported,
     // changedThisStep = teleported = 0
     // changedOut (optional): receives the alive entities (full handles) changed in the step that ends
+    // Visits only the marked blocks of the change tracking (S26b): an idle world does no per-entity work.
     void shiftTransformFlags(std::vector<Entity>* changedOut = nullptr);
     // The indices of the alive entities whose Transform changed since the last shift (S24: the step start of a
-    // streaming world finds the changes made between steps; one pass over the slots, appended to out)
+    // streaming world finds the changes made between steps), in index order, appended to out
     void collectChangedThisStep(std::vector<uint32_t>& out) const;
+    // The indices of the alive entities whose Transform changed in this or the previous step, in index order, appended
+    // to out (the changed list of phase 6, §7.4)
+    void collectChangedRecently(std::vector<uint32_t>& out) const;
+
+    // Checks the derived per-slot state against the slots and Transforms with full scans (tests and asserts builds;
+    // false with a message on the first mismatch): the hot state of every slot (alive bit and flags), and that every
+    // Transform with a change flag lies in a marked block of the change tracking (a write path that bypasses the
+    // marking would make the scans above skip an entity)
+    bool checkDerivedState(std::string* error = nullptr) const;
 
     // world.hash(): every alive entity in index order (index, generation, the saved components in ID order, Transform
     // first), then the free list
@@ -253,7 +280,7 @@ class SAIGA_ENGINE_API Registry
     // alive slots (by index; consumed)
     void restoreSlots(const std::vector<SlotRecord>& table, const std::vector<uint32_t>& free,
                       StagedOf<Transform>& stagedTransforms);
-    // A load: adds the staged components of a type (generation[index] < 0: dropped entity) and sets the mask bits
+    // A load: adds the staged components of a type (generation[index] < 0: dropped entity)
     void commitStage(ComponentId id, StagedValues& stage, const std::vector<int64_t>& generation);
     // A load: every alive Transform counts as changed in this step (the grid, ticking and observers see every entity)
     void markAllTransformsChanged();
@@ -267,13 +294,68 @@ class SAIGA_ENGINE_API Registry
         uint32_t generation = 0;
         SlotState state     = SlotState::Free;
         uint8_t flags       = 0;
-        ComponentMask mask;
     };
 
     template <class T>
     ComponentPool<T>& pool() const;
-    void checkAlive(Entity e, const char* operation) const;
-    void checkNotIterating(const char* operation) const;
+    // The checks of the asserts builds, inline (no call in a build without asserts); the messages are built out of line
+    void checkAlive(Entity e, const char* operation) const
+    {
+#ifdef SAIGA_ASSERTS
+        if (!alive(e)) failNotAlive(e, operation);
+#else
+        (void)e;
+        (void)operation;
+#endif
+    }
+    void failNotAlive(Entity e, const char* operation) const;
+
+    // ---- derived per-slot state (S26b) -------------------------------------------------------------------------
+
+    // The hot state of a slot: kAliveBit if it is alive, plus its flags (all 8 bits: saves keep any flag byte). Views
+    // read it instead of the 40-byte Slot. Written wherever state or flags change (reserveSlot, activate, release,
+    // destroy, setFlags, restoreSlots).
+    static constexpr uint16_t kAliveBit = 0x100;
+    void setHot(uint32_t index)
+    {
+        const Slot& s = slots[index];
+        hot[index]    = uint16_t((s.state == SlotState::Alive ? kAliveBit : 0) | s.flags);
+    }
+    // Transform change tracking: one mark per block of 64 slots. A block is marked when a Transform in it may have been
+    // written (get/tryGet<Transform>, a view with a writable Transform, markAllTransformsChanged) and stays marked
+    // while a Transform in it has a flag of the previous step. Invariant: every Transform with a change flag lies in a
+    // marked block (checkDerivedState). Relaxed atomics: parallelEach bodies mark the blocks of their entities, and
+    // several workers may mark the same block.
+    static constexpr uint32_t kChangeBlockShift = 6;
+    void markTransformWritten(uint32_t index) const
+    {
+        transformMarks[index >> kChangeBlockShift].store(1, std::memory_order_relaxed);
+    }
+    bool blockMarked(uint32_t block) const { return transformMarks[block].load(std::memory_order_relaxed) != 0; }
+    uint32_t changeBlockCount() const { return uint32_t(transformMarks.size()); }
+    // Calls fn(index) for every slot index >= 1 of the marked blocks, in ascending order (slots beyond the end skipped)
+    template <class F>
+    void forEachSlotInMarkedBlocks(F&& fn) const
+    {
+        const uint32_t n = uint32_t(slots.size());
+        for (uint32_t b = 0; b < changeBlockCount(); ++b)
+        {
+            if (!blockMarked(b)) continue;
+            const uint32_t first = std::max(b << kChangeBlockShift, 1u);
+            const uint32_t last  = std::min((b + 1) << kChangeBlockShift, n);
+            for (uint32_t i = first; i < last; ++i) fn(i);
+        }
+    }
+
+    void checkNotIterating(const char* operation) const
+    {
+#ifdef SAIGA_ASSERTS
+        if (iterationDepth.load(std::memory_order_relaxed) != 0 || destroying) failIterating(operation);
+#else
+        (void)operation;
+#endif
+    }
+    void failIterating(const char* operation) const;
     std::string describe(Entity e) const;
     // Counts the registered types; logs a warning at 200 (prefer fields on existing components or tags)
     void countRegistration();
@@ -282,6 +364,12 @@ class SAIGA_ENGINE_API Registry
 
     PagedArray<Slot> slots;
     PagedArray<Transform> transforms;  // by entity index
+    // By entity index (setHot). Contiguous (one load per view candidate): it may reallocate when reserve() adds a slot
+    // during a serial view, so views index it anew for every candidate and never keep a pointer into it
+    std::vector<uint16_t> hot;
+    // By block of 64 slots (markTransformWritten); mutable: const views of the registry still hand out writable
+    // Transforms through get (read() does not mark)
+    mutable PagedArray<std::atomic<uint8_t>> transformMarks;
     // FIFO reuse: a vector with a head index. Its capacity covers the size plus one entry per Reserved slot
     // (canReleaseWithoutAllocation), so release does not allocate
     std::vector<uint32_t> freeSlots;
@@ -291,6 +379,7 @@ class SAIGA_ENGINE_API Registry
     // Grows the free list (geometrically) to hold `extra` more entries plus the reserved slots' releases
     void ensureFreeCapacity(size_t extra);
     std::array<std::unique_ptr<PoolBase>, kMaxComponents> pools;
+    ComponentMask pooledIds;  // the registered component types that have a pool (all but Transform)
     std::array<ComponentInfo, kMaxComponents> infos;
     uint32_t aliveEntities   = 0;
     int registeredComponents = 0;
@@ -325,12 +414,13 @@ void Registry::registerComponent(Replicate mode, Saved saved)
     std::unique_ptr<PoolBase> pool;
     if constexpr (T::id != Transform::id) pool = std::make_unique<ComponentPool<T>>();
     ComponentInfo& info = infos[T::id];
-    info.name           = T::name;
-    info.version        = T::version;
-    info.replicate      = mode;
-    info.saved          = saved;
-    info.registered     = true;
-    pools[T::id]        = std::move(pool);
+    if constexpr (T::id != Transform::id) pooledIds.set(T::id);
+    info.name       = T::name;
+    info.version    = T::version;
+    info.replicate  = mode;
+    info.saved      = saved;
+    info.registered = true;
+    pools[T::id]    = std::move(pool);
     countRegistration();
 }
 
@@ -359,7 +449,6 @@ void Registry::add(Entity e, A&&... args)
     auto& p = pool<T>();
     SAIGA_ASSERT(!p.has(e.index), "add: " + describe(e) + " already has " + T::name);
     p.emplace(e, std::forward<A>(args)...);
-    slots[e.index].mask.set(T::id);
 }
 
 template <class T>
@@ -371,7 +460,6 @@ void Registry::remove(Entity e)
     auto& p = pool<T>();
     SAIGA_ASSERT(p.has(e.index), "remove: " + describe(e) + " has no " + T::name);
     p.remove(e.index);
-    slots[e.index].mask.reset(T::id);
 }
 
 template <class T>
@@ -388,7 +476,7 @@ bool Registry::has(Entity e) const
         SAIGA_ASSERT(infos[T::id].name == T::name || std::strcmp(infos[T::id].name, T::name) == 0,
                      std::string("component ID ") + std::to_string(int(T::id)) + " is registered as " +
                          infos[T::id].name + ", not " + T::name);
-        return slots[e.index].mask.test(T::id);
+        return pools[T::id]->has(e.index);
     }
 }
 
@@ -397,7 +485,10 @@ T& Registry::get(Entity e)
 {
     checkAlive(e, "get");
     if constexpr (T::id == Transform::id)
+    {
+        markTransformWritten(e.index);
         return transforms[e.index];
+    }
     else
     {
         auto& p = pool<T>();
@@ -411,7 +502,10 @@ T* Registry::tryGet(Entity e)
 {
     checkAlive(e, "tryGet");
     if constexpr (T::id == Transform::id)
+    {
+        markTransformWritten(e.index);
         return &transforms[e.index];
+    }
     else
         return pool<T>().find(e.index);
 }
@@ -419,13 +513,26 @@ T* Registry::tryGet(Entity e)
 template <class T>
 const T& Registry::read(Entity e) const
 {
-    return const_cast<Registry*>(this)->get<T>(e);
+    if constexpr (T::id == Transform::id)
+    {
+        // No change mark: read-only
+        checkAlive(e, "get");
+        return transforms[e.index];
+    }
+    else
+        return const_cast<Registry*>(this)->get<T>(e);
 }
 
 template <class T>
 const T* Registry::tryRead(Entity e) const
 {
-    return const_cast<Registry*>(this)->tryGet<T>(e);
+    if constexpr (T::id == Transform::id)
+    {
+        checkAlive(e, "tryGet");
+        return &transforms[e.index];
+    }
+    else
+        return const_cast<Registry*>(this)->tryGet<T>(e);
 }
 
 template <class... C>

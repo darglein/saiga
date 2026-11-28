@@ -358,7 +358,7 @@ void World::addDefaultById(Entity e, ComponentId id)
                  "addDefaultById: this component has its own path");
     // A command on an entity destroyed earlier in the same flush is dropped
     if (flushing && !reg.alive(e)) return;
-    if (reg.entityMask(e).test(id))
+    if (reg.hasId(e, id))
     {
         SAIGA_ASSERT(false, "addDefaultById: the entity already has " + std::string(reg.componentInfo(id).name));
         return;
@@ -1496,9 +1496,7 @@ void World::destroyOne(Entity e)
         // Snapshot, reserve the log records and the room for the retired object, then destroy (the only step that
         // can throw, before any change); the bookkeeping is committed afterwards without allocation
         const ComponentMask m = reg.entityMask(x);
-        size_t records        = 0;
-        for (size_t id = 0; id < kMaxComponents; ++id) records += m.test(ComponentId(id)) ? 1 : 0;
-        auto prepared = log.prepare(records);
+        auto prepared         = log.prepare(size_t(m.count()));
         retired.reserve(retired.size() + 1);
         const Parent* p        = reg.tryRead<Parent>(x);
         const Entity oldParent = p ? p->entity : Entity{};
@@ -1511,9 +1509,8 @@ void World::destroyOne(Entity e)
         if (oldId) persistentIndex.erase(oldId);
         if (oldParent.valid()) changeChildCount(oldParent, -1);
         if (x.index < children.size()) children[x.index] = 0;
-        // One removed record per component in ID order, Transform first
-        for (size_t id = 0; id < kMaxComponents; ++id)
-            if (m.test(ComponentId(id))) prepared.append(x, ComponentId(id), false, unloadRecords);
+        // One removed record per component in ID order, Transform (ID 0) first
+        m.forEachSet([&](ComponentId id) { prepared.append(x, id, false, unloadRecords); });
         if (m.test(Parent::id) || doomed.size() > 1) hierarchyDirty = true;
         if (m.test(Parent::id) || m.test(NetOwner::id) || doomed.size() > 1) ownerCacheDirty = true;
     }
@@ -1804,6 +1801,14 @@ void World::runStep()
     // The step's terrain changes become events (readable in the next step, S22)
     emitTerrainChanges();
     stepChanged.clear();
+#ifdef SAIGA_ASSERTS
+    // The change tracking and the hot bytes against full scans (S26b): a write path that bypasses the marking fails
+    // here instead of hiding a changed entity from the scans
+    {
+        std::string derivedError;
+        SAIGA_ASSERT(reg.checkDerivedState(&derivedError), "World::step: " + derivedError);
+    }
+#endif
     reg.shiftTransformFlags(trackStepChanges > 0 ? &stepChanged : nullptr);
     // The extract's staged pairs become current (an aborted step does not shift them; S19b)
     extractor->commit();

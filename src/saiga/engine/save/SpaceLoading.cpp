@@ -131,7 +131,7 @@ void World::loadSpaceNow(SpaceId space)
             e = makeStateEntity(Registry::kSpaceState, space, nullptr);
         else
             for (size_t id = 1; id < kMaxComponents; ++id)
-                if (reg.isSpaceState(ComponentId(id)) && !reg.entityMask(e).test(ComponentId(id)))
+                if (reg.isSpaceState(ComponentId(id)) && !reg.hasId(e, ComponentId(id)))
                     addStateComponent(e, ComponentId(id), nullptr);
         if (spaceStates.size() < spaceCount()) spaceStates.resize(spaceCount());
         spaceStates[space] = e;

@@ -139,7 +139,8 @@ src/
                         World's streaming members); tests/test_engine_streaming.cpp, _streaming_scenarios.cpp,
                         _streaming_benchmark.cpp (SAIGA_STREAMING_BENCHMARK=full: the local form), streaming_test_setup.h;
                         ecs/: Registry,
-                        View, ComponentPool, visit rules and binary visitors (Visit.h, VisitBinary.h, FieldList.h),
+                        View, ComponentPool (S26b: paged components, no stored component mask, the hot state and the
+                        Transform change tracking by blocks; tests/test_engine_ecs_storage.cpp), BitOps.h in core/util, visit rules and binary visitors (Visit.h, VisitBinary.h, FieldList.h),
                         VisitJson.h (JSON form of visit), SAIGA_LOG_E; components/: EngineIds.h, Transform, Parent,
                         LocalTransform, Player, Health, PlayerInput, CharacterIntent, Persistent, RenderInstance
                         (S19b: the mesh name an entity renders), SpaceLink (S21: an entrance to another space),
@@ -331,7 +332,7 @@ cmake --build build --parallel -- -k 0
 
 The configure prints `Module enabled: <Name>` and `Test enabled: <name>` lines — check them to see
 what is actually built. With the CI options on a plain Ubuntu 24.04, that is **Core + Opengl + Vulkan + Engine** and
-95 tests (incl. 10 compile-fail cases of the ECS field rules, `tests/compile_fail/`; a test binary whose tests all skip, e.g. the Vulkan tests without a driver, is reported by ctest as skipped). The Vision module and its tests need `-DSAIGA_WITH_TINY_EIGEN=OFF` (real Eigen); the Ceres-based vision tests (`test_vision_bundle_adjustment*`, `test_vision_pose_*`,
+98 tests (incl. 10 compile-fail cases of the ECS field rules, `tests/compile_fail/`; a test binary whose tests all skip, e.g. the Vulkan tests without a driver, is reported by ctest as skipped). The Vision module and its tests need `-DSAIGA_WITH_TINY_EIGEN=OFF` (real Eigen); the Ceres-based vision tests (`test_vision_bundle_adjustment*`, `test_vision_pose_*`,
 `test_vision_imu_decoupled_solver`) are only built when Ceres is installed.
 
 ## Tests
@@ -506,6 +507,10 @@ ctest -R test_core_ini --output-on-failure             # one test
   # S25: the save benchmark (memory file system; freeze, unload / reload, save(), open), reported only:
   cmake --build build-bench --target test_engine_save_benchmark --parallel
   SAIGA_SAVE_BENCHMARK=full ./build-bench/tests/test_engine_save_benchmark
+  # S26b: the ECS benchmark (Registry operations as warm medians at 10^5 and 10^6 entities, in creation order and
+  # shuffled; World::step at 10^6), reported only; pin it to one core:
+  cmake --build build-bench --target test_engine_ecs_benchmark --parallel
+  SAIGA_ECS_BENCHMARK=full taskset -c 2 ./build-bench/tests/test_engine_ecs_benchmark
   ```
   It flies a fixed path at 1920 x 1080 (validation, vsync, ImGui, defragmentation and MCP off; `SAIGA_SCREENSHOT` is
   ignored) and writes

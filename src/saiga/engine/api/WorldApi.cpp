@@ -990,7 +990,7 @@ ApiResult WorldApi::listEntities(const Json& a)
     for (Entity e : candidates)
     {
         if (e.index <= uint32_t(after)) continue;
-        if (!reg.entityMask(e).containsAll(mask)) continue;
+        if (!reg.hasAll(e, mask)) continue;
         if (spaceFilter >= 0 && w->read<Transform>(e).space() != SpaceId(spaceFilter)) continue;
         const Behaviour* b = w->tryRead<Behaviour>(e);
         if (classFilter >= 0 && (!b || b->classId != classFilter)) continue;
@@ -1000,7 +1000,7 @@ ApiResult WorldApi::listEntities(const Json& a)
             break;
         }
         Json::array names;
-        const ComponentMask& m = reg.entityMask(e);
+        const ComponentMask m = reg.entityMask(e);
         for (size_t id = 0; id < kMaxComponents; ++id)
             if (m.test(ComponentId(id))) names.push_back(reg.componentInfo(ComponentId(id)).name);
         const Vec3 position = w->read<Transform>(e).position();
@@ -1051,7 +1051,7 @@ ApiResult WorldApi::inspect(const Json& a)
         }
     }
     Json::object components;
-    const ComponentMask& m = reg.entityMask(e);
+    const ComponentMask m = reg.entityMask(e);
     for (size_t id = 0; id < kMaxComponents; ++id)
     {
         if (!m.test(ComponentId(id)) || (filtered && !only.test(ComponentId(id)))) continue;
@@ -1370,7 +1370,7 @@ ApiResult WorldApi::setComponent(const Json& a)
         if (!r.ok) return r;
         return ApiResult::success(Json::object{{"values", componentJson(*w, e, id)}, {"previous", previous}});
     }
-    if (!w->registry().entityMask(e).test(id))
+    if (!w->registry().hasId(e, id))
         return ApiResult::failure("the entity has no " + std::string(w->registry().componentInfo(id).name));
     if (id == Persistent::id) return ApiResult::failure("Persistent: assigned by makePersistent (read-only)");
     if (id == NetOwner::id) return ApiResult::failure(specialComponent(id, false));
@@ -1430,7 +1430,7 @@ ApiResult WorldApi::addComponent(const Json& a)
     ComponentId id;
     if (!aliveEntity(*w, a["entity"], e, error) || !componentId(w->registry(), a["component"], id, error))
         return ApiResult::failure(error);
-    if (w->registry().entityMask(e).test(id))
+    if (w->registry().hasId(e, id))
         return ApiResult::failure("the entity already has " + std::string(w->registry().componentInfo(id).name) +
                                   " (use set_component)");
     if (const std::string refused = netEditRefusal(*w, e, id, true); !refused.empty())
@@ -1458,7 +1458,7 @@ ApiResult WorldApi::removeComponent(const Json& a)
     if (!special.empty()) return ApiResult::failure(special);
     if (const std::string refused = netEditRefusal(*w, e, id, true); !refused.empty())
         return ApiResult::failure(refused);
-    if (!w->registry().entityMask(e).test(id))
+    if (!w->registry().hasId(e, id))
         return ApiResult::failure("the entity has no " + std::string(w->registry().componentInfo(id).name));
     if (stateEntity(w->registry(), e) && (w->registry().isGlobal(id) || w->registry().isSpaceState(id)))
         return ApiResult::failure("world-state components cannot be removed");

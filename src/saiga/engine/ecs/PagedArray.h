@@ -12,6 +12,8 @@
 #include <memory>
 #include <vector>
 
+#include <type_traits>
+
 namespace Saiga
 {
 namespace Engine
@@ -19,7 +21,8 @@ namespace Engine
 /**
  * An array that grows in pages of PageSize elements: growing never moves existing elements, so references stay valid
  * (the registry's slots and Transforms: a view callback may reserve an entity while it holds a Transform&). Elements
- * are default constructed when their page is allocated.
+ * are default constructed when their page is allocated (class types by their constructor only, trivial types are
+ * zeroed).
  */
 template <class T, size_t PageSize = 4096>
 class PagedArray
@@ -31,17 +34,25 @@ class PagedArray
     const T& operator[](size_t i) const { return (*pages[i / PageSize])[i % PageSize]; }
 
     // Appends the next element (default constructed with its page; pages never shrink) and returns it. Allocates at
-    // most one page and the page table; on failure nothing changes.
-    T& push_back()
+    // most one page and the page table; on failure nothing changes. fresh (optional): true if the element has its
+    // default value from the page allocation (never handed out before), false if it is an old element after pop_back
+    // or clear (the caller resets it).
+    T& push_back(bool* fresh = nullptr)
     {
         size_t page = count / PageSize;
         if (page == pages.size())
         {
-            auto p = std::make_unique<std::array<T, PageSize>>();
+            std::unique_ptr<std::array<T, PageSize>> p;
+            if constexpr (std::is_trivially_default_constructible_v<T>)
+                p = std::make_unique<std::array<T, PageSize>>();  // value-initialized: zeroed
+            else
+                p.reset(new std::array<T, PageSize>);  // the constructors only (no zeroing pass before them)
             pages.push_back(std::move(p));
         }
         T& e = (*pages[page])[count % PageSize];
+        if (fresh) *fresh = count >= handedOut;
         count++;
+        if (count > handedOut) handedOut = count;
         return e;
     }
 
@@ -53,7 +64,8 @@ class PagedArray
 
    private:
     std::vector<std::unique_ptr<std::array<T, PageSize>>> pages;
-    size_t count = 0;
+    size_t count     = 0;
+    size_t handedOut = 0;  // elements [handedOut, end of the last page) still have their constructed value
 };
 
 }  // namespace Engine

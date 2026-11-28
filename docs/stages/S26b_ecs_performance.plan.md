@@ -215,7 +215,38 @@ Each needs a named consumer and its own save, replication and order rules; they 
 
 ## Design changes
 
-(Filled in when the stage is done.)
+Found during the implementation (each measured with the local EnTT comparison before it was kept):
+
+- **No stored component mask** (not in the plan). After the view and create fixes, add was still 1.35x and remove +
+  re-add up to 1.6x EnTT. Without the mask write (an experiment) they dropped to 1.02x and 0.65x: the 32-byte mask in
+  the 40-byte `Slot` was a cold cache line per add and remove. The mask is now derived: `has<T>`, `hasId` and `hasAll`
+  ask the pools, `entityMask(e)` builds the mask from the registered pools (`pooledIds`), `destroy` walks the registered
+  pools in ascending ID order. `Slot` shrank to 8 bytes. Semantics kept: a component leaves its pool before its
+  destructor runs (the destructor sees `has() == false` for itself and every earlier component, as with the mask bits),
+  and `clearForLoad` detaches every pool (`detachAll`) before it destroys any component (`destroyDetached`), as the mask
+  clear did. The call sites that tested one bit of `entityMask` use `hasId` / `hasAll`.
+- **Paged component storage** (not in the plan): `ComponentPool<T>` keeps its components in pages of 1024 elements,
+  constructed in place. `std::vector` growth moved every component and touched twice the memory; add was 1.6x EnTT
+  because of it. Views walk the driving pool page by page (contiguous inside a page), so single-component views stay
+  faster than EnTT. References now survive pool growth (they still end at a removal, R-STATE-2).
+- **Hot state**: 16 bits (alive bit 0x100 + the 8 flag bits: saves keep any flag byte, so bit 7 cannot be reserved) in a
+  contiguous `std::vector` instead of a `PagedArray` (one load per candidate instead of two dependent ones: the flagged
+  view at 10^6 went from 1.22x to 0.7x EnTT). Safe because views index it anew for every candidate (a `reserve()`
+  during a serial view may reallocate it) and no structural change happens inside `parallelEach`.
+- **Change tracking by blocks** instead of a per-slot byte with a summary: one relaxed-atomic mark per 64 slots, set by
+  `get` / `tryGet<Transform>`, writable Transform views (once per block per traversal) and `markAllTransformsChanged`;
+  a block stays marked while a Transform in it has a flag of the previous step (the shift clears the mark otherwise).
+  `read<Transform>` does not mark. The bypass paths of the plan all go through `get<Transform>` (`setLoadedTransform`)
+  or reset flags to zero (`reserveSlot`, `restoreSlots`), so no explicit marking was needed besides
+  `markAllTransformsChanged`. `checkDerivedState` (full scans of the hot states and the marks) runs at the end of every
+  step in asserts builds; it replaces the two full scans the release step did before, so asserts builds are not slower.
+- **Create**: the asserts-only checks (`checkAlive`, `checkNotIterating`) are inline (a release build made an empty call
+  into the DLL per operation); `PagedArray` pages of class types are constructed without a zeroing pass, and
+  `push_back` reports a fresh element, so a new slot's Transform is not reset twice.
+- **Multi-component views** use the sparse lookups (the mask is gone, so the choice of item 4 is settled).
+- **Prefetch (item 7)** was not needed (every operation is below EnTT without it) and is not implemented.
+- **Tests** are in a new binary `tests/test_engine_ecs_storage.cpp` (EcsStorage.*); `World.DestroyLogsRecordsInIdOrder`
+  is `EcsStorage.WorldDestroyLogsRecordsInIdOrder` there.
 
 ## Results
 

@@ -8,6 +8,7 @@
 
 #include "saiga/engine/ecs/Registry.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <tuple>
 #include <utility>
@@ -22,9 +23,15 @@ namespace Engine
 /**
  * Iteration over the entities that have all components C... (docs/engine_design.md §7.5). `const C` gives read-only
  * access. The view walks the dense entity array of its smallest pool (or the entity slots for a Transform-only view)
- * and tests the masks, so the order follows from the history of structural changes: two registries with the same
- * history iterate in the same order. Entities that are not alive (free or reserved slots) are skipped, and entities
- * without the required flags (the World requires Simulated in phases 2-5). Structural changes during each() assert.
+ * and looks the other components up in their pools, so the order follows from the history of structural changes: two
+ * registries with the same history iterate in the same order. Entities that are not alive (free or reserved slots) are
+ * skipped, and entities without the required flags (the World requires Simulated in phases 2-5). Structural changes
+ * during each() assert.
+ *
+ * Hot path (S26b): a pool holds only alive entities (add needs an alive entity, destroy empties the pools first), so
+ * a pooled view tests neither the slot state nor the mask: the walked pool's component is taken by its dense position,
+ * every other one by one sparse lookup that is also the membership test. The flags come from the registry's hot state.
+ * A writable Transform marks its block for the change tracking (Registry::markTransformWritten).
  */
 template <class... C>
 class View
@@ -52,14 +59,8 @@ class View
     {
         refreshOwners();
         IterationGuard guard(*reg);
-        auto access              = std::make_tuple(Accessor<C>(*reg)...);
-        const ComponentMask mask = Registry::mask<C...>();
-        const Traversal tr       = traversal();
-        for (size_t k = 0; k < tr.count; ++k)
-        {
-            Entity e;
-            if (accept(tr, k, mask, e)) call(fn, e, access, std::index_sequence_for<C...>{});
-        }
+        const Traversal tr = traversal();
+        run(fn, tr, 0, tr.count);
     }
 
     /**
@@ -74,18 +75,9 @@ class View
         refreshOwners();  // before the parallel guard (a rebuild inside parallelEach asserts)
         IterationGuard guard(*reg);
         ParallelGuard parallel(*reg);
-        const ComponentMask mask = Registry::mask<C...>();
-        const Traversal tr       = traversal();
-        const int64_t n          = int64_t(tr.count);
-        auto body                = [&](int64_t begin, int64_t end)
-        {
-            auto access = std::make_tuple(Accessor<C>(*reg)...);
-            for (int64_t k = begin; k < end; ++k)
-            {
-                Entity e;
-                if (accept(tr, size_t(k), mask, e)) call(fn, e, access, std::index_sequence_for<C...>{});
-            }
-        };
+        const Traversal tr = traversal();
+        const int64_t n    = int64_t(tr.count);
+        auto body          = [&](int64_t begin, int64_t end) { run(fn, tr, size_t(begin), size_t(end)); };
         if (reg->jobPool)
             reg->jobPool->parallelFor(0, n, chunk, body);
         else if (n > 0)
@@ -120,35 +112,6 @@ class View
         ParallelGuard& operator=(const ParallelGuard&) = delete;
     };
 
-    // The storage of one component type, looked up once per each()
-    template <class Q>
-    struct Accessor
-    {
-        using T = std::remove_cv_t<Q>;
-        explicit Accessor(Registry& r)
-        {
-            if constexpr (T::id == Transform::id)
-                transforms = &r.transforms;
-            else
-                pool = &r.pool<T>();
-        }
-        Q& get(uint32_t index) const
-        {
-            if constexpr (T::id == Transform::id)
-                return (*transforms)[index];
-            else
-                return pool->at(index);
-        }
-        PagedArray<Transform>* transforms = nullptr;
-        ComponentPool<T>* pool            = nullptr;
-    };
-
-    template <class F, class Tuple, size_t... I>
-    static void call(F& fn, Entity e, Tuple& access, std::index_sequence<I...>)
-    {
-        fn(e, std::get<I>(access).get(e.index)...);
-    }
-
     // The candidates of one traversal: the slots (Transform-only view) or the dense entities of the smallest pool.
     // Local to each each()/parallelEach() call (no shared state: nested calls on the same View from worker threads do
     // not race). Their number does not change during the traversal (no structural changes; reserving adds slots that
@@ -158,6 +121,123 @@ class View
         PoolBase* pool = nullptr;
         size_t count   = 0;
     };
+    // The storage of one component type, looked up once per traversal (per chunk in parallelEach). The walked pool's
+    // components are addressed by page (beginPage) and dense position; locate() finds the candidate's component (false:
+    // the entity has none), get() returns it.
+    template <class Q>
+    struct Accessor
+    {
+        using T                           = std::remove_cv_t<Q>;
+        static constexpr bool isTransform = T::id == Transform::id;
+        static constexpr bool marks       = isTransform && !std::is_const_v<Q>;
+        Accessor(Registry& r, const PoolBase* walked) : reg(&r)
+        {
+            if constexpr (isTransform)
+                transforms = &r.transforms;
+            else
+            {
+                pool   = &r.pool<T>();
+                driven = pool == walked;
+            }
+        }
+        // The walked pool's page that holds dense index first (first is the page's first index or the chunk start)
+        void beginPage(size_t first)
+        {
+            if constexpr (!isTransform)
+                if (driven)
+                {
+                    pageBase  = &pool->atDense(uint32_t(first));
+                    pageFirst = first;
+                }
+        }
+        // index: the entity index, k: the candidate's dense position in the walked pool
+        bool locate(uint32_t index, size_t k)
+        {
+            if constexpr (isTransform)
+            {
+                (void)k;
+                if constexpr (marks)
+                {
+                    // One store per block of 64 slots (consecutive candidates often share it)
+                    const uint32_t block = index >> Registry::kChangeBlockShift;
+                    if (block != markedBlock)
+                    {
+                        reg->markTransformWritten(index);
+                        markedBlock = block;
+                    }
+                }
+                current = &(*transforms)[index];
+                return true;
+            }
+            else
+            {
+                if (driven)
+                {
+                    current = pageBase + (k - pageFirst);
+                    return true;
+                }
+                const uint32_t d = pool->denseIndex(index);
+                if (d == PoolBase::kNone) return false;
+                current = &pool->atDense(d);
+                return true;
+            }
+        }
+        Q& get() const { return *current; }
+        Registry* reg;
+        PagedArray<Transform>* transforms = nullptr;
+        ComponentPool<T>* pool            = nullptr;
+        bool driven                       = false;
+        T* pageBase                       = nullptr;
+        size_t pageFirst                  = 0;
+        T* current                        = nullptr;
+        uint32_t markedBlock              = 0xFFFFFFFFu;
+    };
+
+    // The candidates [begin, end) of a traversal
+    template <class F>
+    void run(F& fn, const Traversal& tr, size_t begin, size_t end) const
+    {
+        runWith(fn, tr, begin, end, std::index_sequence_for<C...>{});
+    }
+    template <class F, size_t... I>
+    void runWith(F& fn, const Traversal& tr, size_t begin, size_t end, std::index_sequence<I...>) const
+    {
+        auto access = std::make_tuple(Accessor<C>(*reg, tr.pool)...);
+        if constexpr (onlyTransform)
+        {
+            // The slots: alive and the flags from the hot state, the generation only for accepted ones
+            const uint16_t need = uint16_t(Registry::kAliveBit | flags);
+            for (size_t k = std::max<size_t>(begin, 1); k < end; ++k)
+            {
+                const uint32_t index = uint32_t(k);
+                if ((reg->hot[index] & need) != need || !ownedOk(index)) continue;
+                const Entity e{index, reg->slots[index].generation};
+                (std::get<I>(access).locate(index, k), ...);
+                fn(e, std::get<I>(access).get()...);
+            }
+        }
+        else
+        {
+            const Entity* entities = tr.pool->denseEntities().data();
+            // Page by page of the walked pool: its components are contiguous inside a page
+            for (size_t first = begin; first < end;)
+            {
+                const size_t pageEnd =
+                    std::min(end, ((first >> PoolBase::kDataPageShift) + 1) << PoolBase::kDataPageShift);
+                (std::get<I>(access).beginPage(first), ...);
+                for (size_t k = first; k < pageEnd; ++k)
+                {
+                    const Entity e = entities[k];
+                    if (flags && (reg->hot[e.index] & flags) != flags) continue;
+                    if (!ownedOk(e.index)) continue;
+                    if (!(std::get<I>(access).locate(e.index, k) && ...)) continue;
+                    fn(e, std::get<I>(access).get()...);
+                }
+                first = pageEnd;
+            }
+        }
+    }
+
     Traversal traversal() const
     {
         Traversal t;
@@ -170,26 +250,6 @@ class View
         }
         return t;
     }
-    bool accept(const Traversal& tr, size_t k, const ComponentMask& mask, Entity& e) const
-    {
-        if constexpr (onlyTransform)
-        {
-            (void)tr;
-            if (k == 0) return false;
-            const Registry::Slot& s = reg->slots[k];
-            if (s.state != SlotState::Alive || (s.flags & flags) != flags || !ownedOk(uint32_t(k))) return false;
-            e = Entity{uint32_t(k), s.generation};
-            return true;
-        }
-        else
-        {
-            e                       = tr.pool->denseEntities()[k];
-            const Registry::Slot& s = reg->slots[e.index];
-            return s.state == SlotState::Alive && s.mask.containsAll(mask) && (s.flags & flags) == flags &&
-                   ownedOk(e.index);
-        }
-    }
-
     PoolBase* smallestPool() const
     {
         PoolBase* best = nullptr;

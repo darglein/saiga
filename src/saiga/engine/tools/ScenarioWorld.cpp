@@ -915,7 +915,7 @@ void ScenarioWorld::compareReplicas()
         }
         if (!all) continue;
         const std::string what = "NetId " + std::to_string(id) + " (host entity " + std::to_string(he.index) + ")";
-        const bool child       = reg.entityMask(he).test(Parent::id);
+        const bool child       = reg.hasId(he, Parent::id);
         const bool state       = (reg.flags(he) & (Registry::kWorldState | Registry::kSpaceState)) != 0;
         // The parent through NetIds
         for (size_t p = 1; p < peers.size(); ++p)
@@ -944,13 +944,13 @@ void ScenarioWorld::compareReplicas()
                 authority = owner;
             }
             const World& aw = *peers[authority];
-            const bool aHas = aw.registry().entityMask(handles[authority]).test(cid);
+            const bool aHas = aw.registry().hasId(handles[authority], cid);
             std::vector<NetLeaf> a;
             if (aHas) a = aw.replication().flattenComponent(handles[authority], cid);
             for (size_t p = 0; p < peers.size(); ++p)
             {
                 if (p == authority) continue;
-                const bool has          = peers[p]->registry().entityMask(handles[p]).test(cid);
+                const bool has          = peers[p]->registry().hasId(handles[p], cid);
                 const std::string where = "peer " + std::to_string(p) + ", " + what + ", " + info.name +
                                           " (authority peer " + std::to_string(authority) + ")";
                 if (has != aHas)

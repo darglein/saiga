@@ -449,7 +449,7 @@ void Replication::abort(Phase aborted)
             // The host's Transform goes back too: the dropped OwnerCommand never reaches the owner, whose states
             // match the restored counter again. Regression (PR review, S21): the host kept the new space
             const Entity root = w.reg.aliveAt(u.index);
-            if (root.valid() && root.generation == u.generation && !w.reg.entityMask(root).test(Parent::id))
+            if (root.valid() && root.generation == u.generation && !w.reg.hasId(root, Parent::id))
                 w.teleportTo(root, u.space, u.position, u.rotation);
             if (u.hadRecord)
                 ownerRecords[u.index] = u.record;
@@ -885,8 +885,8 @@ void Replication::encodeSpawn(Entity e, std::vector<uint8_t>& out)
     writeVarint(out, scratch.size());
     out.insert(out.end(), scratch.begin(), scratch.end());
     // Every replicated component (the child's Transform is derived), then the presence list of the peer-local ones
-    const ComponentMask& m = reg.entityMask(e);
-    const bool state       = (reg.flags(e) & (Registry::kWorldState | Registry::kSpaceState)) != 0;
+    const ComponentMask m = reg.entityMask(e);
+    const bool state      = (reg.flags(e) & (Registry::kWorldState | Registry::kSpaceState)) != 0;
     size_t count = 0, presence = 0;
     for (size_t id = 0; id < kMaxComponents; ++id)
     {
@@ -917,10 +917,10 @@ void Replication::encodeSpawn(Entity e, std::vector<uint8_t>& out)
 
 void Replication::encodeRecord(Entity e, const HostSlot& s, bool withOwnerAuthoritative, std::vector<uint8_t>& out)
 {
-    const Registry& reg    = w.reg;
-    const ComponentMask& m = reg.entityMask(e);
-    const bool child       = m.test(Parent::id);
-    const bool state       = (reg.flags(e) & (Registry::kWorldState | Registry::kSpaceState)) != 0;
+    const Registry& reg   = w.reg;
+    const ComponentMask m = reg.entityMask(e);
+    const bool child      = m.test(Parent::id);
+    const bool state      = (reg.flags(e) & (Registry::kWorldState | Registry::kSpaceState)) != 0;
     out.clear();
     writeVarint(out, s.netId);
     // The snap counter of the root (children follow their root's teleports in phase 6)
@@ -1219,7 +1219,7 @@ void Replication::hostReplicate(bool networkOnly)
             const Entity e    = c.first;
             const HostSlot* s = hostSlot(e);
             if (!reg.alive(e) || !s || !s->spawned || isFresh(e)) continue;
-            const bool has      = reg.entityMask(e).test(c.second);
+            const bool has      = reg.hasId(e, c.second);
             const bool presence = presenceComponent(reg, c.second);
             sendChange(
                 e, s->netId,
@@ -1269,7 +1269,7 @@ void Replication::hostReplicate(bool networkOnly)
         const HostSlot& s = host[i];
         if (!s.spawned) continue;
         const Entity e{i, s.generation};
-        if (!reg.alive(e) || reg.entityMask(e).test(Parent::id)) continue;
+        if (!reg.alive(e) || reg.hasId(e, Parent::id)) continue;
         if (reg.read<Transform>(e).wasTeleported() && s.snapCountedAt != w.steps)
         {
             HostSlot& ws = writeSlot(i);
@@ -1513,9 +1513,9 @@ void Replication::ownerStateSend(bool networkOnly)
             {
                 const NetId id = netIdOf(e);
                 if (id == 0) return;
-                const ComponentMask& m = reg.entityMask(e);
-                const bool child       = m.test(Parent::id);
-                Entity root            = e;
+                const ComponentMask m = reg.entityMask(e);
+                const bool child      = m.test(Parent::id);
+                Entity root           = e;
                 while (const Parent* p = reg.tryRead<Parent>(root)) root = p->entity;
                 record.clear();
                 writeVarint(record, id);
@@ -1702,13 +1702,13 @@ void Replication::ownerPose(bool extrapolate)
         }
         for (const auto& c : o.components)
         {
-            if (!reg.entityMask(e).test(c.first)) continue;
+            if (!reg.hasId(e, c.first)) continue;
             checkWritten(e, c.first, "owner pose receiver");
             NetReader r(c.second.data(), c.second.size(), this);
             reg.poolById(c.first)->netReadInto(e.index, r);
             noteWritten(e, c.first);
         }
-        if (o.havePose && !reg.entityMask(e).test(Parent::id))
+        if (o.havePose && !reg.hasId(e, Parent::id))
         {
             Vec3 p = o.position;
             // Extrapolated from the last two poses to the current host step, at most 6 steps (§13.4); not when the
@@ -1767,14 +1767,14 @@ bool Replication::applyComponent(Entity e, ComponentId id, const uint8_t* data, 
     if (id == Persistent::id)
     {
         // Through the index path (§9.6); a Persistent never changes
-        if (reg.entityMask(e).test(id)) return true;
+        if (reg.hasId(e, id)) return true;
         Persistent p;
         r.read(p);
         if (!r.ok() || !p.persistentId.valid() || w.persistentIndex.count(p.persistentId.value)) return false;
         w.addNow<Persistent>(e, std::move(p));
         return true;
     }
-    const bool added = !reg.entityMask(e).test(id);
+    const bool added = !reg.hasId(e, id);
     // RenderInstance: the name before the write (an unchanged name appends no record; S19b)
     std::string previousMesh;
     if (id == RenderInstance::id && !added) previousMesh = reg.read<RenderInstance>(e).mesh;
@@ -1810,7 +1810,7 @@ void Replication::applyTransform(Entity e, const uint8_t* data, size_t size, boo
     if (track) checkWritten(e, Transform::id, "snapshot receiver");
     // The root's space (S21, writer 4): a change moves the subtree and snaps (also without a changed snap counter);
     // a replica under a client-local parent keeps its parent's space
-    if (decoded.space() != w.reg.read<Transform>(e).space() && !w.reg.entityMask(e).test(Parent::id))
+    if (decoded.space() != w.reg.read<Transform>(e).space() && !w.reg.hasId(e, Parent::id))
     {
         w.setSubtreeSpace(e, decoded.space());
         teleport = true;
@@ -1839,7 +1839,7 @@ void Replication::retryPending()
         }
         const ComponentId id = pendingDecodes[i].component;
         NetReader r(pendingDecodes[i].bytes.data(), pendingDecodes[i].bytes.size(), this);
-        if (w.reg.entityMask(e).test(id) && w.reg.poolById(id)->netReadInto(e.index, r)) noteWritten(e, id);
+        if (w.reg.hasId(e, id) && w.reg.poolById(id)->netReadInto(e.index, r)) noteWritten(e, id);
         if (r.ok() && !r.unresolved())
             pendingDecodes.erase(pendingDecodes.begin() + std::ptrdiff_t(i));
         else
@@ -1910,15 +1910,15 @@ void Replication::onSpawn(uint8_t from, const uint8_t* data, size_t size)
             w.rejectInput(from, "Spawn: the component " + std::to_string(int(c.id)) + " does not decode");
     }
     for (ComponentId c : presence)
-        if (presenceComponent(reg, c) && !reg.entityMask(e).test(c)) w.addDefaultInternal(e, c);
+        if (presenceComponent(reg, c) && !reg.hasId(e, c)) w.addDefaultInternal(e, c);
     // Ownership is defined on roots (the header carries the root's owner for children too)
-    if (owner != 0 && parent == 0 && !reg.entityMask(e).test(NetOwner::id))
+    if (owner != 0 && parent == 0 && !reg.hasId(e, NetOwner::id))
     {
         w.addDefaultInternal(e, NetOwner::id);
         reg.get<NetOwner>(e).peer = owner;
         w.markOwnersDirty();
     }
-    if (parent != 0 && !reg.entityMask(e).test(Parent::id))
+    if (parent != 0 && !reg.hasId(e, Parent::id))
     {
         if (localP && localN > 0)
         {
@@ -1927,7 +1927,7 @@ void Replication::onSpawn(uint8_t from, const uint8_t* data, size_t size)
             lr.read(local);
             if (lr.ok())
             {
-                if (reg.entityMask(e).test(LocalTransform::id))
+                if (reg.hasId(e, LocalTransform::id))
                     reg.get<LocalTransform>(e) = local;
                 else
                     w.addNow<LocalTransform>(e, std::move(local));
@@ -1940,7 +1940,7 @@ void Replication::onSpawn(uint8_t from, const uint8_t* data, size_t size)
             pendingParents[netId] = NetId(parent);  // waits for the parent instead of destroying the child
     }
     // Remote entities are rendered from the interpolation buffer
-    if (!bound && owner != w.selfPeer && !reg.entityMask(e).test(RenderPose::id))
+    if (!bound && owner != w.selfPeer && !reg.hasId(e, RenderPose::id))
     {
         w.addDefaultInternal(e, RenderPose::id);
         RenderPose& rp = reg.get<RenderPose>(e);
@@ -1950,7 +1950,7 @@ void Replication::onSpawn(uint8_t from, const uint8_t* data, size_t size)
         rp.flags       = RenderPose::kChanged | RenderPose::kTeleported;
     }
     for (size_t c = 0; c < kMaxComponents; ++c)
-        if (reg.entityMask(e).test(ComponentId(c)) && replicatedMode(reg.componentInfo(ComponentId(c)).replicate))
+        if (reg.hasId(e, ComponentId(c)) && replicatedMode(reg.componentInfo(ComponentId(c)).replicate))
             noteWritten(e, ComponentId(c));
     // Children that waited for this entity
     for (auto it = pendingParents.begin(); it != pendingParents.end();)
@@ -1961,12 +1961,12 @@ void Replication::onSpawn(uint8_t from, const uint8_t* data, size_t size)
             continue;
         }
         const Entity child = entityOfNetId(it->first);
-        if (child.valid() && !reg.entityMask(child).test(Parent::id)) w.addNow<Parent>(child, Parent{e});
+        if (child.valid() && !reg.hasId(child, Parent::id)) w.addNow<Parent>(child, Parent{e});
         it = pendingParents.erase(it);
     }
     retryPending();
     // The game object: configure and onReplicatedSpawn, never onSpawn (§13.5)
-    if (classId != 0 && !reg.entityMask(e).test(Behaviour::id))
+    if (classId != 0 && !reg.hasId(e, Behaviour::id))
     {
         const ClassList::ClassInfo* info = w.classes.find(classId);
         if (!info)
@@ -1985,13 +1985,13 @@ void Replication::onSpawn(uint8_t from, const uint8_t* data, size_t size)
         try
         {
             o->configure();
-            if (reg.alive(e) && reg.entityMask(e).test(Behaviour::id)) o->onReplicatedSpawn();
+            if (reg.alive(e) && reg.hasId(e, Behaviour::id)) o->onReplicatedSpawn();
         }
         catch (...)
         {
             w.hookDepth--;
             // The object is removed; the entity and its mapping stay (it must stay in sync)
-            if (reg.alive(e) && reg.entityMask(e).test(Behaviour::id)) w.removeNow<Behaviour>(e);
+            if (reg.alive(e) && reg.hasId(e, Behaviour::id)) w.removeNow<Behaviour>(e);
             throw;
         }
         w.hookDepth--;
@@ -2093,8 +2093,8 @@ void Replication::onHierarchy(uint8_t from, const HierarchyMessage& m)
     const Entity e = entityOfNetId(m.netId);
     if (!e.valid()) return;
     Immediate scope(w.flushing);
-    if (reg.entityMask(e).test(Parent::id)) w.removeNow<Parent>(e);
-    if (reg.entityMask(e).test(LocalTransform::id))
+    if (reg.hasId(e, Parent::id)) w.removeNow<Parent>(e);
+    if (reg.hasId(e, LocalTransform::id))
     {
         checkWritten(e, LocalTransform::id, "hierarchy receiver");
         reg.get<LocalTransform>(e) = m.local;
@@ -2132,7 +2132,7 @@ void Replication::onComponentChange(uint8_t from, const uint8_t* data, size_t si
     const Entity e = entityOfNetId(NetId(id));
     if (!e.valid()) return;
     Immediate scope(w.flushing);
-    const bool has = reg.entityMask(e).test(c);
+    const bool has = reg.hasId(e, c);
     if (kind == kChangeSet)
     {
         if (has) checkWritten(e, c, "component change receiver");
@@ -2218,8 +2218,7 @@ void Replication::onSnapshot(uint8_t from, const uint8_t* data, size_t size)
         while (br.pos < br.n && readRecord(br, rec))
         {
             const Entity e = entityOfNetId(rec.netId);
-            if (!e.valid() || rec.netId < kFirstDynamicNetId || w.ownerOf(e) == w.selfPeer ||
-                reg.entityMask(e).test(Parent::id))
+            if (!e.valid() || rec.netId < kFirstDynamicNetId || w.ownerOf(e) == w.selfPeer || reg.hasId(e, Parent::id))
                 continue;
             for (const ComponentBytes& c : rec.components)
             {
@@ -2274,12 +2273,11 @@ void Replication::applySnapshot(const SnapshotParts& s)
                 if (owned && mode == Replicate::OwnerAuthoritative) continue;
                 if (c.id == Transform::id)
                 {
-                    if (rec.netId < kFirstDynamicNetId || reg.entityMask(e).test(Parent::id)) continue;
+                    if (rec.netId < kFirstDynamicNetId || reg.hasId(e, Parent::id)) continue;
                     applyTransform(e, c.data, c.size, snapped, true);
                     continue;
                 }
-                if (c.id == Parent::id || c.id == Persistent::id || c.id == NetOwner::id ||
-                    !reg.entityMask(e).test(c.id))
+                if (c.id == Parent::id || c.id == Persistent::id || c.id == NetOwner::id || !reg.hasId(e, c.id))
                     continue;
                 checkWritten(e, c.id, "snapshot receiver");
                 NetReader nr(c.data, c.size, this);
@@ -2342,7 +2340,7 @@ void Replication::onOwnerCommand(uint8_t from, const OwnerCommandMessage& m)
     }
     else if (m.kind == OwnerCommandMessage::kTeleport)
     {
-        if (w.reg.entityMask(e).test(Parent::id))
+        if (w.reg.hasId(e, Parent::id))
         {
             w.reg.get<Transform>(e).teleport(m.position, m.rotation);
             noteWritten(e, Transform::id);
@@ -2378,7 +2376,7 @@ void Replication::onPlayerAction(uint8_t from, const PlayerActionMessage& m)
     }
     const Entity e = entityOfNetId(m.player);
     // Only for players the sender owns (dropped and counted otherwise)
-    if (!e.valid() || !w.reg.entityMask(e).test(Player::id) || w.ownerOf(e) != from)
+    if (!e.valid() || !w.reg.hasId(e, Player::id) || w.ownerOf(e) != from)
     {
         counts.actionsDropped++;
         return;
@@ -2513,7 +2511,7 @@ void Replication::checkWritten(Entity e, ComponentId id, const char* receiver)
 
 void Replication::noteWritten(Entity e, ComponentId id)
 {
-    if (!detector || !w.reg.alive(e) || !w.reg.entityMask(e).test(id)) return;
+    if (!detector || !w.reg.alive(e) || !w.reg.hasId(e, id)) return;
     written[componentKey(e.index, id)] = {e.generation, currentHash(e, id)};
 }
 

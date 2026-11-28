@@ -64,11 +64,8 @@ void buildChangedList(World& w)
 {
     std::vector<uint32_t>& changed = w.changedTransformsForUpdate();
     changed.clear();
-    w.viewAll<const Transform>().each(
-        [&](Entity e, const Transform& t)
-        {
-            if (t.changedInThisStep() || t.changedInLastStep()) changed.push_back(e.index);
-        });
+    // Only the blocks the change tracking marked (S26b): no per-entity work in an idle world
+    w.registry().collectChangedRecently(changed);
 }
 }  // namespace
 
