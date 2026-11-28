@@ -127,6 +127,11 @@ struct AppOptions
     // --time-of-day h, --day-length s (S36): WorldTime's hours and rate (86400 / s), applied after the game's start;
     // a world without WorldTime (EnvironmentSetup::enabled) stops with an error
     std::optional<double> timeOfDay, dayLength;
+    // --bake-impostors [dir] (S27c, §14): headless, bakes the impostor of every registered mesh with
+    // MeshLods::impostor into dir (default: the render parameters' impostorDirectory, <data directory>/impostors) and
+    // exits (non-zero on an error)
+    bool bakeImpostors = false;
+    std::string bakeDirectory;
     bool has(const std::string& flag) const
     {
         for (const std::string& f : gameFlags)

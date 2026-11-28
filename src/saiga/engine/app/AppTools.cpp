@@ -13,6 +13,7 @@
 #include "saiga/core/util/mcp/McpServer.h"
 #include "saiga/engine/app/EngineApp.h"
 #include "saiga/engine/app/LightingTools.h"
+#include "saiga/engine/sync/VulkanRenderSink.h"
 #include "saiga/engine/terrain/TerrainSystem.h"
 #include "saiga/engine/tools/ScenarioList.h"
 #include "saiga/engine/tools/ScenarioRunner.h"
@@ -339,10 +340,125 @@ Json terrainStatusJson(EngineApp& app)
                         {"gpu_mb", gpu / (1 << 20)},
                         {"readiness", t.readiness(v.space, v.position, 256)}};
 }
+
+// S27c: the render side of far content and the impostors (set_far_render's answer)
+Json farRenderJson(EngineApp& app)
+{
+    Vulkan::RenderScene& scene           = *app.scene();
+    const Vulkan::FarRenderParameters& f = scene.farParameters();
+    const Vulkan::ImpostorStatistics& is = scene.impostorStatistics();
+    Json::object files;
+    if (VulkanRenderSink* sink = app.vulkanSink())
+    {
+        const ImpostorLoadStats& l = sink->impostorLoads();
+        files                      = Json::object{{"loaded", double(l.loaded)},
+                                                  {"missing", double(l.missing)},
+                                                  {"stale", double(l.stale)},
+                                                  {"invalid", double(l.invalid)},
+                                                  {"pending", double(l.pending)}};
+    }
+    return Json::object{
+        {"far", Json::object{{"full_distance", f.fullDistance},
+                             {"level_ratio", f.levelRatio},
+                             {"fade_band", f.fadeBand},
+                             {"compensation_strength", f.compensationStrength},
+                             {"compensation_reference_keep", f.compensationReferenceKeep},
+                             {"compensation_max", f.compensationMax},
+                             {"min_pixels", f.minPixels},
+                             {"view_distance", f.viewDistance}}},
+        {"impostor_debug", scene.impostorDebug()},
+        {"impostors", Json::object{{"meshes", double(is.meshes)},
+                                   {"ready", double(is.ready)},
+                                   {"pending", double(is.pending)},
+                                   {"reading", double(is.deferred)},
+                                   {"layers", double(is.layers)},
+                                   {"layer_capacity", double(is.layerCapacity)},
+                                   {"bakes", double(is.bakes)},
+                                   {"uploads", double(is.uploads)},
+                                   {"failed_bakes", double(is.failedBakes)},
+                                   {"drawn", double(scene.statistics().instancesPerLod[Vulkan::kImpostorLod])}}},
+        {"files", files}};
+}
 }  // namespace
 
 void registerAppTools(McpServer& server, EngineApp& app)
 {
+    server.addTool(
+        "set_far_render",
+        "Reads and sets the render side of far content and the impostors (S27c; the world tool far_content sets the "
+        "far content's settings, which also send these rules): far {full_distance, level_ratio, fade_band, "
+        "compensation_strength, compensation_reference_keep, compensation_max, min_pixels, view_distance} (the GPU's "
+        "far rules; a change of far_content's settings sends its own again), impostor_debug (tints each impostor pixel "
+        "by its frame), impostors {meshes, ready, pending, reading, layers, layer_capacity, bakes, uploads, "
+        "failed_bakes, drawn} and files {loaded, missing, stale, invalid, pending} (the impostor files the render sink "
+        "read). Every argument is optional (none: reads). Changes only the rendering, not the world.",
+        schema({{"impostor_debug", McpServer::BooleanProperty("The debug tint per impostor frame")},
+                {"full_distance", McpServer::NumberProperty("D0 in m (0: the far rules off)")},
+                {"level_ratio", McpServer::NumberProperty("r in (1, 2]")},
+                {"fade_band", McpServer::NumberProperty("The fade band, a fraction of the limit [0, 1]")},
+                {"compensation_strength", McpServer::NumberProperty("[0, 4]")},
+                {"compensation_reference_keep", McpServer::NumberProperty("(0, 1)")},
+                {"compensation_max", McpServer::NumberProperty("[1, 8]")},
+                {"min_pixels", McpServer::NumberProperty("[0, 16] px")},
+                {"view_distance", McpServer::NumberProperty("m, > 0")}}),
+        [&app](const Json& args, McpServer::Respond respond)
+        {
+            if (!app.scene())
+            {
+                respond(ToolResult::Error("set_far_render: this app does not render"));
+                return;
+            }
+            if (unknownArgument(args,
+                                {"impostor_debug", "full_distance", "level_ratio", "fade_band", "compensation_strength",
+                                 "compensation_reference_keep", "compensation_max", "min_pixels", "view_distance"},
+                                respond))
+                return;
+            const Json& debug = args["impostor_debug"];
+            if (!debug.is_null() && !debug.is_bool())
+            {
+                respond(ToolResult::Error("impostor_debug: a boolean"));
+                return;
+            }
+            Vulkan::FarRenderParameters f = app.scene()->farParameters();
+            struct Field
+            {
+                const char* name;
+                float* value;
+                double lo, hi;
+                bool loOpen, hiOpen;
+            };
+            const Field fields[] = {{"full_distance", &f.fullDistance, 0, 1e6, false, false},
+                                    {"level_ratio", &f.levelRatio, 1, 2, true, false},
+                                    {"fade_band", &f.fadeBand, 0, 1, false, false},
+                                    {"compensation_strength", &f.compensationStrength, 0, 4, false, false},
+                                    {"compensation_reference_keep", &f.compensationReferenceKeep, 0, 1, true, true},
+                                    {"compensation_max", &f.compensationMax, 1, 8, false, false},
+                                    {"min_pixels", &f.minPixels, 0, 16, false, false},
+                                    {"view_distance", &f.viewDistance, 0, 1e7, true, false}};
+            bool farChanged      = false;
+            for (const Field& field : fields)
+            {
+                const Json& j = args[field.name];
+                if (j.is_null()) continue;
+                const double v = j.is_number() ? j.number_value() : std::nan("");
+                const bool ok  = std::isfinite(v) && (field.loOpen ? v > field.lo : v >= field.lo) &&
+                                (field.hiOpen ? v < field.hi : v <= field.hi);
+                if (!ok)
+                {
+                    respond(ToolResult::Error(std::string(field.name) + ": a number in " + (field.loOpen ? "(" : "[") +
+                                              std::to_string(field.lo) + ", " + std::to_string(field.hi) +
+                                              (field.hiOpen ? ")" : "]")));
+                    return;
+                }
+                *field.value = float(v);
+                farChanged   = true;
+            }
+            if (farChanged) app.scene()->setFarParameters(f);
+            if (debug.is_bool()) app.scene()->setImpostorDebug(debug.bool_value());
+            respond(ToolResult::Text(Json(farRenderJson(app)).dump()));
+        });
+
+
     server.addTool("quit",
                    "Ends the app after the current frame (the exit code is 0). Changes everything: the game stops.",
                    schema({}),

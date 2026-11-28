@@ -1476,6 +1476,27 @@ TEST_F(EngineAppRender, ScreenshotTool)
     EXPECT_TRUE(isError(callApp(app, "screenshot", obj(R"({"format": "bmp"})"), true)));
 }
 
+// S27c: set_far_render through handleMessage: reads the far rules and the impostors, sets the debug tint and a far
+// field, refuses unknown arguments and values out of range; an app without a device answers with an error
+TEST_F(EngineAppRender, SetFarRenderTool)
+{
+    EngineApp app(appSetup(true));
+    Json r = toolJson(callApp(app, "set_far_render", Json::object{}));
+    EXPECT_TRUE(r["far"].is_object()) << r.dump();
+    EXPECT_FALSE(r["impostor_debug"].bool_value());
+    EXPECT_EQ(r["impostors"]["meshes"].number_value(), 0);
+    r = toolJson(callApp(app, "set_far_render", obj(R"({"impostor_debug": true, "level_ratio": 1.5})")));
+    EXPECT_TRUE(r["impostor_debug"].bool_value());
+    EXPECT_NEAR(r["far"]["level_ratio"].number_value(), 1.5, 1e-6);
+    EXPECT_TRUE(app.scene()->impostorDebug());
+    EXPECT_FLOAT_EQ(app.scene()->farParameters().levelRatio, 1.5f);
+    EXPECT_TRUE(isError(callApp(app, "set_far_render", obj(R"({"level_ratio": 3})"))));
+    EXPECT_TRUE(isError(callApp(app, "set_far_render", obj(R"({"impostor_debug": 1})"))));
+    EXPECT_TRUE(isError(callApp(app, "set_far_render", obj(R"({"tint": true})"))));
+    EngineApp headless(appSetup(false));
+    EXPECT_TRUE(isError(callApp(headless, "set_far_render", Json::object{})));
+}
+
 // Regression (S14): with no frame rendered the screenshot answers with an error at the deadline; a later frame does
 // not answer a second time and the GUI flag is restored
 TEST_F(EngineAppRender, ScreenshotDeadlineWithoutFrames)

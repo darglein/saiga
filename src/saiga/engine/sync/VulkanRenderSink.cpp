@@ -9,9 +9,14 @@
 #include "saiga/engine/sync/VulkanRenderSink.h"
 
 #include "saiga/core/util/assert.h"
+#include "saiga/engine/core/Log.h"
+#include "saiga/engine/core/StreamingPool.h"
+#include "saiga/vulkan/scene/ImpostorFile.h"
 #include "saiga/vulkan/scene/RenderScene.h"
 
 #include <algorithm>
+#include <fstream>
+#include <iterator>
 
 namespace Saiga
 {
@@ -35,6 +40,105 @@ void VulkanRenderSink::registerMesh(MeshId id, const std::string& name, std::sha
     SAIGA_ASSERT(existing == 0, "VulkanRenderSink: the mesh \"" + name + "\" is registered with the ID " +
                                     std::to_string(existing) + ", not " + std::to_string(id));
     renderScene.addMesh(id, name, *lods, material);
+    if (lods->impostor.kind != Vulkan::ImpostorKind::None) loadImpostor(id, name, lods->impostor.kind);
+}
+
+VulkanRenderSink::VulkanRenderSink(Vulkan::RenderScene& scene) : renderScene(scene) {}
+
+VulkanRenderSink::~VulkanRenderSink()
+{
+    // Joins the reads; their completions are discarded
+    impostorPool.reset();
+}
+
+void VulkanRenderSink::setImpostorLoading(const std::string& directory, bool strict)
+{
+    impostorDirectory = directory;
+    impostorStrict    = strict;
+    if (!directory.empty() && !impostorPool) impostorPool = std::make_unique<StreamingPool>(1);
+}
+
+void VulkanRenderSink::update()
+{
+    if (impostorPool) impostorPool->drain();
+}
+
+void VulkanRenderSink::finishImpostorLoads()
+{
+    if (!impostorPool) return;
+    impostorPool->waitIdle();
+    impostorPool->drain();
+}
+
+namespace
+{
+// The outcome of an impostor read (written by the job, read by its completion)
+struct ImpostorRead
+{
+    bool found = false, decoded = false;
+    std::string error;
+    Vulkan::ImpostorAtlasData data;
+};
+}  // namespace
+
+void VulkanRenderSink::loadImpostor(MeshId id, const std::string& name, Vulkan::ImpostorKind kind)
+{
+    if (!impostorPool || impostorDirectory.empty()) return;
+    renderScene.deferImpostorBake(id, true);
+    loadStats.requested++;
+    loadStats.pending++;
+    const std::string path = impostorDirectory + "/" + Vulkan::impostorFileName(name, kind);
+    auto result            = std::make_shared<ImpostorRead>();
+    impostorPool->submit(
+        [path, result](const std::atomic<bool>&)
+        {
+            std::ifstream in(path, std::ios::binary);
+            if (!in) return;
+            result->found = true;
+            const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            result->decoded = Vulkan::decodeImpostorFile(bytes.data(), bytes.size(), result->data, result->error);
+        },
+        0,
+        [this, result, id, path](bool cancelled)
+        {
+            loadStats.pending--;
+            std::string problem;
+            if (cancelled)
+                problem = "cancelled";
+            else if (!result->found)
+            {
+                loadStats.missing++;
+                problem = "missing";
+            }
+            else if (!result->decoded)
+            {
+                loadStats.invalid++;
+                problem = "unreadable (" + result->error + ")";
+            }
+            else if (result->data.sourceHash != renderScene.impostorSourceHash(id) ||
+                     !(result->data.layout == renderScene.impostorLayoutOf(id)))
+            {
+                loadStats.stale++;
+                problem = "stale (another source hash or layout)";
+            }
+            if (problem.empty())
+            {
+                renderScene.setImpostor(id, result->data);
+                renderScene.deferImpostorBake(id, false);
+                loadStats.loaded++;
+                return;
+            }
+            // Baked at run time
+            renderScene.deferImpostorBake(id, false);
+            if (cancelled) return;
+            if (impostorStrict) loadErrors.push_back(path + ": " + problem);
+            if (!impostorHintLogged)
+            {
+                impostorHintLogged = true;
+                SAIGA_LOG("render", "impostor file %s is %s: baked at run time (run --bake-impostors)", path.c_str(),
+                          problem.c_str());
+            }
+        });
 }
 
 InstanceSetHandle VulkanRenderSink::addInstanceSet(const RegionId& region, const std::vector<StaticInstance>& instances,

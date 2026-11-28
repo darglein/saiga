@@ -13,6 +13,7 @@
 #include "saiga/engine/app/LightingTab.h"
 #include "saiga/engine/streaming/ChunkResidency.h"
 #include "saiga/engine/streaming/SimulationSet.h"
+#include "saiga/engine/sync/VulkanRenderSink.h"
 #include "saiga/engine/terrain/TerrainSystem.h"
 #include "saiga/vulkan/scene/DebugLines.h"
 #include "saiga/vulkan/scene/RenderScene.h"
@@ -938,6 +939,29 @@ void EngineApp::farContentSection()
                     now.render.compensationStrength = settings.render.compensationStrength;
                 gameWorld->setFarContentSettings(now);
             });
+    // S27c: the impostors (the scene's atlas and bakes, the sink's file reads) and the debug tint per frame
+    if (renderScene && sink && DebugUiStyle::beginProperties("##impostors"))
+    {
+        const Vulkan::ImpostorStatistics& is = renderScene->impostorStatistics();
+        const ImpostorLoadStats& ls          = sink->impostorLoads();
+        DebugUiStyle::property("impostors");
+        ImGui::Text("%u of %u meshes ready, %u pending (%u reading)", is.ready, is.meshes, is.pending, is.deferred);
+        DebugUiStyle::property("atlas layers");
+        ImGui::Text("%u of %u", is.layers, is.layerCapacity);
+        DebugUiStyle::property("files");
+        ImGui::Text("%llu loaded, %llu missing, %llu stale, %llu invalid", (unsigned long long)ls.loaded,
+                    (unsigned long long)ls.missing, (unsigned long long)ls.stale, (unsigned long long)ls.invalid);
+        DebugUiStyle::property("run-time bakes");
+        ImGui::Text("%llu (%llu failed)", (unsigned long long)is.bakes, (unsigned long long)is.failedBakes);
+        if (is.bakes > 0 && ImGui::IsItemHovered()) ImGui::SetTooltip("run --bake-impostors to write the files");
+        DebugUiStyle::property("drawn impostors");
+        ImGui::Text("%u", renderScene->statistics().instancesPerLod[Vulkan::kImpostorLod]);
+        DebugUiStyle::property("frame tint");
+        bool tint = renderScene->impostorDebug();
+        if (ImGui::Checkbox("##impostor tint", &tint)) renderScene->setImpostorDebug(tint);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Tints each impostor pixel by its frame of the largest weight");
+        DebugUiStyle::endProperties();
+    }
 }
 
 void EngineApp::drawFarNodeBounds()

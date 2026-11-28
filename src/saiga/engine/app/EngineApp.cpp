@@ -39,7 +39,9 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <stdexcept>
 #include <thread>
 
@@ -188,6 +190,9 @@ EngineApp::EngineApp(const EngineAppSetup& setup, const AppOptions& options)
         appWindow                 = Vulkan::CreateVulkanWindow(wp);
         if (!appWindow) throw std::runtime_error("EngineApp: this build has no window backend (GLFW) for a window");
         appWindow->markRunning();
+        // S27c: the impostor files of the game's data (the sink reads them; --bake-impostors writes them)
+        if (appSetup.render.impostorDirectory.empty() && !appSetup.world.dataDirectory.empty())
+            appSetup.render.impostorDirectory = appSetup.world.dataDirectory + "/impostors";
         Vulkan::VulkanParameters vp;
         vp.enableValidationLayer = appSetup.validation;
         vp.vsync                 = appSetup.vsync;
@@ -197,6 +202,10 @@ EngineApp::EngineApp(const EngineAppSetup& setup, const AppOptions& options)
         // The rendered world's sink (S19b): the World forwards its meshes and materials, the extract its entities. With
         // --coop only the client world renders (the host has no sink)
         sink = std::make_unique<VulkanRenderSink>(*renderScene);
+        // S27c: the impostor files of the meshes the World forwards (not while baking them; a benchmark refuses
+        // missing or stale files: no run-time bake inside the measured frames)
+        if (!appOptions.bakeImpostors)
+            sink->setImpostorLoading(appSetup.render.impostorDirectory, !appOptions.benchmark.empty());
         gameWorld->setRenderSink(sink.get());
         // S23b: the content render sets around the view camera (TerrainSystem::updateView / completeView)
         ContentRenderSettings content;
@@ -935,6 +944,67 @@ EnvironmentSample EngineApp::sampleViewEnvironment() const
     return sampleEnvironment(w, view.space, w.alpha(), envSettings, w.environmentSetup());
 }
 
+int EngineApp::bakeImpostors(const std::string& directory)
+{
+    if (!renderScene)
+    {
+        std::cerr << "--bake-impostors needs rendering" << std::endl;
+        return 1;
+    }
+    const std::string dir = directory.empty() ? appSetup.render.impostorDirectory : directory;
+    if (dir.empty())
+    {
+        std::cerr << "--bake-impostors: no directory (and no data directory)" << std::endl;
+        return 1;
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    if (ec)
+    {
+        std::cerr << "--bake-impostors: cannot create " << dir << ": " << ec.message() << std::endl;
+        return 1;
+    }
+    const std::vector<Vulkan::MeshId> meshes = renderScene->impostorMeshes();
+    if (meshes.empty()) std::cout << "no meshes with impostors" << std::endl;
+    int failed = 0;
+    for (Vulkan::MeshId id : meshes)
+    {
+        const std::string name = renderScene->meshName(id);
+        const std::string file = dir + "/" + Vulkan::impostorFileName(name, renderScene->impostorOptions(id)->kind);
+        Vulkan::ImpostorAtlasData data;
+        std::string error;
+        if (!renderScene->bakeImpostor(id, data, error))
+        {
+            std::cerr << name << ": " << error << std::endl;
+            failed++;
+            continue;
+        }
+        std::vector<uint8_t> bytes;
+        Vulkan::encodeImpostorFile(data, bytes);
+        // Written as .tmp and renamed (a reader never sees half a file)
+        const std::string tmp = file + ".tmp";
+        {
+            std::ofstream out(tmp, std::ios::binary);
+            out.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
+            if (!out)
+            {
+                std::cerr << "cannot write " << tmp << std::endl;
+                failed++;
+                continue;
+            }
+        }
+        std::filesystem::rename(tmp, file, ec);
+        if (ec)
+        {
+            std::cerr << "cannot rename " << tmp << ": " << ec.message() << std::endl;
+            failed++;
+            continue;
+        }
+        std::cout << "baked " << file << " (" << bytes.size() << " bytes)" << std::endl;
+    }
+    return failed == 0 ? 0 : 1;
+}
+
 bool EngineApp::sendsEnvironment() const
 {
     return gameWorld != nullptr;
@@ -984,6 +1054,15 @@ void EngineApp::renderFrame()
     view.snap = false;
     // S27a: the far nodes' overlay of the Engine tab
     if (farNodeBounds) drawFarNodeBounds();
+    // S27c: the impostor files read meanwhile (uploaded outside of the frame's recording); a benchmark stops on a
+    // missing or stale file
+    sink->update();
+    if (!appOptions.benchmark.empty() && !sink->impostorErrors().empty() && !quitRequested)
+    {
+        for (const std::string& e : sink->impostorErrors()) SAIGA_LOG("app", "benchmark: impostor file %s", e.c_str());
+        SAIGA_LOG("app", "benchmark: run --bake-impostors first");
+        quit(1);
+    }
     auto noRecord = [](vk::CommandBuffer) {};
     auto gui      = [&]()
     {
