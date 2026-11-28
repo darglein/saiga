@@ -189,6 +189,7 @@ The engine serves several games of the same genre. It offers capabilities; each 
 | Terraforming (S22): `TerrainBrush`, `validateBrush`, the integer `BrushKernel`, `World::editTerrain` / `checkTerrainEdit` / `terrainSample` / `terrainEdits` / `pendingTerrainChanges`, `applyTerrainEdit`, the modification state `TerrainEditStore` (delta blocks, per-chunk sequence, revision, content hash), `TerrainEditedEvent`, the delta codec, the `TERR` save section, `hash()` and `diffSaves` of the state, the message `TerrainModification` (S26: the chunk state is in `ChunkSnapshot`), the host state list, the visual path (merge at the send point, `TerrainDirtyQueue`, the patch step, edited grass masks in `TerrainVisualPatch`), `EngineApp::setFixedFrameTime`, the tools `edit_terrain` / `terrain_height` / `terrain_edits`, `game_world --benchmark terraform` and the terraform mode (§12.1, §12.2, §13.2, §15.1, §16.2, §17.7) | `src/saiga/engine/terrain/`, `src/saiga/engine/save/`, `src/saiga/engine/net/Replication.*`, `samples/games/world/TerraformBenchmark.*`, `tests/test_engine_terrain_edit.cpp`, `tests/test_engine_terrain_net.cpp`, `tests/test_engine_terrain_benchmark.cpp` | [exists: S22] |
 | Tombstones and content rendering (S23b): `ChunkRecord {placementVersion, tombstones}` on every peer, effective records, `World::onRecordChanged`, `CREC` format 2; `World::tombstone` / `checkTombstone` / `isTombstoned` / `chunkRecord` / `tierOnePosition` (`content/Tombstones`), the message `TombstoneModification` (`content/ContentMessages`; S26: the records are in `ChunkSnapshot`), the host send-list entries, `clearReplicatedChunkState`; the content render sets (`ContentRenderSystem`, centres `None \| View \| Players`, one set per chunk with tier 1 and static parts, the re-snap queue), `RecordingRenderSink`'s set arrays; grass masks from the generator (`Generator::grassEditRule`); tombstone-on-edit in `applyTerrainEdit`; the tools `chunk_info`, `list_sites`, `tombstone`; the `generated_site` golden (§10.1, §12.1, §12.2, §12.5, §13.2, §16.2, §17.6) | `src/saiga/engine/content/`, `src/saiga/engine/net/Replication.*`, `src/saiga/engine/terrain/`, `src/saiga/engine/sync/RecordingRenderSink.*`, `tests/test_engine_content.cpp`, `tests/test_engine_terrain_render.cpp` | [exists: S23b] |
 | Far content, local (S27a): the content toolkit's hierarchical counter order (`gen/HierarchicalOrder`) and thinning curves (`gen/FarThinning`), `Generator::keptCount(version, slot, level)` with the registration checks and the far hash (`GeneratorList::Entry::farHash`), far bands without chunk bases (`gen/FarGeneration`: `evaluateCandidate`, `generateFarBand`), `FarBase` (`ChunkContent.h`), `FarSummary` (derived, not saved), `FarBaseBuilder` (per 4 x 4-chunk block, from the parent's base), the `ContentCache`'s far LRU, `ContentSource::requestFarBase`, the far disk cache (`FarCache`, `WorldSetup::farCache`, `SaveFileSystem::removeTree`), `FarContentSystem` (`World::farContent`: selection with the importance level λ and V(λ), atomic swaps, level-0 far nodes in far spaces, sub-sets of level >= 3 nodes, overlays, live tombstones, rebuilds and re-snaps, readiness), `SpaceTemplate::farLevels`, `ContentMeshes`; the GPU far rules (`StaticInstance` flags, `FarRenderParameters`, the `FarFrame` block, `MeshLods::farCompensate`, `RenderScene::setFarParameters` / `reserveInstances`, `RenderSink::setFarParameters`, `farInstances` / `farFaded`); the tool `far_content`, the Engine tab's Far content section; the test generator v3 and the hash file's far block (§10.1, §10.2, §10.4, §12.1, §12.2, §17.5) | `src/saiga/engine/content/`, `src/saiga/vulkan/scene/`, `shader/vulkan/scene/`, `tests/test_engine_far_content.cpp`, `tests/test_vulkan_far_content.cpp`, `tests/test_engine_far_benchmark.cpp`, `tests/far_test_setup.h` | [exists: S27a] |
+| Impostors (S27c): `MeshLods::impostor` (`ImpostorOptions`: billboard or octahedral per mesh, `assetVersion`), the internal pipeline classes `ImpostorOctahedral` / `ImpostorBillboard` (the fifth LOD in its own bucket, the card quad, the 128-byte mesh record, three LOD bits in the culling, `instancesPerLod[4]`), `ImpostorAtlas` (three arrays, one layer per mesh, coverage-preserving mips, grown by doubling to `impostorCapacity`), `ImpostorFile` (the `.impostor` codec, the source hash of the generating inputs, the frame math's CPU reference), `ImpostorBaker` (the classes' `IMPOSTOR_BAKE` variants, dilation), `RenderScene::setImpostor` / `bakeImpostor` / `deferImpostorBake` / `impostorStatistics` and the run-time bakes, `impostor.vert/.frag` (relit with `shadeSurface`, depth written), the shadow pipeline table's impostor entries (cascades and atlas faces), the sink's file reads (`VulkanRenderSink::setImpostorLoading`), `--bake-impostors`, the app tool `set_far_render`, the Engine tab's impostor statistics; the goldens `impostor_kinds`, `far_forest` (§10.1, §10.2, §10.4, §10.7, §14, §17.6) | `src/saiga/vulkan/scene/Impostor*`, `shader/vulkan/scene/impostor*`, `shader/vulkan/scene/lighting/shadow_impostor.*`, `src/saiga/engine/sync/VulkanRenderSink.*`, `src/saiga/engine/app/`, `tests/test_vulkan_impostors.cpp`, `tests/test_engine_far_render.cpp` | [exists: S27c] |
 | Region levels over the network (S27b): `RegionInterest` / `RegionSnapshot` (`net/RegionMessages`; EngineMessage 20, 21), the canonical `encodeFarSummary` with per-chunk revisions (`FarSummary`), the host's `HostRegionSubscriptions` (per-peer far-node subscriptions, the revisions, full and partial snapshots, resends) and the client's `ClientRegionSync` (the interest of the far system's desired and installed nodes, the holds of level-0 chunks, the received summaries) in `Replication`; far content on streaming clients from the summaries (`FarContentSystem::summaryChanged`, `inputsReady`); the coarse terrain of far edits (`FarDeltaSource`, `TerrainVisualPatch::applyFar`); the far hash in `JoinRequest` and the generation info (`farThinningRangeHash`), `kProtocolVersion` 2; `NetworkConfig::regionSnapshotBytesPerStep` / `regionResendSteps` / `maxRegionsPerPeer`; `world_status.net.regions` (§10.4, §12.2, §13.2) | `src/saiga/engine/net/`, `src/saiga/engine/content/`, `src/saiga/engine/terrain/`, `tests/test_engine_far_net.cpp` | [exists: S27b] |
 | World save directory (S25): `SaveFileSystem` (disk, `MemorySaveFileSystem` with the crash model), the formats (`SaveDirectoryFormat.h`, `ChunkRecordCodec`: records, `CIDX`, header, world-state file), `ChunkStore`, `SaveDirectory` (open, commits on the `SaveIoQueue`, compaction, retention), the entity groups (`EntityGroup`, `GroupLoader` on the `StagingCore` shared with the world loader, `EntityFieldVisitor`), `EntityUnloading` (the step-start hook, `spaceLoadSystem`, `chunkEntitySystem`, `spaceUnloadSystem`), `Despawn`, `EGRP`, the records of every resident chunk, `save_status` / `commit_save`, `--save` (§9.6, §12.3, §12.4, §15.1-§15.3) | `src/saiga/engine/save/`, `tests/test_engine_unload.cpp`, `test_engine_save_directory.cpp`, `test_engine_save_crash.cpp`, `test_engine_save_benchmark.cpp`, `tests/unload_test_setup.h` | [exists: S25] |
 | World over the network (S26): the handshake (`JoinRequest` / `JoinReject` / `JoinAccept`, `Resync` v2; `JoinMessages`, `JoinCheck`, `kProtocolVersion`), the network schema (`NetSchema`, `World::netSchema` / `netSchemaHash`), admission in the peer lists, `World::joinState` / `joinRejection`, the generation info and the adoption of the host's pins (`GenerationInfo`, `World::replaceGeneration`), chunk interest, index and snapshots (`ChunkMessages`), the client's chunk sync (`ClientChunkSync`: queue, re-requests, unload drops, the `all` subscription of worlds without streaming, holds), the host's subscriptions and snapshot budget (`HostChunkSubscriptions`, `WorldConfig::network`), per-peer filtering of the live modifications, the residency's modification gate and `forEachChunk`, `World::chunkSynced`, the tombstone cap, `world_status.net` / `chunk_info.sync` (§13.2, §13.6, §12.3, §15.3) | `src/saiga/engine/net/`, `src/saiga/engine/tools/ScenarioWorld.*`, `tests/test_engine_world_net.cpp`, `tests/world_net_test_setup.h` | [exists: S26] |
@@ -1516,7 +1517,9 @@ void setMaterial(MaterialId id, const MaterialData& data);  // a class change (a
 void addMesh(MeshId id, const std::string& name, const MeshLods& lods, MaterialId material);
                             // 1..4 LODs, non-decreasing endDistance (asserted; equal: an empty LOD, never
                             // selected); one material; MeshLods::farCompensate (S27a: the far size compensation
-                            // of far-managed instances, a bit of the mesh record); impostor, skin: S27c, S34
+                            // of far-managed instances, a bit of the mesh record); the impostor LOD: MeshLods::impostor
+                            // (S27c, §10.4: it starts at the last LOD's end, finite and below its endDistance);
+                            // skin: S34
 void setMeshLodDistances(MeshId id, const std::vector<float>& endDistances, float boundsPadding);
                             // S19a: rewrites only the mesh record (same LOD count; no geometry upload, no bucket
                             // rebuild); the sets keep their unpadded AABB and largest scale, so their bounds follow
@@ -1562,6 +1565,13 @@ bool takeStatistics(RenderStatistics&);  // every completed frame in frame order
 void trackMeshStatistics(const std::vector<MeshId>& meshes);  // at most maxTrackedMeshes (16): their per-LOD counts in
                             // RenderStatistics::trackedMeshes, from the next recorded frame (each frame its list)
 bool multiDrawIndirect() const;
+// S27c (§10.4): the impostors of the meshes with MeshLods::impostor (main thread, outside of renderFrame)
+void setImpostor(MeshId mesh, const ImpostorAtlasData& atlas);   // a decoded .impostor file or a bake, uploaded
+bool bakeImpostor(MeshId mesh, ImpostorAtlasData& out, std::string& error);   // synchronous, on the device
+void deferImpostorBake(MeshId mesh, bool defer);   // a file read in flight: no run-time bake until released
+uint64_t impostorSourceHash(MeshId mesh) const;    // of the generating inputs (H14)
+const ImpostorStatistics& impostorStatistics();    // layers, meshes ready / pending / reading, bakes, uploads
+void setImpostorDebug(bool on);                    // the debug tint per impostor frame
 ```
 
 ```cpp
@@ -1642,7 +1652,8 @@ void removeEmitter(EmitterHandle);                                  // fixed pos
   values, clamped, own sRGB encoding; otherwise linear times `preExposure()`).
 - The host renders only the space and regions around its own camera; chunks resident only for remote players get no
   GPU uploads.
-- Statistics [exists: S18]: `struct RenderStatistics { uint64_t frame; std::array<uint32_t, 4> instancesPerLod; uint32_t
+- Statistics [exists: S18; S27c: five LODs, the fifth (`kImpostorLod`) the impostors, also per tracked mesh]: `struct
+  RenderStatistics { uint64_t frame; std::array<uint32_t, 5> instancesPerLod; uint32_t
   terrainNodes, drawCommands, nonEmptyBuckets; std::vector<TrackedMesh> trackedMeshes; };` from the newest completed
   frame (`frame` is RenderScene's frame number): the scan writes `instancesPerLod`, `nonEmptyBuckets` and the per-LOD
   counts of the tracked meshes (`trackMeshStatistics`, at most 16; the frame's list of IDs is written by the host into
@@ -1876,6 +1887,15 @@ the view count, the compacted entries to at most the scratch entries. The statis
 non-empty buckets the main view's and add `cascadeInstances` / `cascadeTriangles`. The shadow draws use the classes'
 `ShadowPipelineTable` (§10.7). With shadows off a chunk has one view (`sample_vulkan_scene_benchmark`'s cull within 5%).
 
+**Impostor LOD** [exists: S27c]: a mesh with `MeshLods::impostor` is drawn up to the impostor's end distance; beyond its
+last geometric LOD's end the count pass selects the **impostor LOD** (4) once the mesh's atlas layer is set (before: the
+last geometric LOD to the impostor's end), counted into the mesh's impostor bucket, one per mesh in the internal class
+`ImpostorOctahedral` or `ImpostorBillboard` (after the material classes; the command draws the pool's card quad). The
+scratch entry packs the LOD in three bits (`bucket | LOD << 29`); a shadow view's LOD bias never moves a geometric LOD
+into the impostor; an atlas face selects it by the light's distance. The CPU set test uses the impostor's end
+(`MeshPool::Mesh::cullEndDistance`). The count pass reads the record's fields in place (a copy of the 128-byte record
+cost it 13 %). Statistics: `instancesPerLod[4]` and the tracked meshes' impostor counts.
+
 **Atlas views** [exists: S36b]: the shadow atlas's faces rendered in a frame (`ShadowAtlas`, §10.7; at most
 `facesPerFrame <= 11`: main + 4 cascades + 11 faces fill the 16-bit mask) are views after the cascades': a perspective
 `ShadowView` (`perspective`, `facePlanes`: the face's six planes, camera-relative) without de-duplication or the
@@ -1964,7 +1984,7 @@ tracks nothing and costs nothing):
   sampled at the estimated host step - `interpolationDelaySteps` (linear / slerp, the last pose held when dry, a
   teleport counter change snaps and sets `kTeleported`).
 
-### 10.4 Far content [exists: S27a (far sets, local), S27b (region levels over the network); planned: S27c (impostors), S27d (retiring a version), S27e (flight)]
+### 10.4 Far content [exists: S27a (far sets, local), S27b (region levels over the network), S27c (impostors); planned: S27d (retiring a version), S27e (flight)]
 
 - **Far nodes** [exists: S27a] (`FarContentSystem`, owned by the World, `World::farContent()`): a region quadtree per
   space with `SpaceTemplate::farLevels > 0`, drawn for the view camera's space while the content render centres are
@@ -2018,8 +2038,37 @@ tracks nothing and costs nothing):
   derives its summaries locally. The coarse terrain of far edits (`FarDeltaSource`): the client's tiles and pyramid get
   the summaries' level-L deltas (§12.2's triangulation at finer samples) for the chunks without local state. Placed
   pieces' merged far meshes per region [planned: S30].
-- **Impostors** [planned: S27c]: every far-content mesh (`ImpostorOptions`) gets a relightable impostor as its last LOD
-  (albedo + normal atlases, no baked lighting), billboard or octahedral per mesh.
+- **Impostors** [exists: S27c] (H13-H15 of `docs/stages/S27_far_content.plan.md`; `vulkan/scene/ImpostorAtlas`,
+  `ImpostorFile`, `ImpostorBaker`, `shader/vulkan/scene/impostor*`): every far-content mesh with `MeshLods::impostor`
+  (`ImpostorOptions {kind None | Billboard | Octahedral, hemisphere, grid, topView, captureElevationDeg, frameSize,
+  endDistance}`; both kinds decided, per mesh: octahedral hemisphere 8 x 8 (64 px frames in a 512 px layer) for trees,
+  rocks and asymmetric parts; billboard 8 views about +y and a top view (3 x 3 tiles of 128 px) for rotationally
+  symmetric meshes) gets a fifth LOD beyond its last geometric LOD up to `endDistance` (default unbounded; §10.2).
+  - **Atlases**: three `Texture2DArray`s, one layer per mesh (`impostorLayerSize` 512): albedo + coverage (RGBA8 sRGB),
+    object-space normal + depth along the frame direction (RGBA8), roughness + metalness (RG8), mips with
+    coverage-preserving alpha (per frame tile the fraction at the 0.5 test kept); created at the first impostor, grown by
+    doubling to `impostorCapacity` (64; more is fatal, naming it); set 2 of the impostor pipelines.
+  - **Relighting**: no baked light. The card lies on the front tangent plane of the placed bounding sphere (half size `R'
+    sqrt((d - R') / (d + R'))`); per fragment the camera ray in mesh space against the three frames of the view
+    direction (octahedral: the grid cell's triangle; billboard: the azimuth neighbours and the top view by
+    `smoothstep(45, 80 degrees)`), one parallax step by the baked depth per octahedral frame (a billboard view: a 16-step
+    search of the frame's slab for the shell between the baked front surface and its mirror, refined by bisection),
+    blended by weight times coverage (sharpened to a pixel for alpha to coverage); the point clamped into the sphere and
+    behind the card (`depth_less` in reversed-Z), its depth written, lit with `shadeSurface` (the material's emissive as a
+    constant, shadows received at the reconstructed point).
+  - **Shadows** (H15): the shadow pipeline table's impostor entries (`shadow_impostor.vert/.frag`, set 2): the card faces
+    the shadow light (a cascade: orthographic, the far rules of the main camera; an atlas face: the light's position,
+    no far rule), the reconstructed depth plus `impostorShadowBias` (0.5 texel of the cascade) along the light.
+  - **Files and bakes** (H14): `<impostorDirectory>/<name with '/' -> '_'>.<kind>.impostor` (format in the plan; the
+    engine app's directory `<dataDirectory>/impostors`) read by the `VulkanRenderSink` on its own streaming pool
+    (`setImpostorLoading`; `setImpostor` on the main thread when the source hash and the layout match). The source hash
+    covers the generating inputs (the baker version, the name, `MeshLods::assetVersion`, the options and layout, the
+    material, the palette when used, the foliage seed, cutoff and colours of `PrototypeFoliage` meshes), never float
+    geometry. A missing or stale file is baked on the device at the start of a `renderFrame` (`impostorBakesPerFrame`,
+    logged once: "run --bake-impostors"); until then the mesh draws its last geometric LOD to the impostor's end;
+    `--benchmark` refuses such files. The bake (`ImpostorBaker`) renders LOD 0 with the classes' `IMPOSTOR_BAKE` fragment
+    variants (flat colours with the palette and the alpha mask; the prototype foliage's texture and colours) in
+    orthographic frames around the sphere, reads back and dilates. `--bake-impostors [dir]` writes every mesh's file.
 
 ### 10.5 Frame structure and post-processing [exists: S17 (HDR frame), S19a (prototype passes, pre-pass, depth resolve); planned: S37 (post chain)]
 
@@ -2194,8 +2243,8 @@ with matching density at the boundary. Files: `shader/vulkan/render/volumetric_f
   `normalOffsetTexels` along the normal in texels of the cascade; a fixed 3 x 3 bilinear PCF (manual gather where D32
   lacks linear filtering); a blend band at each rectangle's border into the next cascade (beyond the last: lit). Casters:
   the multi-view culling (§10.2) with the classes' `ShadowPipelineTable` (opaque, alpha-masked, two-sided, the
-  prototype foliage with the frame's wind phases; a class without an entry casts nothing: S27's impostor and S34's
-  skinned classes register theirs) and the **terrain** up to `cascadeCasterDistance` towards the light at every
+  prototype foliage with the frame's wind phases; the impostor classes (S27c, `shadow_impostor.vert/.frag` with set 2,
+  §10.4); a class without an entry casts nothing: S34's skinned class registers its entry) and the **terrain** up to `cascadeCasterDistance` towards the light at every
   elevation with the main view's LOD and morph (`TerrainPass::selectForShadow`, D24). Golden mode (`forceFullUpdates`)
   updates every cascade every frame. Defaults (Q6, measured): 4 x 2048 at 1500 m (the game sets more, flight 2500 m).
 - **Far terrain horizon map** [exists: S36a2] (`HorizonShadows`, D11, D25): a world-anchored RG32F map (1024^2 over
@@ -2287,8 +2336,8 @@ The engine supports two shading models; a game uses either or both (per material
   calls `registerMaterial` (before S43 materials are registered in code). Meshes reference materials by name; textures
   go into texture arrays per format to keep draws batched (one material buffer, indices per instance/mesh, no
   per-material descriptor sets).
-- Impostor baking (§10.4) bakes albedo, normal and material parameters for both models, so far content relights
-  correctly.
+- Impostor baking (§10.4) bakes albedo, normal and material parameters, so far content relights correctly (S27c: the
+  flat-colour model, the `SmoothTextured` base colour and the prototype foliage; textured parameters with S43).
 - **Data model** [exists: S18]: `struct MaterialData { ShadingModel model; bool usePalette; vec4 baseColor; float
   roughness, metalness; vec3 emissive; bool alphaMask, twoSided; uint8_t pipelineClass; }` (`pipelineClass` 0 derives
   the class from `alphaMask` / `twoSided`: opaque, alpha-masked, two-sided, alpha-masked two-sided; S19a adds
@@ -2814,7 +2863,7 @@ has none).
     nodes through `onRecordChanged`); region summaries are derived, not stored (`FarSummary`; S27b: a streaming host bumps
     the chunk's revision and resends the summaries of the subscribed nodes, a streaming client's coarse terrain merges
     their level-L deltas, §13.2). Collider patches [S28],
-    nav patches [S45], far meshes [S30] and impostor rebuilds [S27c] follow with their stages.
+    nav patches [S45] and far meshes [S30] follow with their stages (S27c: an impostor is per mesh, an edit rebuilds none).
   - **Reads**: `int32_t World::terrainSample(space, i, k)` = `clampTerrainHeight(base + delta)` (never allocates; the
     clamp bounds received or loaded sums, which are not checked against the base); `World::terrainEdits()` (the
     `TerrainEditStore`, read-only).
@@ -3507,7 +3556,8 @@ asynchronous client stepping comes from a seeded `Rng`); two runs give equal hos
   added with its default and merged). Each prefab has a content hash over its integer content (not the component
   values: a changed value in a released prefab is a review rule, §15.3). Authored by hand; no editor is planned.
 - Meshes: procedural or model files (glTF via assimp) [exists: S18 static import; planned: skinned meshes S34];
-  impostor and LOD baking as an offline tool (S27). `bool importMeshLods(const std::string& file, MeshLods& out,
+  impostors baked offline with `--bake-impostors [dir]` (S27c, any engine game, headless: the `.impostor` files of every
+  mesh with `MeshLods::impostor`, §10.4); LOD baking (geometric simplification) stays a later tool (not planned). `bool importMeshLods(const std::string& file, MeshLods& out,
   MaterialData* material, std::string& error, const MeshImportOptions& = {})` (`saiga/vulkan/scene/MeshImport.h`,
   `MeshImportOptions { const std::vector<ucvec4>* palette; }`): glTF 2.0 through assimp's glTF2 importer without
   post-processing; LODs are the nodes whose names end in `LOD0`, `LOD1`, ... (contiguous, at most 4; once a LOD node
@@ -4129,7 +4179,12 @@ distance; `AtlasTest.FarInstancesIgnoreTheCamera` in `tests/test_vulkan_local_li
 atlas's faces); the far sets and selection against CPU evaluations without a device (`tests/test_engine_far_content.cpp`
 with `RecordingRenderSink`: far bands equal the filtered full chunks, a tombstoned area at every level, mixed placement
 versions, the visible instances installed (H5), no gaps or overlaps along a path; the non-gating
-`tests/test_engine_far_benchmark.cpp`, `SAIGA_FAR_BENCHMARK=full` locally).
+`tests/test_engine_far_benchmark.cpp`, `SAIGA_FAR_BENCHMARK=full` locally). S27c: the impostors
+(`tests/test_vulkan_impostors.cpp`: the frame math against its CPU reference, the bake's frames and dilation, the file
+and its source hash, the impostor LOD and its statistics, the comparison of a test tree as the mesh, its billboard and
+its octahedral impostor from five directions (coverage IoU >= 0.85 octahedral, >= 0.7 billboard, the interior's mean
+colour within 0.04), relighting, the reconstructed depth at a ground plane, the capacity, the casters in a far cascade
+and an atlas face; `tests/test_engine_far_render.cpp`: the sink's files, the golden `far_forest`).
 
 ### 17.6 Golden images [exists]
 
@@ -4197,6 +4252,13 @@ versions, the visible instances installed (H5), no gaps or overlaps along a path
   0. The image after the tombstone (terrain with the site's patch, the tier-1 test meshes, the pillars, the generator's
   grass) is compared on lavapipe. Written with `--gtest_filter='TerrainRenderTest.GeneratedSite'` on
   `test_engine_terrain_render`.
+- `impostor_kinds` (S27c, `ImpostorGolden.Kinds` in `tests/test_vulkan_impostors.cpp`, 384 x 128, 4 samples, golden
+  mode, ACES at EV100 14, noon): the test tree as the mesh | its billboard | its octahedral impostor side by side just
+  beyond the switch distance (40 m) on a ground plate, with their shadows. `far_forest` (S27c, `FarGolden.Forest` in
+  `tests/test_engine_far_render.cpp`, 512 x 512, golden mode with the cascades to 800 m, ACES at EV100 14): the far test
+  world (`tests/far_test_setup.h`, v3) from 400 m above its corner, the far nodes (D0 150 m, view distance 2.5 km) as
+  octahedral impostors (trees, rocks) and billboards (pillars) with their shadows; the impostors are baked at run time
+  (no committed test assets). Written with `--gtest_filter='ImpostorGolden.*'` and `--gtest_filter='FarGolden.*'`.
 - Pass: mean absolute difference < 1/255 and at most 0.5% of the pixels differ by more than 16/255. It gates only when
   the device name contains `llvmpipe` (else it prints the metrics). Gray (clay) goldens are stored as 8-bit grayscale
   PNGs.
@@ -4706,7 +4768,7 @@ The sample keeps running and all tests stay green after every stage.
 
 ## 21. Open questions
 
-- Impostor type (octahedral vs billboard) and far-content generation cost per region.
+- Far-content generation cost per region (S27e measures flight's; the impostor kind is decided: both, per mesh, S27c).
 - Hi-Z occlusion culling from the previous frame's depth (forests, base interiors): when to add it.
 - Jolt: height quantization, static compound cell size and rebuild cost at base scale (10^4 pieces per
   chunk).
@@ -4729,9 +4791,8 @@ markers `[planned: Sxx]` in this document name the stage that implements an item
 contribute). Stage numbers identify stages; they do not define an order beyond the dependencies. An item that needs two
 stages without a dependency between them is implemented and tested by the stage that is done later; the earlier one
 leaves the documented stub (e.g. S36 renders piece lights if S30 is done, otherwise S30 adds them to the light list; S41
-consumes the cosmetic events of S32 the same way; S36 adds impostor shadows if S27 is done; S27 bakes skinned impostors
-if S34 is done, otherwise S34 does; S27 bakes the smooth-textured material parameters if S43 is done, otherwise S43
-extends the baking; S23b re-snaps/tombstones tier-1 instances on terrain edits (S22 is done); S35's
+consumes the cosmetic events of S32 the same way; S36 adds impostor shadows if S27 is done (done by S27c); S34 bakes skinned
+impostors (S27c is done); S43 extends the impostor bake by the smooth-textured material parameters (S27c is done); S23b re-snaps/tombstones tier-1 instances on terrain edits (S22 is done); S35's
 camera collides with pieces through the physics raycast, so S30 needs no camera change). "CI" = headless checks in
 GitHub Actions; "local" = GPU checks with MCP.
 
@@ -4774,7 +4835,7 @@ GitHub Actions; "local" = GPU checks with MCP.
 | S26c | Parallel system scheduler [planned] | Per-system access sets from the declared views, a deterministic schedule whose result equals the serial order (systems with disjoint writes run concurrently, commands applied in registration order); follow-ups of S26b with their own plans: groups (perfect SoA for a declared component set), direct storage (by entity index with membership bitsets), batch create/destroy | S26b | step results and hashes equal the serial schedule for every game's scenarios (CI); speed-up of a frame with independent systems (local) |
 | S27a | Far sets (local) (`docs/stages/S27_far_content.plan.md`) | Hierarchical counter order and thinning curves in the content toolkit, `keptCount(version, slot, level)` and the far hash, far bands without chunk bases, far nodes (region quadtree, level 0 in far spaces, sub-sets of level >= 3 nodes) with their derived summaries, the far disk cache, `FarContentSystem` (selection by V(λ), atomic swaps, pool jobs, live tombstones, rebuilds and re-snaps), the GPU far rules (λ in the instance flags, the level ratio, fade, pixel cull, size compensation), readiness, the `far_content` tool and the Engine tab section; far nodes draw the meshes' last geometric LOD; the test generator v3 and its hash entry with the far block (§10.4, §12.1) | S26, S23c | far set equals the filtered full chunk incl. a site; a tombstoned area stays cleared at all levels; a region with mixed placement versions (CI) [exists] |
 | S27b | Region levels over the network | `RegionInterest` / `RegionSnapshot`, the host's region subscriptions, the client's region store, far content and coarse terrain tiles of far edits on streaming clients, the far hash in the handshake (§10.4, §13.2) [exists] | S27a | host and client agree on every far node (CI) |
-| S27c | Impostors | Billboard and octahedral relightable impostors as a fifth LOD (two pipeline classes), the bake on the device and `--bake-impostors`, impostor shadow casters in the far cascades and the shadow atlas (the shadow pipeline table's impostor entries, S36a2) (§10.4, §10.7, §14) | S27a | the impostor tests and the goldens `impostor_kinds`, `far_forest` (CI) |
+| S27c | Impostors | Billboard and octahedral relightable impostors as a fifth LOD (two pipeline classes), the bake on the device and `--bake-impostors`, impostor shadow casters in the far cascades and the shadow atlas (the shadow pipeline table's impostor entries, S36a2) (§10.4, §10.7, §14) [exists] | S27a | the impostor tests and the goldens `impostor_kinds`, `far_forest` (CI) |
 | S27d | Retiring a generator version | `Generator::retirement()`, stored placement bases of retired versions (moved from S25; §15.3), the background conversion, `BASE` / `RBAS` / `CIDX` 2, base snapshots and region far bases (§13.2, §15.1) | S27b | the retirement tests and the goldens of both formats (CI) |
 | S27e | Flight to the horizon | `flight_overworld` v2 with hierarchical slots, far content and impostors in the flight demo, `fullRadius` 1200 m, `--benchmark crossing` (also headless) (§18.4) | S27c, S27d | flight across 32 km at 200 m/s: 0 streaming stalls; p99, max frame time and the far GPU time reported (local); flight demo flight to the horizon reviewed (local) |
 | S28 | Physics core | Jolt required by the engine (CMake default, all engine CI jobs), `PhysicsWorld`, terrain and compound colliders, edit patches, bodies (recreated from components on load), `collisionAssets`, contacts (§7.9, §11); tech demo: the racing car on Jolt (vehicle constraint) | S24 | physics scenarios incl. the repeat and save/load variants; an edit on a chunk corner without a rebuild; Jolt's diagonal equals the terrain surface rule (CI); terraforming benchmark re-run with collider patches within §17.10 (local); `AGENTS.md` updated (`SAIGA_WITH_JOLT` default); the racing demo drives on Jolt (local) |
