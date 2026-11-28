@@ -293,6 +293,18 @@
       "combined_plan_hash": "0x48d09ef1b97bfba7",
       "digest": "0x1a681644c79e3eac",
       "digest_block": [0, 0, 8, 8],
+      "far": {
+        "digest": "0xe05e0a0c4cccf7a7",
+        "nodes": {
+          "0:1:2:2": "0x7293b952804ad98f",
+          "0:1:3:3": "0x8f478ba1a613a589",
+          "0:2:1:1": "0x8487bf9b3763f9c8",
+          "0:3:0:0": "0x483194716a430bdd"
+        },
+        "thinning": {
+          "test_terrain": "0x6e4311e13c761df4"
+        }
+      },
       "generators": {
         "test_dungeon": {
           "placement_version": 1,
