@@ -15,8 +15,10 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace Saiga
@@ -71,6 +73,17 @@ struct RenderSceneParameters
     // copies (tiles, patches, page-table entries, pyramid rows, grass masks); the terrain's staging buffers are created
     // once at this size (plus alignment) per frame in flight and never grow
     size_t terrainUploadBytesPerFrame = size_t(16) << 20;
+    // S27c (docs/engine_design.md §10.4): the impostors. The directory of the baked files (<name>.<kind>.impostor; the
+    // engine's VulkanRenderSink reads them, RenderScene does not; the engine app sets <dataDirectory>/impostors), the
+    // size of a layer of the three atlas arrays (one layer per mesh; a power of two, 64..4096), the layers at most
+    // (the arrays are created at the first impostor and grow by doubling up to it; more meshes with impostors is a
+    // fatal error naming this parameter), the run-time bakes per frame (meshes without a loaded file) and the depth
+    // offset of impostor shadow casters in texels of the cascade (their depth is quantized by the 8-bit depth channel)
+    std::string impostorDirectory;
+    int impostorLayerSize     = 512;
+    int impostorCapacity      = 64;
+    int impostorBakesPerFrame = 2;
+    float impostorShadowBias  = 0.5f;
 };
 
 //==================================================================================================
@@ -176,6 +189,56 @@ struct MeshLod
     float endDistance = 1000;
 };
 
+// S27c (docs/engine_design.md §10.4, H13): the impostor of a mesh, its fifth LOD (relightable atlases, drawn as a card
+// beyond the last geometric LOD's end distance up to endDistance). Octahedral: grid x grid frames at the vertices of an
+// octahedral map of the upper hemisphere (hemisphere) or of the whole sphere, for trees, rocks and asymmetric parts;
+// billboard: grid views about +y at captureElevationDeg plus a top view (topView), for rotationally symmetric meshes.
+// frameSize: the texels per frame side (0: octahedral layerSize / grid, billboard the largest power of two that fits
+// the ceil(sqrt(views + top)) tiles per side). Kind None: no impostor (the mesh is culled beyond its last LOD)
+enum class ImpostorKind : uint8_t
+{
+    None       = 0,
+    Billboard  = 1,
+    Octahedral = 2
+};
+inline const char* impostorKindName(ImpostorKind k)
+{
+    return k == ImpostorKind::Billboard ? "billboard" : k == ImpostorKind::Octahedral ? "octahedral" : "none";
+}
+struct ImpostorOptions
+{
+    ImpostorKind kind         = ImpostorKind::None;
+    bool hemisphere           = true;
+    int grid                  = 8;
+    bool topView              = true;
+    float captureElevationDeg = 0;
+    int frameSize             = 0;
+    float endDistance         = std::numeric_limits<float>::infinity();
+    bool operator==(const ImpostorOptions& o) const
+    {
+        return kind == o.kind && hemisphere == o.hemisphere && grid == o.grid && topView == o.topView &&
+               captureElevationDeg == o.captureElevationDeg && frameSize == o.frameSize && endDistance == o.endDistance;
+    }
+    bool operator!=(const ImpostorOptions& o) const { return !(*this == o); }
+};
+// The defaults of H13: octahedral hemisphere 8 x 8 (trees, rocks), billboard 8 views and a top view (pillars)
+inline ImpostorOptions octahedralImpostor(int grid = 8, bool hemisphere = true)
+{
+    ImpostorOptions o;
+    o.kind       = ImpostorKind::Octahedral;
+    o.grid       = grid;
+    o.hemisphere = hemisphere;
+    return o;
+}
+inline ImpostorOptions billboardImpostor(int views = 8, bool topView = true)
+{
+    ImpostorOptions o;
+    o.kind    = ImpostorKind::Billboard;
+    o.grid    = views;
+    o.topView = topView;
+    return o;
+}
+
 struct MeshLods
 {
     // 1..4 LODs with non-decreasing endDistance >= 0 (asserted by RenderScene::addMesh; equal: an empty LOD)
@@ -188,6 +251,11 @@ struct MeshLods
     // S27a (docs/engine_design.md §10.4): far-managed instances of this mesh grow with the distance beyond the full
     // distance (FarRenderParameters: the size compensation; a game sets it for trees, never for prefab static parts)
     bool farCompensate = false;
+    // S27c: the impostor LOD (RenderScene::addMesh: it starts at the last geometric LOD's end distance, which must be
+    // finite and below its endDistance) and a number the game bumps when it changes the mesh's builder (part of the
+    // impostor files' source hash: the float geometry of a procedural builder is not hashed)
+    ImpostorOptions impostor;
+    uint32_t assetVersion = 0;
 };
 
 enum class ShadingModel : uint8_t
@@ -200,7 +268,9 @@ enum class ShadingModel : uint8_t
 // twoSided; an alphaMask material with Opaque or TwoSided is drawn in AlphaMasked or AlphaMaskedTwoSided (not in the
 // depth pre-pass). PrototypeFoliage (S19a, transitional until S43): the prototype trees' shading (wind, the foliage
 // texture array with alpha to coverage, LOD tint); its color word is packPrototypeFoliageColor (PrototypeWorld.h) and
-// it needs the foliage texture of RenderScene::setFoliageTexture (asserted at addMaterial / setMaterial)
+// it needs the foliage texture of RenderScene::setFoliageTexture (asserted at addMaterial / setMaterial).
+// S27c: ImpostorOctahedral and ImpostorBillboard are internal (a material cannot select them): the impostor LOD of a
+// mesh with MeshLods::impostor is drawn in its own bucket of these classes (impostor.vert/.frag)
 enum class PipelineClass : uint8_t
 {
     Derived             = 0,
@@ -209,8 +279,17 @@ enum class PipelineClass : uint8_t
     TwoSided            = 3,
     AlphaMaskedTwoSided = 4,
     PrototypeFoliage    = 5,
+    ImpostorOctahedral  = 6,
+    ImpostorBillboard   = 7,
 };
-constexpr int pipelineClassCount = 5;
+constexpr int pipelineClassCount = 7;
+// The classes a material may select (MaterialData::pipelineClass up to PrototypeFoliage)
+constexpr int materialClassCount = 5;
+// The class indices (PipelineClass - 1) of the impostor classes
+constexpr int impostorOctahedralClass = int(PipelineClass::ImpostorOctahedral) - 1;
+constexpr int impostorBillboardClass  = int(PipelineClass::ImpostorBillboard) - 1;
+// The LOD index of the impostor in the statistics (RenderStatistics::instancesPerLod[kImpostorLod])
+constexpr int kImpostorLod = 4;
 
 // The material data model (§10.8; textures, normal maps and wind in S43)
 struct MaterialData
@@ -465,8 +544,8 @@ struct EnvironmentState
 struct RenderStatistics
 {
     uint64_t frame = 0;  // RenderScene's frame number (0: none yet)
-    // Drawn instances per LOD (static and dynamic)
-    std::array<uint32_t, 4> instancesPerLod{};
+    // Drawn instances per LOD (static and dynamic); S27c: entry 4 (kImpostorLod) the impostors
+    std::array<uint32_t, 5> instancesPerLod{};
     uint32_t terrainNodes = 0;  // the terrain's selected nodes incl. quarters (S19a: the prototype's; S20: TerrainPass)
     // The indirect draw calls issued in the scene pass (one per pipeline class and view, or one per bucket without
     // multiDrawIndirect); the depth pre-pass repeats those of the opaque classes (S19a), not counted
@@ -478,7 +557,7 @@ struct RenderStatistics
     struct TrackedMesh
     {
         MeshId mesh = 0;
-        std::array<uint32_t, 4> instancesPerLod{};
+        std::array<uint32_t, 5> instancesPerLod{};
     };
     std::vector<TrackedMesh> trackedMeshes;
     // S36a2: the instances and triangles drawn into each shadow cascade (views 1..4 of the culling; 0 without
@@ -488,6 +567,17 @@ struct RenderStatistics
     // S27a: the drawn far-managed instances of the main view and those of them in a fade band (scale below 1 by the
     // fade of the distance or the pixel rule)
     uint32_t farInstances = 0, farFaded = 0;
+};
+
+// S27c: the impostors of RenderScene (RenderScene::impostorStatistics): the atlas layers in use and the arrays' layers,
+// the meshes with an impostor, those with an uploaded atlas, those waiting for a run-time bake (deferred: a file load
+// in flight, RenderScene::deferImpostorBake), the bakes (run time and bakeImpostor), the uploads (setImpostor) and the
+// failed bakes
+struct ImpostorStatistics
+{
+    uint32_t layers = 0, layerCapacity = 0;
+    uint32_t meshes = 0, ready = 0, pending = 0, deferred = 0;
+    uint64_t bakes = 0, uploads = 0, failedBakes = 0;
 };
 
 // The views of SceneCulling (S36a2, docs/engine_design.md §10.2): view 0 the main camera, views 1..kMaxCascades the

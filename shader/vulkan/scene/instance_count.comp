@@ -21,7 +21,9 @@
 // 4, the far rules on) is rejected in the main view and the cascades beyond min(V(λ), viewDistance) and below
 // minPixels of the main camera (by its origin's distance), its bounding sphere grown by the size compensation; the
 // shadow atlas's faces apply no far rule (a cached face does not depend on the camera); the main view counts the drawn
-// far instances and those in a fade band (statistics).
+// far instances and those in a fade band (statistics). S27c: a mesh with an impostor is drawn up to the impostor's end,
+// beyond its last geometric LOD as the impostor (once its atlas layer is set; the LOD bias of a shadow view never moves a
+// geometric LOD into it); the scratch entry packs the LOD in three bits (bucket | LOD << 29).
 
 #include "instance_common.glsl"
 
@@ -101,11 +103,13 @@ void main()
         }
     }
     valid = valid && mesh < pc.meshCount;
-    MeshRecord m;
+    // The record's fields in place (meshCullEnd, meshSelectLod; no copy of the 128-byte record)
+    uint lodCount = 0u;
+    vec4 sphere   = vec4(0.0);
     if (valid)
     {
-        m     = meshes[mesh];
-        valid = m.lodCount != 0u;
+        lodCount = meshes[mesh].lodCount;
+        valid    = lodCount != 0u;
     }
     OffsetEntry o;
     if (valid)
@@ -120,11 +124,13 @@ void main()
     bool inEnd   = false;
     if (valid)
     {
-        center = placePoint(pose.position, o, rotateQuat(pose.rotation, m.sphere.xyz * pose.scale));
+        sphere = meshes[mesh].sphere;
+        center = placePoint(pose.position, o, rotateQuat(pose.rotation, sphere.xyz * pose.scale));
         d      = length(center);
-        inEnd  = d <= m.lods[m.lodCount - 1u].endDistance;
-        radius = (m.sphere.w + m.padding.x) * pose.scale;
-        while (lod + 1u < m.lodCount && d > m.lods[lod].endDistance) lod++;
+        // S27c: up to the impostor's end (MeshLods::impostor), the impostor LOD beyond the last geometric LOD
+        inEnd  = d <= meshCullEnd(mesh, lodCount);
+        radius = (sphere.w + meshes[mesh].padding.x) * pose.scale;
+        lod    = meshSelectLod(mesh, lodCount, d);
     }
     // S27a: the far rules of the main view and the cascades (by the origin's distance to the main camera)
     bool farManagedHere           = valid && farManaged(farFlags);
@@ -135,12 +141,12 @@ void main()
     if (farManagedHere)
     {
         float dOrigin = length(placePoint(pose.position, o, vec3(0.0)));
-        float c       = farCompensation(farFlags, m.padding.y > 0.5, dOrigin);
-        farFadeValue  = farFade(farFlags, dOrigin, m.sphere.w * pose.scale, c);
+        float c       = farCompensation(farFlags, meshCompensates(mesh), dOrigin);
+        farFadeValue  = farFade(farFlags, dOrigin, sphere.w * pose.scale, c);
         farVisible    = farFadeValue > 0.0;
         // The draw scales the mesh by c * fade (farInstanceScale): the sphere's centre with it (CodeRabbit #97), the
         // radius by c only (it encloses the faded sphere)
-        farCenter = placePoint(pose.position, o, rotateQuat(pose.rotation, m.sphere.xyz * (pose.scale * c * farFadeValue)));
+        farCenter = placePoint(pose.position, o, rotateQuat(pose.rotation, sphere.xyz * (pose.scale * c * farFadeValue)));
         farRadius = radius * c;
     }
 
@@ -162,9 +168,8 @@ void main()
         if (valid && atlasFace)
         {
             float dl = length(center - view.axisX.xyz);
-            inside   = dl <= m.lods[m.lodCount - 1u].endDistance;
-            viewLod  = 0u;
-            while (viewLod + 1u < m.lodCount && dl > m.lods[viewLod].endDistance) viewLod++;
+            inside   = dl <= meshCullEnd(mesh, lodCount);
+            viewLod  = meshSelectLod(mesh, lodCount, dl);
         }
         for (int p = 0; p < 6 && inside; ++p)
             inside = dot(view.planes[p].xyz, viewCenter) + view.planes[p].w >= -viewRadius;
@@ -191,10 +196,13 @@ void main()
         }
         if (inside)
         {
-            uint l      = min(viewLod + uint(max(view.params.z, 0.0)), m.lodCount - 1u);
-            uint bucket = v * pc.bucketsPerView + m.bucketBase + l;
+            // The view's LOD bias moves a geometric LOD towards the last one, never into the impostor (S27c)
+            uint l      = viewLod == impostorLod ? impostorLod
+                                                 : min(viewLod + uint(max(view.params.z, 0.0)), lodCount - 1u);
+            uint bucket = v * pc.bucketsPerView +
+                          (l == impostorLod ? meshes[mesh].impostor.bucket : meshes[mesh].bucketBase + l);
             uint index  = atomicAdd(counts[bucket], 1u);
-            entry       = uvec2(bucket | (l << 30), index);
+            entry       = uvec2(bucket | (l << 29), index);
         }
         scratch[base + k * 256u + i] = entry;
         k++;

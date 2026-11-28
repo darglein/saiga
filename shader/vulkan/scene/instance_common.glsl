@@ -68,7 +68,21 @@ struct MeshLodRecord
     float endDistance;
 };
 
-// The GPU record of a mesh (112 bytes); a zeroed record (lodCount 0: mesh 0, unregistered IDs) is rejected
+// S27c: the impostor of a mesh (MeshPool.cpp GpuImpostorRecord): its bucket (in a view), its atlas layer (noImpostorLayer
+// until RenderScene::setImpostor: the last geometric LOD is drawn up to the impostor's end), kindGrid (bits 0-7 the kind:
+// 0 none, 1 billboard, 2 octahedral; 8-15 the grid or view count; 16 hemisphere; 17 top view; 18 PrototypeFoliage albedo;
+// 19-23 the tiles per side; 31 MeshLods::farCompensate) and its end distance
+struct ImpostorRecord
+{
+    uint bucket;
+    uint layer;
+    uint kindGrid;
+    float endDistance;
+};
+const uint noImpostorLayer = 0xFFFFFFFFu;
+const uint impostorLod     = 4u;
+
+// The GPU record of a mesh (128 bytes); a zeroed record (lodCount 0: mesh 0, unregistered IDs) is rejected
 struct MeshRecord
 {
     uint material;
@@ -76,9 +90,14 @@ struct MeshRecord
     uint bucketBase;
     uint pipelineClass;
     vec4 sphere;   // xyz centre, w radius (mesh space)
-    vec4 padding;  // x: boundsPadding, y: 1 MeshLods::farCompensate (S27a)
+    vec4 padding;  // x: boundsPadding, z: the billboard's capture elevation (rad), w: a frame's side in layer uv (S27c)
     MeshLodRecord lods[4];
+    ImpostorRecord impostor;
 };
+uint impostorKind(MeshRecord m)
+{
+    return m.impostor.kindGrid & 0xFFu;
+}
 
 // Saiga::Vulkan::MaterialData (48 bytes)
 struct Material
@@ -121,6 +140,31 @@ layout(std430, set = 0, binding = 4) readonly buffer Offsets
 {
     OffsetEntry offsets[];
 };
+
+// The fields of mesh record i read in place (the count pass and the vertex shaders read a few fields of a record per
+// instance: a copy of the whole 128-byte record cost the count pass 13 %, S27c)
+// S27a: the far size compensation of the mesh (S27c: bit 31 of the impostor word)
+bool meshCompensates(uint i)
+{
+    return (meshes[i].impostor.kindGrid & 0x80000000u) != 0u;
+}
+// S27c: the distance up to which an instance is drawn: the impostor's end, else the last LOD's
+float meshCullEnd(uint i, uint lodCount)
+{
+    return (meshes[i].impostor.kindGrid & 0xFFu) != 0u ? meshes[i].impostor.endDistance
+                                                       : meshes[i].lods[lodCount - 1u].endDistance;
+}
+// The LOD at the distance d (the first with d <= endDistance); S27c: beyond the last geometric LOD the impostor
+// (impostorLod) once its layer is set, before that the last geometric LOD
+uint meshSelectLod(uint i, uint lodCount, float d)
+{
+    uint lod = 0u;
+    while (lod + 1u < lodCount && d > meshes[i].lods[lod].endDistance) lod++;
+    if (d > meshes[i].lods[lodCount - 1u].endDistance && (meshes[i].impostor.kindGrid & 0xFFu) != 0u &&
+        meshes[i].impostor.layer != noImpostorLayer)
+        lod = impostorLod;
+    return lod;
+}
 // Binding 5: the bucket counts, 6: the scratch entries, 7: the indirect commands, 8: the LOD of each bucket, 9: the
 // statistics, 10: the compacted entries, 11: the materials, 12: the palette, 13: the views (uniform), 14: the work
 // chunks' scratch bases (declared by the shaders that use them), 15: the far rules (uniform, below)
@@ -133,6 +177,7 @@ layout(std140, set = 0, binding = 15) uniform FarFrame
 {
     vec4 farA;  // x: D0 (0: far rules off), y: fadeBand, z: gamma, w: maxScale
     vec4 farB;  // x: minPixels, y: pixelsPerRadian of the main camera, z: viewDistance, w: log2(levelRatio)
+    vec4 farC;  // S27c: x 1 the impostors' debug tint per frame (RenderScene::setImpostorDebug)
 };
 const uint farManagedFlag = 16u;
 
@@ -253,8 +298,8 @@ float farInstanceScale(StaticInstance s, Pose pose, OffsetEntry o)
 {
     uint flags = s.meshFlags >> 16;
     if (!farManaged(flags)) return 1.0;
-    MeshRecord m = meshes[s.meshFlags & 0xFFFFu];
-    float d      = length(placePoint(pose.position, o, vec3(0.0)));
-    float c      = farCompensation(flags, m.padding.y > 0.5, d);
-    return c * farFade(flags, d, m.sphere.w * pose.scale, c);
+    uint mi = s.meshFlags & 0xFFFFu;
+    float d = length(placePoint(pose.position, o, vec3(0.0)));
+    float c = farCompensation(flags, meshCompensates(mi), d);
+    return c * farFade(flags, d, meshes[mi].sphere.w * pose.scale, c);
 }

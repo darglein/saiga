@@ -1,0 +1,59 @@
+#version 450
+/**
+ * Copyright (c) 2021 Darius Rückert
+ * Licensed under the MIT License.
+ * See LICENSE file for more information.
+ */
+#extension GL_GOOGLE_include_directive : require
+
+// The impostor casters (S27c, H15): the ray from the light through the card point (a cascade: parallel to the light's
+// direction from the card point; ATLAS_DEPTH: from the light's position), the reconstructed surface of impostor.frag
+// with the coverage's alpha test 0.5; its depth: a cascade's projected depth of the point moved away from the light by
+// the impostor bias (the push constant, m: RenderSceneParameters::impostorShadowBias texels of the cascade; the 8-bit
+// depth would shadow the impostor's own surface), pancaked as the other casters; the atlas the linear depth
+// distance(light, p) / range.
+
+#define IMPOSTOR_FRAGMENT
+#include "../instance_common.glsl"
+#include "../impostor_common.glsl"
+#include "scene_block.glsl"
+
+layout(push_constant) uniform Push
+{
+    mat4 viewProj;
+    float alpha;
+    float bias, pad1, pad2;
+    vec4 light;
+}
+pc;
+
+layout(location = 0) in vec3 inCardPos;
+layout(location = 1) flat in uint inMesh;
+layout(location = 2) flat in vec4 inRotation;
+layout(location = 3) flat in vec4 inOriginScale;
+layout(location = 4) flat in uvec3 inFrames;
+layout(location = 5) flat in vec3 inWeights;
+layout(location = 6) flat in vec3 inViewObject;
+
+void main()
+{
+    MeshRecord m = meshes[inMesh];
+    float scale  = max(inOriginScale.w, 1e-20);
+#ifdef ATLAS_DEPTH
+    vec3 o = rotateQuatInverse(inRotation, pc.light.xyz - inOriginScale.xyz) / scale;
+    vec3 w = rotateQuatInverse(inRotation, normalize(inCardPos - pc.light.xyz));
+#else
+    vec3 L = normalize(lighting.shadowLight.xyz);
+    vec3 o = rotateQuatInverse(inRotation, inCardPos - inOriginScale.xyz) / scale;
+    vec3 w = rotateQuatInverse(inRotation, -L);
+#endif
+    ImpostorSurface s;
+    if (!impostorReconstruct(m, o, w, inFrames, inWeights, inViewObject, s) || s.coverage < 0.5) discard;
+    vec3 p = inOriginScale.xyz + rotateQuat(inRotation, (o + s.t * w) * scale);
+#ifdef ATLAS_DEPTH
+    gl_FragDepth = clamp(length(p - pc.light.xyz) * pc.light.w, 0.0, 1.0);
+#else
+    vec4 clip    = pc.viewProj * vec4(p - L * pc.bias, 1.0);
+    gl_FragDepth = clamp(max(clip.z / clip.w, 0.0), 0.0, 1.0);
+#endif
+}

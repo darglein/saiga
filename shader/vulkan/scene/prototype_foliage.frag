@@ -10,9 +10,24 @@
 // opaque parts (layer < 0) and the alpha tested leaf cards (alpha to coverage with MSAA, the alpha cutoff of the
 // block); the LOD tint from the compacted entry's LOD bits, the prototype's output. The foliage texture is binding 1 of
 // set 1 (scene_block.glsl). Lit by shadeSurface (S36) with the leaves' and the bark's colours (wrapped diffuse for the
-// cards) and the AO in the physical path, the studio environment's clay albedo in clay mode.
+// cards) and the AO in the physical path, the studio environment's clay albedo in clay mode. S27c, IMPOSTOR_BAKE
+// (ImpostorBaker with impostor_bake.vert's BAKE_FOLIAGE): the impostor bake's variant: the leaves' and the bark's
+// physical albedo times the AO (linear into the sRGB target), the hard coverage of the cutoff, the mesh-space normal
+// and the depth along the frame direction, the roughness (no lighting, no LOD tint).
 
-#include "lighting/lighting.glsl"
+#ifdef IMPOSTOR_BAKE
+#    include "lighting/scene_block.glsl"
+
+#    include "../world/prototype_shading.glsl"
+layout(push_constant) uniform BakePush
+{
+    mat4 viewProj;
+    vec4 dirRadius;  // xyz the frame direction, w the sphere radius
+    vec4 centre;
+}
+bake;
+#else
+#    include "lighting/lighting.glsl"
 
 layout(push_constant) uniform Push
 {
@@ -23,6 +38,7 @@ layout(push_constant) uniform Push
     uint pad;
 }
 pc;
+#endif
 
 // Position relative to the camera
 layout(location = 0) in vec3 inPos;
@@ -31,6 +47,24 @@ layout(location = 2) in vec3 inUvLayer;
 layout(location = 3) in float inAo;
 layout(location = 4) flat in float inLod;
 
+#ifdef IMPOSTOR_BAKE
+layout(location = 0) out vec4 outAlbedo;
+layout(location = 1) out vec4 outNormalDepth;
+layout(location = 2) out vec2 outMaterial;
+
+void main()
+{
+    bool card = inUvLayer.z >= 0.0;
+    if (card && texture(foliage, inUvLayer).r < lighting.foliageParams.x) discard;
+    vec3 N = normalize(inNormal);
+    if (!gl_FrontFacing) N = -N;
+    vec3 albedo    = (card ? lighting.albedoLeaves.rgb : lighting.albedoBark.rgb) * inAo;
+    float depth    = clamp(dot(inPos, bake.dirRadius.xyz) / bake.dirRadius.w * 0.5 + 0.5, 0.0, 1.0);
+    outAlbedo      = vec4(albedo, 1.0);
+    outNormalDepth = vec4(N * 0.5 + 0.5, depth);
+    outMaterial    = vec2(card ? 0.6 : 0.9, 0.0);
+}
+#else
 layout(location = 0) out vec4 outColor;
 
 void main()
@@ -57,3 +91,4 @@ void main()
     }
     outColor = protoFinalColor(c, clamp(alpha, 0.0, 1.0), pc.linear != 0u ? pc.preExposure : 0.0);
 }
+#endif

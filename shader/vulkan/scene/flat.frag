@@ -12,11 +12,15 @@
 // metalness (or the palette entry's) and its emissive colour, the studio environment in clay mode, the physical light
 // with an environment. The alpha test of an alphaMask material: alpha * baseColor.a < 0.5 is discarded. Output (S17's
 // contract): linear values times the pre-exposure, or in clay mode display values (clamped, sRGB encoded here); a
-// debug frame writes the view's value as it is.
+// debug frame writes the view's value as it is. S27c, IMPOSTOR_BAKE (ImpostorBaker, impostor_bake.vert): the impostor
+// bake's variant: no lighting; the albedo (linear into the sRGB target) and coverage, the mesh-space normal and the
+// depth along the frame direction (dot(p - c, d) / R * 0.5 + 0.5), the roughness and metalness.
 
 #include "color.glsl"
 
-#include "lighting/lighting.glsl"
+#ifndef IMPOSTOR_BAKE
+#    include "lighting/lighting.glsl"
+#endif
 
 struct Material
 {
@@ -41,6 +45,15 @@ layout(std430, set = 0, binding = 12) readonly buffer Palette
     uvec2 palette[];
 };
 
+#ifdef IMPOSTOR_BAKE
+layout(push_constant) uniform BakePush
+{
+    mat4 viewProj;
+    vec4 dirRadius;  // xyz the frame direction, w the sphere radius
+    vec4 centre;
+}
+bake;
+#else
 layout(push_constant) uniform Push
 {
     mat4 viewProj;
@@ -50,6 +63,7 @@ layout(push_constant) uniform Push
     uint pad;
 }
 pc;
+#endif
 
 layout(location = 0) flat in uint inMaterial;
 layout(location = 1) flat in uint inColor;
@@ -57,7 +71,13 @@ layout(location = 2) in vec3 inNormal;
 layout(location = 3) in vec2 inUv;
 layout(location = 4) in vec3 inRelPos;
 
+#ifdef IMPOSTOR_BAKE
+layout(location = 0) out vec4 outAlbedo;
+layout(location = 1) out vec4 outNormalDepth;
+layout(location = 2) out vec2 outMaterial;
+#else
 layout(location = 0) out vec4 outColor;
+#endif
 
 void main()
 {
@@ -79,6 +99,18 @@ void main()
 
     vec3 n = normalize(inNormal);
     if (!gl_FrontFacing) n = -n;
+#ifdef IMPOSTOR_BAKE
+    float roughness = m.emissiveRoughness.w, metalness = m.metalness;
+    if ((m.flags & materialUsePalette) != 0u)
+    {
+        roughness = float(entry.y & 0xFFu) / 255.0;
+        metalness = float((entry.y >> 8) & 0xFFu) / 255.0;
+    }
+    float depth    = clamp(dot(inRelPos, bake.dirRadius.xyz) / bake.dirRadius.w * 0.5 + 0.5, 0.0, 1.0);
+    outAlbedo      = vec4(c.rgb, 1.0);
+    outNormalDepth = vec4(n * 0.5 + 0.5, depth);
+    outMaterial    = vec2(roughness, metalness);
+#else
     SurfaceInput si = surfaceInput(c.rgb, n, inRelPos);
     si.roughness    = m.emissiveRoughness.w;
     si.metalness    = m.metalness;
@@ -95,4 +127,5 @@ void main()
         outColor = vec4(max(lit, vec3(0.0)) * pc.preExposure, 1.0);
     else
         outColor = vec4(linearToSrgb(clamp(lit, vec3(0.0), vec3(1.0))), 1.0);
+#endif
 }

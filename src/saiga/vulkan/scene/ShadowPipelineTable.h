@@ -24,11 +24,14 @@ namespace Vulkan
  * instance.vert does and pancake casters nearer than the cascade's near plane onto depth 0 (gl_Position.z = max(z, 0):
  * no depthClamp feature). The default entries: opaque and two-sided shadow_depth.vert alone; the alpha-masked classes
  * shadow_depth.vert + shadow_alpha.frag (the material's alpha test); PrototypeFoliage shadow_foliage.vert/.frag (the
- * wind of the frame's phases, the foliage texture's alpha cutoff). A class without an entry casts nothing: S27's
- * impostor class and S34's skinned class register theirs with setEntry. Set 0 is SceneCulling's, set 1 the lighting
- * set's shadowLayout() (the block and the foliage texture). S36b: every entry also has the shadow atlas's variant (the
- * same shaders with ATLAS_DEPTH: no pancaking, the fragment shader writes the linear depth; atlas_depth.frag for an
- * entry without one; D16, no slope bias).
+ * wind of the frame's phases, the foliage texture's alpha cutoff). A class without an entry casts nothing (S34's
+ * skinned class registers its entry with setEntry). S27c: the impostor classes' default entries
+ * (shadow_impostor.vert/.frag, IMPOSTOR_BILLBOARD for the billboard class; the card faces the shadow light, the depth
+ * of the reconstructed point plus the impostor bias of the push constant's pad0, the coverage's alpha test) with set 2
+ * the impostor atlas (Entry::impostorSet). Set 0 is SceneCulling's, set 1 the lighting set's shadowLayout() (the block
+ * and the foliage texture). S36b: every entry also has the shadow atlas's variant (the same shaders with ATLAS_DEPTH:
+ * no pancaking, the fragment shader writes the linear depth; atlas_depth.frag for an entry without one; D16, no slope
+ * bias).
  */
 class SAIGA_VULKAN_API ShadowPipelineTable
 {
@@ -38,6 +41,8 @@ class SAIGA_VULKAN_API ShadowPipelineTable
         std::string vertexShader;
         std::string fragmentShader;  // empty: depth only
         bool twoSided = false;
+        // S27c: the pipeline has set 2, the impostor atlas (bind / bindAtlas take it)
+        bool impostorSet = false;
     };
     static constexpr vk::Format kDepthFormat = vk::Format::eD32Sfloat;
     // S36b: the shadow atlas's variant of every entry (ATLAS_DEPTH, D16, no slope bias)
@@ -56,11 +61,14 @@ class SAIGA_VULKAN_API ShadowPipelineTable
     bool hasEntry(int klass) const { return entries[size_t(klass)].has_value(); }
     // Binds the class's pipeline with the sets, the push constants (the cascade's camera-relative view-projection, the
     // interpolation) and the slope bias; false without an entry
+    // S27c: impostorSet the set 2 of an entry with impostorSet (the impostor atlas), impostorBias the depth offset of
+    // the impostor casters along the light (m; the push constant's pad0)
     bool bind(vk::CommandBuffer cmd, int klass, vk::DescriptorSet sceneSet, vk::DescriptorSet shadowSet,
-              const mat4& viewProj, float alpha, float slopeBias);
+              const mat4& viewProj, float alpha, float slopeBias, vk::DescriptorSet impostorSet = {},
+              float impostorBias = 0);
     // S36b: the atlas variant (the linear depth distance / range; light: xyz camera-relative, w 1 / range)
     bool bindAtlas(vk::CommandBuffer cmd, int klass, vk::DescriptorSet sceneSet, vk::DescriptorSet shadowSet,
-                   const mat4& viewProj, float alpha, const vec4& light);
+                   const mat4& viewProj, float alpha, const vec4& light, vk::DescriptorSet impostorSet = {});
     uint64_t pipelineCreations() const { return creations; }
 
    private:
