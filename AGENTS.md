@@ -140,7 +140,7 @@ src/
                         ContentRenderSystem (the content render sets: one instance set per chunk, centres None / View
                         (EngineApp) / Players (ScenarioWorld), the re-snap queue); S27a far content (§10.4):
                         FarContentSystem (World::farContent: the far nodes of the view, selection by V(λ), swaps,
-                        overlays), FarBaseBuilder, FarSummary (derived), FarCache (the far disk cache,
+                        overlays), FarBaseBuilder, FarSummary (derived; S27b: its canonical encoding, the streaming client's far nodes of levels >= 1 from the host's summaries), FarCache (the far disk cache,
                         WorldSetup::farCache), ContentMeshes (the slots' meshes, shared); content/gen/ (integer only,
                         linted): FixedMath.h, TrigTable,
                         IntNoise, SitePatch, ChunkGeneration, SectionHash, FlatGenerator (GeneratorId 0),
@@ -205,7 +205,11 @@ src/
                         ClientChunkSync (per chunk Pending / Synced, the queue, re-requests, unload drops, the `all`
                         subscription of worlds without streaming), HostChunkSubscriptions (subscriptions, the budgeted
                         snapshot queue, per-peer filtering of the live modifications), WireFormat.h;
-                        tests/test_engine_world_net.cpp, tests/world_net_test_setup.h);
+                        tests/test_engine_world_net.cpp, tests/world_net_test_setup.h; S27b the region levels:
+                        RegionMessages (RegionInterest, RegionSnapshot; protocol 2 with the far hash in the
+                        handshake), HostRegionSubscriptions (far-node subscriptions, chunk revisions, full and partial
+                        snapshots, resends), ClientRegionSync (the far system's interest, the holds of level-0 chunks,
+                        the received summaries, the FarDeltaSource of the coarse terrain); tests/test_engine_far_net.cpp);
                         sync/ (S19b, depends on saiga_vulkan): RenderSink, VulkanRenderSink (over RenderScene),
                         RecordingRenderSink (tests, every scenario world), ExtractSystem (render instances from the
                         structural log, pose pairs from Transform or RenderPose, the catch-up between steps,
@@ -351,7 +355,7 @@ cmake --build build --parallel -- -k 0
 
 The configure prints `Module enabled: <Name>` and `Test enabled: <name>` lines — check them to see
 what is actually built. With the CI options on a plain Ubuntu 24.04, that is **Core + Opengl + Vulkan + Engine** and
-98 tests (incl. 10 compile-fail cases of the ECS field rules, `tests/compile_fail/`; a test binary whose tests all skip, e.g. the Vulkan tests without a driver, is reported by ctest as skipped). The Vision module and its tests need `-DSAIGA_WITH_TINY_EIGEN=OFF` (real Eigen); the Ceres-based vision tests (`test_vision_bundle_adjustment*`, `test_vision_pose_*`,
+99 tests (incl. 10 compile-fail cases of the ECS field rules, `tests/compile_fail/`; a test binary whose tests all skip, e.g. the Vulkan tests without a driver, is reported by ctest as skipped). The Vision module and its tests need `-DSAIGA_WITH_TINY_EIGEN=OFF` (real Eigen); the Ceres-based vision tests (`test_vision_bundle_adjustment*`, `test_vision_pose_*`,
 `test_vision_imu_decoupled_solver`) are only built when Ceres is installed.
 
 ## Tests
@@ -433,7 +437,9 @@ ctest -R test_core_ini --output-on-failure             # one test
     to 8 clients per test over loopback; the join data of 50 edited 1 m chunks), S27a's `test_engine_far_content` 1.5 s
     (the test generator v3's 16 384 tree candidates per chunk, a level-4 node of 256 chunks for the tombstone test, the
     far block's nodes; one ContentCache per version, the full chunks of a check generated on a JobPool(3)),
-    `test_vulkan_far_content` 0.5 s and `test_engine_far_benchmark` 0.3 s (the quick form), every other binary <= 2 s. These
+    `test_vulkan_far_content` 0.5 s and `test_engine_far_benchmark` 0.3 s (the quick form), S27b's `test_engine_far_net`
+    1 s (a host and a client over loopback on the far test setup with streaming; one ContentCache, the far bases built
+    once), every other binary <= 2 s. These
     are ceilings: a change that makes a binary slower than its budget makes it
     faster again or explains why. `ctest --parallel 4` on lavapipe: 14 s (before: 60 s, 30 s after the first pass); the
     10 compile-fail cases run one at a time (one build directory) and cost ~0.75 s each with Makefiles (most of it the

@@ -189,6 +189,7 @@ The engine serves several games of the same genre. It offers capabilities; each 
 | Terraforming (S22): `TerrainBrush`, `validateBrush`, the integer `BrushKernel`, `World::editTerrain` / `checkTerrainEdit` / `terrainSample` / `terrainEdits` / `pendingTerrainChanges`, `applyTerrainEdit`, the modification state `TerrainEditStore` (delta blocks, per-chunk sequence, revision, content hash), `TerrainEditedEvent`, the delta codec, the `TERR` save section, `hash()` and `diffSaves` of the state, the message `TerrainModification` (S26: the chunk state is in `ChunkSnapshot`), the host state list, the visual path (merge at the send point, `TerrainDirtyQueue`, the patch step, edited grass masks in `TerrainVisualPatch`), `EngineApp::setFixedFrameTime`, the tools `edit_terrain` / `terrain_height` / `terrain_edits`, `game_world --benchmark terraform` and the terraform mode (§12.1, §12.2, §13.2, §15.1, §16.2, §17.7) | `src/saiga/engine/terrain/`, `src/saiga/engine/save/`, `src/saiga/engine/net/Replication.*`, `samples/games/world/TerraformBenchmark.*`, `tests/test_engine_terrain_edit.cpp`, `tests/test_engine_terrain_net.cpp`, `tests/test_engine_terrain_benchmark.cpp` | [exists: S22] |
 | Tombstones and content rendering (S23b): `ChunkRecord {placementVersion, tombstones}` on every peer, effective records, `World::onRecordChanged`, `CREC` format 2; `World::tombstone` / `checkTombstone` / `isTombstoned` / `chunkRecord` / `tierOnePosition` (`content/Tombstones`), the message `TombstoneModification` (`content/ContentMessages`; S26: the records are in `ChunkSnapshot`), the host send-list entries, `clearReplicatedChunkState`; the content render sets (`ContentRenderSystem`, centres `None \| View \| Players`, one set per chunk with tier 1 and static parts, the re-snap queue), `RecordingRenderSink`'s set arrays; grass masks from the generator (`Generator::grassEditRule`); tombstone-on-edit in `applyTerrainEdit`; the tools `chunk_info`, `list_sites`, `tombstone`; the `generated_site` golden (§10.1, §12.1, §12.2, §12.5, §13.2, §16.2, §17.6) | `src/saiga/engine/content/`, `src/saiga/engine/net/Replication.*`, `src/saiga/engine/terrain/`, `src/saiga/engine/sync/RecordingRenderSink.*`, `tests/test_engine_content.cpp`, `tests/test_engine_terrain_render.cpp` | [exists: S23b] |
 | Far content, local (S27a): the content toolkit's hierarchical counter order (`gen/HierarchicalOrder`) and thinning curves (`gen/FarThinning`), `Generator::keptCount(version, slot, level)` with the registration checks and the far hash (`GeneratorList::Entry::farHash`), far bands without chunk bases (`gen/FarGeneration`: `evaluateCandidate`, `generateFarBand`), `FarBase` (`ChunkContent.h`), `FarSummary` (derived, not saved), `FarBaseBuilder` (per 4 x 4-chunk block, from the parent's base), the `ContentCache`'s far LRU, `ContentSource::requestFarBase`, the far disk cache (`FarCache`, `WorldSetup::farCache`, `SaveFileSystem::removeTree`), `FarContentSystem` (`World::farContent`: selection with the importance level λ and V(λ), atomic swaps, level-0 far nodes in far spaces, sub-sets of level >= 3 nodes, overlays, live tombstones, rebuilds and re-snaps, readiness), `SpaceTemplate::farLevels`, `ContentMeshes`; the GPU far rules (`StaticInstance` flags, `FarRenderParameters`, the `FarFrame` block, `MeshLods::farCompensate`, `RenderScene::setFarParameters` / `reserveInstances`, `RenderSink::setFarParameters`, `farInstances` / `farFaded`); the tool `far_content`, the Engine tab's Far content section; the test generator v3 and the hash file's far block (§10.1, §10.2, §10.4, §12.1, §12.2, §17.5) | `src/saiga/engine/content/`, `src/saiga/vulkan/scene/`, `shader/vulkan/scene/`, `tests/test_engine_far_content.cpp`, `tests/test_vulkan_far_content.cpp`, `tests/test_engine_far_benchmark.cpp`, `tests/far_test_setup.h` | [exists: S27a] |
+| Region levels over the network (S27b): `RegionInterest` / `RegionSnapshot` (`net/RegionMessages`; EngineMessage 20, 21), the canonical `encodeFarSummary` with per-chunk revisions (`FarSummary`), the host's `HostRegionSubscriptions` (per-peer far-node subscriptions, the revisions, full and partial snapshots, resends) and the client's `ClientRegionSync` (the interest of the far system's desired and installed nodes, the holds of level-0 chunks, the received summaries) in `Replication`; far content on streaming clients from the summaries (`FarContentSystem::summaryChanged`, `inputsReady`); the coarse terrain of far edits (`FarDeltaSource`, `TerrainVisualPatch::applyFar`); the far hash in `JoinRequest` and the generation info (`farThinningRangeHash`), `kProtocolVersion` 2; `NetworkConfig::regionSnapshotBytesPerStep` / `regionResendSteps` / `maxRegionsPerPeer`; `world_status.net.regions` (§10.4, §12.2, §13.2) | `src/saiga/engine/net/`, `src/saiga/engine/content/`, `src/saiga/engine/terrain/`, `tests/test_engine_far_net.cpp` | [exists: S27b] |
 | World save directory (S25): `SaveFileSystem` (disk, `MemorySaveFileSystem` with the crash model), the formats (`SaveDirectoryFormat.h`, `ChunkRecordCodec`: records, `CIDX`, header, world-state file), `ChunkStore`, `SaveDirectory` (open, commits on the `SaveIoQueue`, compaction, retention), the entity groups (`EntityGroup`, `GroupLoader` on the `StagingCore` shared with the world loader, `EntityFieldVisitor`), `EntityUnloading` (the step-start hook, `spaceLoadSystem`, `chunkEntitySystem`, `spaceUnloadSystem`), `Despawn`, `EGRP`, the records of every resident chunk, `save_status` / `commit_save`, `--save` (§9.6, §12.3, §12.4, §15.1-§15.3) | `src/saiga/engine/save/`, `tests/test_engine_unload.cpp`, `test_engine_save_directory.cpp`, `test_engine_save_crash.cpp`, `test_engine_save_benchmark.cpp`, `tests/unload_test_setup.h` | [exists: S25] |
 | World over the network (S26): the handshake (`JoinRequest` / `JoinReject` / `JoinAccept`, `Resync` v2; `JoinMessages`, `JoinCheck`, `kProtocolVersion`), the network schema (`NetSchema`, `World::netSchema` / `netSchemaHash`), admission in the peer lists, `World::joinState` / `joinRejection`, the generation info and the adoption of the host's pins (`GenerationInfo`, `World::replaceGeneration`), chunk interest, index and snapshots (`ChunkMessages`), the client's chunk sync (`ClientChunkSync`: queue, re-requests, unload drops, the `all` subscription of worlds without streaming, holds), the host's subscriptions and snapshot budget (`HostChunkSubscriptions`, `WorldConfig::network`), per-peer filtering of the live modifications, the residency's modification gate and `forEachChunk`, `World::chunkSynced`, the tombstone cap, `world_status.net` / `chunk_info.sync` (§13.2, §13.6, §12.3, §15.3) | `src/saiga/engine/net/`, `src/saiga/engine/tools/ScenarioWorld.*`, `tests/test_engine_world_net.cpp`, `tests/world_net_test_setup.h` | [exists: S26] |
 | Streaming (S24): `WorldConfig::streaming` / `maxSimulationIslands` / `hardIslandLimit`, the `SpaceTemplate` radii (`residencyRadius`, `simulationRadius`, `prefetchMargin`, `unloadMargin`), `ChunkResidency` (the resident chunk set: pinned level-0 base tiles in `TerrainStore`, held placements, residency jobs on the streaming pool, phase 7 and the step-start refresh, synchronous mode, `completeResidency`), `SimulationSet` (the `Simulated` tag by 32 m cells), `StreamingAnchor`, the mover hold and the stall counters, arrivals (`requestArrival`, `checkArrival`, `arrivalProgress`; `requestTransition` returns `bool`; `PendingTransition` `Replicate::Host`; held roots hidden by the extract), islands (`Islands`, `IslandLimitEvent`, `IslandState`), stamping on ready chunks, the load's rebuild; the tools `streaming_status` / `request_arrival`, the Engine tab's Streaming section, the arrival's loading screen; `game_flight` streams (§7.9, §7.10, §8.1, §12.3, §12.4, §16.2) | `src/saiga/engine/streaming/`, `src/saiga/engine/components/StreamingAnchor.h`, `IslandState.h`, `tests/test_engine_streaming*.cpp`, `tests/streaming_test_setup.h` | [exists: S24] |
@@ -1963,11 +1964,11 @@ tracks nothing and costs nothing):
   sampled at the estimated host step - `interpolationDelaySteps` (linear / slerp, the last pose held when dry, a
   teleport counter change snaps and sets `kTeleported`).
 
-### 10.4 Far content [exists: S27a (far sets, local); planned: S27b (region levels over the network), S27c (impostors), S27d (retiring a version), S27e (flight)]
+### 10.4 Far content [exists: S27a (far sets, local), S27b (region levels over the network); planned: S27c (impostors), S27d (retiring a version), S27e (flight)]
 
 - **Far nodes** [exists: S27a] (`FarContentSystem`, owned by the World, `World::farContent()`): a region quadtree per
   space with `SpaceTemplate::farLevels > 0`, drawn for the view camera's space while the content render centres are
-  `View` (off on streaming clients until S27b). A node `RegionId{space, L, x, z}` (L in 0..farLevels; level 0 is one
+  `View` (S27b: also on streaming clients, from the host's region summaries). A node `RegionId{space, L, x, z}` (L in 0..farLevels; level 0 is one
   chunk: in far spaces it replaces the content render set) holds the tier-1 instances of its chunks with `counter <
   keptCount(v, slot, L)` at each chunk's effective placement version v, plus the plan's static parts (λ 15). The
   subset property: a node holds exactly the instances whose **importance level** `λ = max {L <= farLevels: counter <
@@ -2008,8 +2009,15 @@ tracks nothing and costs nothing):
   directory (`<generator>/<pinned>/<planHash>/<space>/<level>/<x>.<z>.sgfar`, zstd, checksummed; a bad file is
   regenerated), written as a unique temporary file and renamed; `last_used` stamps per plan directory bound the cache
   (other plans removed, the least recently used first). Off unless the game sets a directory.
-- **Region summaries over the network** [planned: S27b]: per-node summaries (`RegionSnapshot`) for streaming clients,
-  coarse terrain tiles of far edits. Placed pieces' merged far meshes per region [planned: S30].
+- **Region summaries over the network** [exists: S27b] (§13.2): a streaming client holds only its subscribed chunks'
+  state, so it builds its far nodes of levels >= 1 from the `FarSummary` the host sends per subscribed node
+  (`RegionSnapshot`: the version runs, the tombstones the node holds, the level-L deltas), and its level-0 nodes from
+  the chunks it holds for them (`ClientChunkSync::hold`, built once `Synced`); a node without its inputs waits
+  (`FarContentSystem::inputsReady`; `completeView` does not wait for it, readiness counts it as missing). Host and
+  client build equal nodes from equal summaries (bitwise). A client of a world without streaming holds every chunk and
+  derives its summaries locally. The coarse terrain of far edits (`FarDeltaSource`): the client's tiles and pyramid get
+  the summaries' level-L deltas (§12.2's triangulation at finer samples) for the chunks without local state. Placed
+  pieces' merged far meshes per region [planned: S30].
 - **Impostors** [planned: S27c]: every far-content mesh (`ImpostorOptions`) gets a relightable impostor as its last LOD
   (albedo + normal atlases, no baked lighting), billboard or octahedral per mesh.
 
@@ -2803,7 +2811,9 @@ has none).
     the changed box; S23b adds its tombstones (computed in the edit's reserve step, written in its commit) and re-snaps
     from `onTerrainChanged`; S30 adds pieces. S27a: far node re-snaps and tombstones (`FarContentSystem::terrainChanged`
     queues the boxes per installed node, drained `resnapsPerUpdate` instances per update; tombstone-on-edit reaches the
-    nodes through `onRecordChanged`); region summaries are derived, not stored (`FarSummary`). Collider patches [S28],
+    nodes through `onRecordChanged`); region summaries are derived, not stored (`FarSummary`; S27b: a streaming host bumps
+    the chunk's revision and resends the summaries of the subscribed nodes, a streaming client's coarse terrain merges
+    their level-L deltas, §13.2). Collider patches [S28],
     nav patches [S45], far meshes [S30] and impostor rebuilds [S27c] follow with their stages.
   - **Reads**: `int32_t World::terrainSample(space, i, k)` = `clampTerrainHeight(base + delta)` (never allocates; the
     clamp bounds received or loaded sums, which are not checked against the base); `World::terrainEdits()` (the
@@ -2823,7 +2833,7 @@ has none).
 | required (`residencyRadius`, 0: `fullRadius`) | the chunks an arrival and a complete point wait for |
 | requested (required + `prefetchMargin`, 256 m) | resident chunks: level-0 base heights, tier-1 placement, stamped entities (S28: colliders) |
 | kept (requested + `unloadMargin`, 128 m) | still resident (hysteresis), not `ready` |
-| region levels | coarser tiles and far content by distance, to the horizon (visual) |
+| region levels | coarser tiles and far content by distance, to the horizon (visual); S27a's far nodes (`FarContentSystem`, §10.4), on streaming clients from the region summaries (S27b, §13.2) |
 | always | coarse terrain pyramid, world plan |
 
 **S24 as implemented** (decisions G1-G23 of `docs/stages/S24_streaming.plan.md`):
@@ -3135,7 +3145,7 @@ LoopbackTransport::createPair(double dropRate = 0, int delaySteps = 0, uint64_t 
 void LoopbackTransport::disconnect(uint8_t peer);   // [S33] both ends receive Disconnected (tests)
 ```
 
-### 13.2 The world over the network [exists: S26; live terrain edits: S22; tombstones: S23b; region levels: S27]
+### 13.2 The world over the network [exists: S26; live terrain edits: S22; tombstones: S23b; region levels: S27b]
 
 The world is generated from the seed on every machine (§12.1). The handshake sends the seed and the pinned generator
 versions and compares the protocol version and a hash of the schema table (§15.2); a mismatch rejects the join with a
@@ -3213,6 +3223,42 @@ samples shared by parts of one message; for tombstones the slot and counter in r
 placement version equal to its effective one; no check against its present neighbours: the host is authoritative) and
 applies nothing on a failure (`NetStats::rejected`); then each part / entry is routed by its chunk's state (above). The
 host logs once per world when the first peer joins and a generator in use is not integer only.
+
+**S27b as implemented** (region levels; `net/RegionMessages`, `HostRegionSubscriptions`, `ClientRegionSync`; H11, H12
+of `docs/stages/S27_far_content.plan.md`):
+
+- **Far hash in the handshake** (protocol version 2): `JoinRequest` carries per generator its far hash
+  (`GeneratorList::Entry::farHash`: the thinning of versions 1..`version()` and every slot); the host rejects a client
+  of the same version and slot count whose hash differs (`JoinReject{Generators}` "far thinning of generator X
+  differs"). The generation info carries per generator `farThinningRangeHash` over the host's pinned..current versions
+  and slots; the client checks it at the adoption (a newer client build compares the versions the host's world uses).
+- **Region interest.** A streaming client subscribes (`RegionInterest`, `Control`: epoch, space, removes, adds with a
+  ticket; 1..1024 entries, levels 1..9) the far nodes of levels >= 1 its `FarContentSystem` desires or has installed
+  (a node stays subscribed, and its summary kept, as long as it is installed), and holds the chunks of its desired and
+  installed level-0 nodes (`ClientChunkSync::hold`: their S26 chunk snapshots); diffed in phase 8 before the chunk
+  interest, staged and committed with the step, at most `NetworkConfig::maxRegionsPerPeer` (4096, in the network
+  schema) per peer. The host rejects interest in a world without streaming.
+- **Region snapshots.** Per subscription the host queues a full `RegionSnapshot` (`ChunkData`: flags (zstd, deltas,
+  partial), epoch, ticket, node, the body `encodeFarSummary`: per chunk that differs from "current version, no
+  tombstones, no deltas" its index, revision, version, the tombstones with `counter < keptCount(v, slot, L)` and the
+  dense M x M deltas at the node's samples, step `min(baseSpacing * 2^L, 32)` m) and serves its FIFO queue after the
+  chunk snapshots under `regionSnapshotBytesPerStep` (256 KB, at least one per step). The host keeps a revision per
+  chunk (a global counter bumped by every record or delta change of a chunk on a streaming host); a subscribed node
+  whose chunks changed after its last send is queued again, `regionResendSteps` (30) after that send (changes in
+  between coalesce), as a **partial** snapshot with only the chunks whose revision rose (a clean entry removes the
+  chunk). The client applies a snapshot of the current ticket and epoch (a partial one only after the full one),
+  validates it into scratch (the node inside the space and its far levels, M, the indices, the versions within the
+  pins, the tombstones the node holds) and notifies its far system (`summaryChanged`: other version runs rebuild,
+  tombstones are diffed, the chunks re-snap) and its coarse terrain. A host load clears the subscriptions and
+  revisions; the client's `Resync` drops its summaries, holds and far nodes and subscribes again in the new epoch.
+- **Coarse terrain of far edits** (H12): the client's `TerrainSystem` merges, for every sample of a chunk without local
+  state (no chunk subscription), the deltas of the finest received summary of that chunk, interpolated with §12.2's
+  integer triangulation (`farDeltaAt`) at samples finer than the summary's step; a sample of a chunk with local state
+  keeps the local deltas. A summary change queues the chunks' boxes into the patch queue. A client's coarse terrain of a
+  far edit is therefore the interpolated edit until the chunk is subscribed (exact at every pyramid sample and at tile
+  samples on the summary's grid).
+- `world_status.net.regions`: host `{subscribed, queued, sent, resent, bytes}`, client `{subscribed, received,
+  applied, partials, bytes, held_chunks}`.
 
 ### 13.3 Ownership [planned: S16; moving platforms: S40]
 
@@ -4727,7 +4773,7 @@ GitHub Actions; "local" = GPU checks with MCP.
 | S26b | ECS performance | Destroy by the set bits / registered pools, views without slot reads (dense position of the walked pool, sparse lookups, hot state), paged component storage, no stored component mask, block change tracking of Transforms (no per-entity work in an idle step), `SAIGA_ECS_BENCHMARK=full`; the view order, structural log, saves and hash are unchanged; two exceptions: `remove<T>`'s destructor (and its move assignment) sees `has<T>() == false`, and a writable `Transform&` is written in the step it was obtained in (§7.3, §7.4) [exists] | S26 | every Registry operation at most 1.1x EnTT at 10^5 and 10^6 entities, ordered and shuffled (local); idle `World::step` with 10^5 entities >= 5x faster; view order against a reference model, change lists against full scans (CI) |
 | S26c | Parallel system scheduler [planned] | Per-system access sets from the declared views, a deterministic schedule whose result equals the serial order (systems with disjoint writes run concurrently, commands applied in registration order); follow-ups of S26b with their own plans: groups (perfect SoA for a declared component set), direct storage (by entity index with membership bitsets), batch create/destroy | S26b | step results and hashes equal the serial schedule for every game's scenarios (CI); speed-up of a frame with independent systems (local) |
 | S27a | Far sets (local) (`docs/stages/S27_far_content.plan.md`) | Hierarchical counter order and thinning curves in the content toolkit, `keptCount(version, slot, level)` and the far hash, far bands without chunk bases, far nodes (region quadtree, level 0 in far spaces, sub-sets of level >= 3 nodes) with their derived summaries, the far disk cache, `FarContentSystem` (selection by V(λ), atomic swaps, pool jobs, live tombstones, rebuilds and re-snaps), the GPU far rules (λ in the instance flags, the level ratio, fade, pixel cull, size compensation), readiness, the `far_content` tool and the Engine tab section; far nodes draw the meshes' last geometric LOD; the test generator v3 and its hash entry with the far block (§10.4, §12.1) | S26, S23c | far set equals the filtered full chunk incl. a site; a tombstoned area stays cleared at all levels; a region with mixed placement versions (CI) [exists] |
-| S27b | Region levels over the network | `RegionInterest` / `RegionSnapshot`, the host's region subscriptions, the client's region store, far content and coarse terrain tiles of far edits on streaming clients, the far hash in the handshake (§10.4, §13.2) | S27a | host and client agree on every far node (CI) |
+| S27b | Region levels over the network | `RegionInterest` / `RegionSnapshot`, the host's region subscriptions, the client's region store, far content and coarse terrain tiles of far edits on streaming clients, the far hash in the handshake (§10.4, §13.2) [exists] | S27a | host and client agree on every far node (CI) |
 | S27c | Impostors | Billboard and octahedral relightable impostors as a fifth LOD (two pipeline classes), the bake on the device and `--bake-impostors`, impostor shadow casters in the far cascades and the shadow atlas (the shadow pipeline table's impostor entries, S36a2) (§10.4, §10.7, §14) | S27a | the impostor tests and the goldens `impostor_kinds`, `far_forest` (CI) |
 | S27d | Retiring a generator version | `Generator::retirement()`, stored placement bases of retired versions (moved from S25; §15.3), the background conversion, `BASE` / `RBAS` / `CIDX` 2, base snapshots and region far bases (§13.2, §15.1) | S27b | the retirement tests and the goldens of both formats (CI) |
 | S27e | Flight to the horizon | `flight_overworld` v2 with hierarchical slots, far content and impostors in the flight demo, `fullRadius` 1200 m, `--benchmark crossing` (also headless) (§18.4) | S27c, S27d | flight across 32 km at 200 m/s: 0 streaming stalls; p99, max frame time and the far GPU time reported (local); flight demo flight to the horizon reviewed (local) |
