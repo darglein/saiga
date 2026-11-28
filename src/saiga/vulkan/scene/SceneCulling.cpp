@@ -52,10 +52,22 @@ enum Binding : uint32_t
     // S36a2: the frame's views (uniform) and the work chunks' scratch bases
     bViews,
     bScratchBases,
+    // S27a: the far rules (uniform)
+    bFarFrame,
     bindingCount
 };
-// The storage buffers of the layout (every binding but the views)
-constexpr uint32_t storageBindingCount = bindingCount - 1;
+// The storage buffers of the layout (every binding but the views and the far rules)
+constexpr uint32_t storageBindingCount = bindingCount - 2;
+vk::DescriptorType bindingType(uint32_t b)
+{
+    return b == bViews || b == bFarFrame ? vk::DescriptorType::eUniformBuffer : vk::DescriptorType::eStorageBuffer;
+}
+// shader/vulkan/scene/instance_common.glsl: FarFrame (std140)
+struct GpuFarFrame
+{
+    float farA[4];  // D0, fadeBand, gamma, maxScale
+    float farB[4];  // minPixels, pixelsPerRadian, viewDistance, log2(levelRatio)
+};
 
 struct CountPush
 {
@@ -104,7 +116,8 @@ struct GpuStatistics
     uint32_t instancesPerLod[4];
     uint32_t nonEmptyBuckets;
     uint32_t trackedCount;
-    uint32_t pad[2];
+    // S27a: the count pass's far counts (main view)
+    uint32_t farInstances, farFaded;
     uint32_t trackedMeshes[maxTrackedMeshes];
     uint32_t trackedPerLod[maxTrackedMeshes][4];
     // S36a2: per view the drawn instances and triangles
@@ -120,10 +133,7 @@ DescriptorSetLayout sceneLayout()
     const auto stages =
         vk::ShaderStageFlagBits::eCompute | vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment;
     for (uint32_t b = 0; b < bindingCount; ++b)
-        layout.addBinding(
-            b,
-            vk::DescriptorSetLayoutBinding(
-                b, b == bViews ? vk::DescriptorType::eUniformBuffer : vk::DescriptorType::eStorageBuffer, 1, stages));
+        layout.addBinding(b, vk::DescriptorSetLayoutBinding(b, bindingType(b), 1, stages));
     return layout;
 }
 
@@ -326,6 +336,7 @@ void SceneCulling::destroy()
         f.staging.destroy();
         f.views.destroy();
         f.scratchBases.destroy();
+        f.farFrame.destroy();
         if (f.set)
         {
             auto* pool = &base->descriptorPool;
@@ -487,6 +498,27 @@ void SceneCulling::recordTransfer(vk::CommandBuffer cmd, uint32_t frameIndex, Me
         std::memcpy(f.views.getMappedPointer(), gv.data(), sizeof(gv));
     }
 
+    // S27a: the far rules of this frame (the main camera's pixel scale)
+    if (!f.farFrame)
+        f.farFrame.createBuffer(*base, sizeof(GpuFarFrame), vk::BufferUsageFlagBits::eUniformBuffer,
+                                vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
+    {
+        GpuFarFrame g;
+        std::memset(&g, 0, sizeof(g));
+        if (farRules.fullDistance > 0)
+        {
+            g.farA[0] = farRules.fullDistance;
+            g.farA[1] = farRules.fadeBand;
+            g.farA[2] = farRules.gamma();
+            g.farA[3] = std::max(farRules.compensationMax, 1.0f);
+            g.farB[0] = farRules.minPixels;
+            g.farB[1] = camera.pixelsPerRadian;
+            g.farB[2] = farRules.viewDistance;
+            g.farB[3] = std::log2(std::max(farRules.levelRatio, 1.0f));
+        }
+        std::memcpy(f.farFrame.getMappedPointer(), &g, sizeof(g));
+    }
+
     const auto& slots = instances.slots();
     ensureHost(f.offsets, slots.size() * 32, storage, "offset table entries");
     {
@@ -598,6 +630,7 @@ void SceneCulling::writeDescriptors(Frame& f, MeshPool& meshes, InstanceBuffer& 
     std::array<vk::DescriptorBufferInfo, bindingCount> infos;
     infos[bViews]        = vk::DescriptorBufferInfo(handle(f.views), 0, sizeof(GpuCullView) * kMaxCullViews);
     infos[bScratchBases] = vk::DescriptorBufferInfo(handle(f.scratchBases), 0, VK_WHOLE_SIZE);
+    infos[bFarFrame]     = vk::DescriptorBufferInfo(handle(f.farFrame), 0, sizeof(GpuFarFrame));
     infos[bChunks]       = vk::DescriptorBufferInfo(handle(f.chunks), 0, VK_WHOLE_SIZE);
     infos[bInstances]    = vk::DescriptorBufferInfo(handle(instances.instanceBuffer()), 0, VK_WHOLE_SIZE);
     infos[bDynamics]     = vk::DescriptorBufferInfo(handle(f.dynamics), 0, VK_WHOLE_SIZE);
@@ -614,9 +647,7 @@ void SceneCulling::writeDescriptors(Frame& f, MeshPool& meshes, InstanceBuffer& 
     infos[bPalette] = vk::DescriptorBufferInfo(handle(meshes.paletteBuffer()), 0, meshes.paletteCount() * 8);
     std::array<vk::WriteDescriptorSet, bindingCount> writes;
     for (uint32_t b = 0; b < bindingCount; ++b)
-        writes[b] = vk::WriteDescriptorSet(
-            f.set, b, 0, 1, b == bViews ? vk::DescriptorType::eUniformBuffer : vk::DescriptorType::eStorageBuffer,
-            nullptr, &infos[b]);
+        writes[b] = vk::WriteDescriptorSet(f.set, b, 0, 1, bindingType(b), nullptr, &infos[b]);
     base->device.updateDescriptorSets(writes, nullptr);
 }
 
@@ -812,6 +843,8 @@ void SceneCulling::readStatistics(uint32_t frameIndex, RenderStatistics& out)
     if (f.stats) std::memcpy(&g, f.stats.getMappedPointer(), sizeof(g));
     for (int i = 0; i < 4; ++i) out.instancesPerLod[i] = g.instancesPerLod[i];
     out.nonEmptyBuckets = g.nonEmptyBuckets;
+    out.farInstances    = g.farInstances;
+    out.farFaded        = g.farFaded;
     for (int v = 0; v < kMaxCascades; ++v)
     {
         out.cascadeInstances[size_t(v)] = g.viewInstances[v + 1];

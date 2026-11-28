@@ -50,6 +50,8 @@ class SAIGA_VULKAN_API MeshPool
         uint32_t order      = 0;  // registration order
         vec3 sphereCenter   = vec3(0, 0, 0);
         float sphereRadius = 0, boundsPadding = 0;
+        // S27a: MeshLods::farCompensate (the mesh record's padding.y)
+        bool farCompensate = false;
         std::vector<Lod> lods;
         uint32_t vertexCount = 0, indexCount = 0;
         // The data until its upload is recorded

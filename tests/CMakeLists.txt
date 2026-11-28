@@ -182,6 +182,8 @@ if (MODULE_VULKAN)
     saiga_test(test_vulkan_shadows.cpp "saiga_vulkan")
     saiga_test(test_vulkan_sync.cpp "saiga_vulkan")
     saiga_test(test_vulkan_local_lights.cpp "saiga_vulkan")
+    # S27a: the far rules of the culling and the instance shaders
+    saiga_test(test_vulkan_far_content.cpp "saiga_vulkan")
     saiga_test(test_vulkan_terrain.cpp "saiga_vulkan")
     saiga_test(test_vulkan_standalone_window.cpp "saiga_vulkan")
 endif ()

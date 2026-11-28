@@ -51,6 +51,8 @@ class SAIGA_VULKAN_API SubAllocatedBuffer
     // The data of the key's range is on the GPU (its upload was recorded): a growth copies it
     void setResident(uint64_t key);
 
+    // S27a: grows to at least capacity elements now (clamped to the limit; nothing when it is large enough)
+    void reserve(uint64_t capacity);
     // Records the copy of a pending growth (outside of a render pass). Returns true if a copy was recorded; the caller
     // makes it visible (transfer write) before later writes to the same ranges.
     bool recordGrowth(vk::CommandBuffer cmd);

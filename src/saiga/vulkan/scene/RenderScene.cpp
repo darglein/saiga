@@ -2865,6 +2865,8 @@ void RenderScene::frameCamera(int width, int height, SceneCamera& c)
     }
     const Vec3 forward = R * Vec3(0, 0, -1);
     c.planes[4]        = Vec4(forward(0), forward(1), forward(2), -double(params.nearPlane));
+    // S27a: the far rules' projected size
+    c.pixelsPerRadian = float(double(height) / (2 * tanY));
 }
 
 void RenderScene::harvestStatistics()
@@ -2909,6 +2911,33 @@ bool RenderScene::takeStatistics(RenderStatistics& out)
 void RenderScene::trackMeshStatistics(const std::vector<MeshId>& meshes)
 {
     culling->setTrackedMeshes(meshes);
+}
+
+void RenderScene::setFarParameters(const FarRenderParameters& parameters)
+{
+    culling->setFarParameters(parameters);
+    instanceBuffer->setCompensationMax(parameters.fullDistance > 0 ? double(parameters.compensationMax) : 1.0,
+                                       *meshPool);
+}
+
+const FarRenderParameters& RenderScene::farParameters() const
+{
+    return culling->farParameters();
+}
+
+uint64_t RenderScene::staticInstanceLimit() const
+{
+    return culling->storageLimit() / sizeof(StaticInstance);
+}
+
+void RenderScene::reserveInstances(uint32_t count)
+{
+    instanceBuffer->reserve(std::min<uint64_t>(count, staticInstanceLimit()));
+}
+
+uint64_t RenderScene::staticInstanceCapacity() const
+{
+    return instanceBuffer->capacity();
 }
 
 const RenderStatistics& RenderScene::statistics()

@@ -1354,3 +1354,39 @@ TEST_F(AtlasTest, TerrainUnderLights)
     RenderFrame();
     EXPECT_EQ(Stats().staticRenders, 11u);
 }
+
+// S27a (review round 1, finding 1 of docs/stages/S27_far_content.plan.md): the shadow atlas's faces apply no far rule.
+// Far-managed pillars (λ 0, V(0) = 15 m): the faces are rendered while the camera is 60 m away (beyond V(0): the main
+// view culls the pillars) and still hold the pillars' shadows when the camera comes near; they are not re-rendered
+// while the camera moves through V(0) (a cached face does not depend on the camera)
+TEST_F(AtlasTest, FarInstancesIgnoreTheCamera)
+{
+    Floor(780);
+    MaterialData m;
+    scene->addMaterial(MaterialId(781), "atlas_far_managed", m);
+    scene->addMesh(MeshId(781), "atlas_far_pillar", pillarLods({2000}), MaterialId(781));
+    StaticInstance a = instanceAt(vec3(2, 1.5f, 0), MeshId(781)), b = instanceAt(vec3(-2, 1.5f, 0), MeshId(781));
+    a.flags = b.flags = uint16_t(kFarManagedFlag | 0);
+    AddSet({a, b});
+    FarRenderParameters rules;
+    rules.fullDistance = 15;
+    rules.minPixels    = 0;
+    scene->setFarParameters(rules);
+    AddLight(ShadowedPoint(vec3(0, 1, 0), 12));
+    const Vec3 away(0, 20, 57);
+    SetCamera(0, away, lookRotation(Vec3(0, 1, 0) - away), 1.2);
+    Capture(2);
+    EXPECT_EQ(Stats().hits, 6u) << "rendered from afar";
+    EXPECT_EQ(scene->statistics().farInstances, 0u) << "beyond V(0) of the main camera";
+    for (const Vec3& eye : {Vec3(0, 14, 20), Vec3(0, 12, 0.01)})
+    {
+        SetCamera(0, eye, lookRotation(Vec3(0, 0, 0) - eye), 1.2);
+        Capture(1);
+        EXPECT_EQ(Stats().staticRenders, 0u) << "still cached";
+    }
+    SetCamera(0, Vec3(0, 12, 0.01), lookRotation(Vec3(0, -1, -0.001)), 1.2);
+    Capture(1);
+    EXPECT_EQ(Stats().staticRenders, 0u);
+    EXPECT_EQ(scene->statistics().farInstances, 2u);
+    ExpectShadowed(BehindPillars({Vec3(1, 0, 0), Vec3(-1, 0, 0)}), Vec3(0, 12, 0.01));
+}

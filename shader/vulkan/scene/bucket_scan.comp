@@ -39,8 +39,8 @@ layout(std430, set = 0, binding = 9) buffer Statistics
     uint instancesPerLod[4];
     uint nonEmptyBuckets;
     uint trackedCount;  // host
-    uint statisticsPad0;
-    uint statisticsPad1;
+    uint farInstances;  // S27a: written by the count pass
+    uint farFaded;
     uint trackedMeshes[maxTrackedMeshes];  // host
     uint trackedPerLod[maxTrackedMeshes * 4u];
     uint viewInstances[16];
