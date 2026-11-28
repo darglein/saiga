@@ -1,6 +1,6 @@
 # S26b: ECS performance
 
-Status: in progress (plan review round 1 applied; baseline measured).
+Status: implemented (plan review round 1, local review round 1 applied).
 
 ## Goal
 
@@ -221,12 +221,15 @@ Found during the implementation (each measured with the local EnTT comparison be
   re-add up to 1.6x EnTT. Without the mask write (an experiment) they dropped to 1.02x and 0.65x: the 32-byte mask in
   the 40-byte `Slot` was a cold cache line per add and remove. The mask is now derived: `has<T>`, `hasId` and `hasAll`
   ask the pools, `entityMask(e)` builds the mask from the registered pools (`pooledIds`), `destroy` walks the registered
-  pools in ascending ID order. `Slot` shrank to 8 bytes. Semantics kept: a component leaves its pool before its
-  destructor runs (the destructor sees `has() == false` for itself and every earlier component, as with the mask bits),
-  and `clearForLoad` detaches every pool (`detachAll`) before it destroys any component (`destroyDetached`), as the mask
-  clear did. The call sites that tested one bit of `entityMask` use `hasId` / `hasAll`.
-- **Paged component storage** (not in the plan): `ComponentPool<T>` keeps its components in pages of 1024 elements,
-  constructed in place. `std::vector` growth moved every component and touched twice the memory; add was 1.6x EnTT
+  pools in ascending ID order. `Slot` shrank to 8 bytes. Semantics kept: in `destroy` a component leaves its pool
+  before its destructor runs (the destructor sees `has() == false` for itself and every earlier component, as with the
+  mask bits), and `clearForLoad` detaches every pool (`detachAll`) before it destroys any component
+  (`destroyDetached`), as the mask clear did; structural changes from a destructor assert during both passes. One
+  visible difference: during `remove<T>` / `removeById` T's own destructor now sees `has<T>() == false` (the mask bit
+  was reset after the removal before; now consistent with `destroy`). The call sites that tested one bit of
+  `entityMask` use `hasId` / `hasAll`.
+- **Paged component storage** (not in the plan): `ComponentPool<T>` keeps its components in pages of 1024 elements
+  (an array of T in a union, constructed in place). `std::vector` growth moved every component and touched twice the memory; add was 1.6x EnTT
   because of it. Views walk the driving pool page by page (contiguous inside a page), so single-component views stay
   faster than EnTT. References now survive pool growth (they still end at a removal, R-STATE-2).
 - **Hot state**: 16 bits (alive bit 0x100 + the 8 flag bits: saves keep any flag byte, so bit 7 cannot be reserved) in a
@@ -250,7 +253,38 @@ Found during the implementation (each measured with the local EnTT comparison be
 
 ## Results
 
-(Filled in when the stage is done; the absolute baseline is committed here first.)
+Measured 2026-11-28 like the baseline (Release without asserts, GCC 15, `taskset -c 2`, the local EnTT harness;
+Saiga's time in ms, in brackets Saiga / EnTT; baseline ratio for comparison):
+
+| Operation | 10^5 ordered | 10^5 shuffled | 10^6 ordered | 10^6 shuffled | baseline ratios |
+|---|---|---|---|---|---|
+| create + 3 adds | 4.55 (0.74x) | 4.76 (0.76x) | 72.5 (0.89x) | 44.0 (0.80x) | 1.30-1.39x |
+| `view<A>` | 0.059 (0.63x) | 0.044 (0.83x) | 1.24 (0.67x) | 1.14 (0.66x) | 3.07-9.77x |
+| `view<A>` flagged | 0.063 (0.46x) | 0.056 (0.27x) | 1.95 (0.73x) | 2.06 (0.50x) | 1.41-3.15x |
+| `view<Transform, A>` | 0.492 (0.61x) | 0.639 (0.69x) | 8.77 (0.80x) | 8.90 (0.83x) | 0.93-1.09x |
+| `view<A, B, C>` | 0.245 (0.63x) | 0.632 (0.60x) | 4.19 (0.82x) | 24.7 (0.70x) | 0.79-1.02x |
+| random `get` | 0.503 (0.68x) | 0.426 (0.63x) | 20.9 (0.69x) | 19.5 (0.69x) | 0.73-0.83x |
+| remove + re-add on half | 0.333 (0.53x) | 0.439 (0.63x) | 4.39 (0.63x) | 6.78 (0.63x) | 0.78-1.52x |
+| destroy | 2.10 (0.55x) | 2.34 (0.58x) | 22.0 (0.55x) | 31.5 (0.50x) | 1.72-3.02x |
+
+(The load average was ~6 during this run; the ratios are from alternating repetitions. Absolute numbers of the
+in-repo full benchmark: `SAIGA_ECS_BENCHMARK=full`.)
+
+World level: idle `World::step` 0.437 -> 0.002 ms (10^5), 12.75 -> 0.012 ms (10^6); a step moving every entity
+1.63 -> 1.52 ms (10^5), 36.4 -> 32.8 ms (10^6); `World::create` + 3 adds 13.3 -> 11.3 ms / 151.5 -> 128 ms;
+`World::destroy` 33.7 -> 13.2 ms / 341 -> 132 ms.
+
+In-repo benchmarks, `master` -> S26b (Release, pinned, the same session):
+- `test_engine_ecs_benchmark` (default): create 13.5 -> 8.3 ms, `view<1>` 0.35 -> 0.10, destroy 11.8 -> 2.1, idle step
+  0.55 -> 0.003 ms, moving step 2.08 -> 1.41, spatial grid step 2.30 -> 1.63, game objects 0.087 -> 0.056 ms, load of
+  10^5 entities 117 -> 75 ms. The cold single-run `view<3>` reads 0.32 -> 0.37-0.41 ms (its warm median is faster:
+  0.259 -> 0.204 ms in the harness, 0.208 ms in the full mode).
+- `SAIGA_STREAMING_BENCHMARK=full`: step median 3.08 -> 1.66 ms (p95 4.09 -> 2.89), identical counters.
+- `SAIGA_SAVE_BENCHMARK=full`: unchanged within the run-to-run spread (save() 22-23 ms, reload step 81-104 ms).
+
+Done-when: every named operation is at or below 0.89x EnTT (target 1.1x; `view<Transform, A>` target 1.0x), the idle
+step with 10^5 entities is ~200x faster (target 5x). All CI tests pass; the four games' scenarios pass in Release and
+in the asserts build (the per-step `checkDerivedState`).
 
 ## Files
 

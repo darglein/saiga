@@ -164,11 +164,19 @@ struct Reference
     }
 };
 
+// The entity indices a view visits; an entity whose component references are not the registry's (a wrong dense
+// position or page) is reported as kWrongComponent
+constexpr uint32_t kWrongComponent = 0xFFFFFFFFu;
 template <class... C>
-std::vector<uint32_t> order(View<C...>&& view)
+std::vector<uint32_t> order(Registry& r, View<C...>&& view)
 {
     std::vector<uint32_t> out;
-    view.each([&](Entity e, C&...) { out.push_back(e.index); });
+    view.each(
+        [&](Entity e, C&... c)
+        {
+            const bool same = ((&c == &r.read<std::remove_cv_t<C>>(e)) && ...);
+            out.push_back(same ? e.index : kWrongComponent);
+        });
     return out;
 }
 
@@ -191,7 +199,7 @@ TEST(EcsStorage, DestroyRunsDestructorsInIdOrder)
     r.registerComponent<Recorder<3>>();
     const Entity other = r.create();
     const Entity e     = r.create();
-    // Added in another order than the IDs; the other entity sits in front of e in every pool (swap-and-pop moves)
+    // Added in another order than the IDs (pools 1 and 200 also hold the other entity)
     r.add<Recorder<0>>(other);
     r.add<Recorder<3>>(other);
     r.add<Recorder<3>>(e);
@@ -318,31 +326,67 @@ TEST(EcsStorage, ViewOrderMatchesReference)
         std::advance(it, int(rng.range(0, int(ref.alive.size()) - 1)));
         return it->second;
     };
+    JobPool jobs(2);
+    r.setJobPool(&jobs);
     auto check = [&](int op)
     {
         SCOPED_TRACE("operation " + std::to_string(op));
         std::string error;
         ASSERT_TRUE(r.checkDerivedState(&error)) << error;
-        EXPECT_EQ(order(r.view<Health>()), ref.view({&ref.health}, 0));
-        EXPECT_EQ(order(r.view<const Velocity>()), ref.view({&ref.velocity}, 0));
-        EXPECT_EQ((order(r.view<Health, const Velocity>())), ref.view({&ref.health, &ref.velocity}, 0));
-        EXPECT_EQ((order(r.view<const Tag, Health>())), ref.view({&ref.tag, &ref.health}, 0));
-        EXPECT_EQ((order(r.view<Health, Velocity, Tag>())), ref.view({&ref.health, &ref.velocity, &ref.tag}, 0));
-        EXPECT_EQ((order(r.view<Transform, const Velocity>())), ref.view({&ref.velocity}, 0));
-        EXPECT_EQ(order(r.view<Transform>()), ref.slotView(0));
-        EXPECT_EQ(order(r.view<const Transform>(Registry::kSimulated)), ref.slotView(Registry::kSimulated));
-        EXPECT_EQ(order(r.view<Health>(Registry::kSimulated)), ref.view({&ref.health}, Registry::kSimulated));
-        EXPECT_EQ((order(r.view<Health, const Tag>(4))), ref.view({&ref.health, &ref.tag}, 4));
-        EXPECT_EQ(order(r.ownedView<Health>(0, owners, 1)), ref.view({&ref.health}, 0, &owners.owners, 1));
-        EXPECT_EQ(order(r.ownedView<Transform>(Registry::kSimulated, owners, 0)).size(),
-                  [&]()
-                  {
-                      size_t n = 0;
-                      for (uint32_t i : ref.slotView(Registry::kSimulated))
-                          n += (i < owners.owners.size() ? owners.owners[i] : 0) == 0 ? 1 : 0;
-                      return n;
-                  }());
+        EXPECT_EQ(order(r, r.view<Health>()), ref.view({&ref.health}, 0));
+        EXPECT_EQ(order(r, r.view<const Velocity>()), ref.view({&ref.velocity}, 0));
+        EXPECT_EQ((order(r, r.view<Health, const Velocity>())), ref.view({&ref.health, &ref.velocity}, 0));
+        EXPECT_EQ((order(r, r.view<const Tag, Health>())), ref.view({&ref.tag, &ref.health}, 0));
+        EXPECT_EQ((order(r, r.view<Health, Velocity, Tag>())), ref.view({&ref.health, &ref.velocity, &ref.tag}, 0));
+        EXPECT_EQ((order(r, r.view<Transform, const Velocity>())), ref.view({&ref.velocity}, 0));
+        EXPECT_EQ(order(r, r.view<Transform>()), ref.slotView(0));
+        EXPECT_EQ(order(r, r.view<const Transform>(Registry::kSimulated)), ref.slotView(Registry::kSimulated));
+        EXPECT_EQ(order(r, r.view<Health>(Registry::kSimulated)), ref.view({&ref.health}, Registry::kSimulated));
+        EXPECT_EQ((order(r, r.view<Health, const Tag>(4))), ref.view({&ref.health, &ref.tag}, 4));
+        EXPECT_EQ(order(r, r.ownedView<Health>(0, owners, 1)), ref.view({&ref.health}, 0, &owners.owners, 1));
+        std::vector<uint32_t> ownedSlots;
+        for (uint32_t i : ref.slotView(Registry::kSimulated))
+            if ((i < owners.owners.size() ? owners.owners[i] : 0) == 0) ownedSlots.push_back(i);
+        EXPECT_EQ(order(r, r.ownedView<Transform>(Registry::kSimulated, owners, 0)), ownedSlots);
+        // parallelEach with chunks that start inside a data page: the same entities with the registry's components
+        std::vector<uint8_t> visited(r.slotCount(), 0);
+        r.view<const Health, const Velocity>().parallelEach(
+            [&](Entity e, const Health& h, const Velocity& v)
+            {
+                const bool same  = &h == &r.read<Health>(e) && &v == &r.read<Velocity>(e);
+                visited[e.index] = same ? 1 : 2;
+            },
+            100);
+        std::vector<uint32_t> parallel;
+        for (uint32_t i = 0; i < r.slotCount(); ++i)
+        {
+            EXPECT_NE(visited[i], 2) << i;
+            if (visited[i]) parallel.push_back(i);
+        }
+        std::vector<uint32_t> expected = ref.view({&ref.health, &ref.velocity}, 0);
+        std::sort(expected.begin(), expected.end());
+        EXPECT_EQ(parallel, expected);
     };
+    // Pools larger than a data page (1024 components): the views cross page borders
+    for (int i = 0; i < 2600; ++i)
+    {
+        const Entity e     = r.create();
+        ref.alive[e.index] = e;
+        ref.flags[e.index] = Registry::kSimulated;
+        r.add<Health>(e, double(i));
+        ref.health.add(e.index);
+        if (i % 3 != 0)
+        {
+            r.add<Velocity>(e);
+            ref.velocity.add(e.index);
+        }
+        if (i % 2 == 0)
+        {
+            r.add<Tag>(e);
+            ref.tag.add(e.index);
+        }
+    }
+    check(-2);
     for (int op = 0; op < 2500; ++op)
     {
         const int kind = int(rng.range(0, 9));
@@ -414,10 +458,11 @@ TEST(EcsStorage, ViewOrderMatchesReference)
             owners.owners.assign(r.slotCount(), 0);
             for (auto& o : owners.owners) o = uint8_t(int(rng.range(0, 1)));
         }
-        if (op % 5 == 0) check(op);
+        if (op % 50 == 0) check(op);
         if (HasFailure()) return;
     }
     check(-1);
+    r.setJobPool(nullptr);
 }
 
 namespace
@@ -567,6 +612,30 @@ TEST(EcsStorage, CheckReportsAnUnmarkedWrite)
     EXPECT_NE(error.find("not marked"), std::string::npos) << error;
     r.get<Transform>(e);  // marked again
     EXPECT_TRUE(r.checkDerivedState(&error)) << error;
+}
+
+// A load replaces every Transform (restoreSlots) and marks all of them changed: the first step after it lists every
+// entity, the consistency check of the step passes
+TEST(EcsStorage, LoadMarksEveryTransform)
+{
+    WorldSetup setup;
+    setup.components = registerModel;
+    World w(setup);
+    for (int i = 0; i < 300; ++i) w.get<Transform>(w.create()).setPosition(Vec3(i, 0, 0));
+    w.step(3);
+    const std::vector<uint8_t> blob = w.save();
+    World loaded(setup);
+    loaded.step(2);
+    ASSERT_TRUE(loaded.tryLoad(blob).ok());
+    std::string error;
+    EXPECT_TRUE(loaded.registry().checkDerivedState(&error)) << error;
+    loaded.step();
+    std::vector<uint32_t> all;
+    for (uint32_t i = 1; i < loaded.registry().slotCount(); ++i)
+        if (loaded.registry().aliveAt(i).valid()) all.push_back(i);
+    EXPECT_EQ(loaded.changedTransforms(), all);
+    loaded.step(2);
+    EXPECT_TRUE(loaded.changedTransforms().empty());
 }
 
 // The World: an idle step does no per-entity work and keeps the changed list empty; a moved entity is listed in this

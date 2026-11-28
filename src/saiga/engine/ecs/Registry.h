@@ -476,7 +476,9 @@ bool Registry::has(Entity e) const
         SAIGA_ASSERT(infos[T::id].name == T::name || std::strcmp(infos[T::id].name, T::name) == 0,
                      std::string("component ID ") + std::to_string(int(T::id)) + " is registered as " +
                          infos[T::id].name + ", not " + T::name);
-        return pools[T::id]->has(e.index);
+        // A null pool (not registered) only in builds without asserts, or while the registry is destroyed
+        const PoolBase* p = pools[T::id].get();
+        return p && p->has(e.index);
     }
 }
 

@@ -313,10 +313,14 @@ void Registry::clearForLoad()
     SAIGA_ASSERT(reservedSlots == 0, "load with reserved entities (inside a step)");
     // The memberships of every pool first (a component destructor that asks has() sees a consistent state: nothing),
     // then the components, then the slots
+    // Structural changes from a component destructor assert meanwhile (as during destroy): an add between the two
+    // passes would construct over a detached component
+    destroying = true;
     for (auto& p : pools)
         if (p) p->detachAll();
     for (auto& p : pools)
         if (p) p->destroyDetached();
+    destroying = false;
     slots.clear();
     transforms.clear();
     hot.clear();

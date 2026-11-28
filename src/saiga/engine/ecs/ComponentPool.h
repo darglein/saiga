@@ -169,10 +169,19 @@ class ComponentPool final : public PoolBase
    public:
     // The components live in pages of kDataPageSize elements, constructed in place (S26b): growing never moves or
     // copies the existing components (a std::vector's growth moved all of them)
+    // An array of T in a union: its elements are not constructed with the page (emplace constructs them in place,
+    // remove and destroyDetached destroy them), and pointers to them are array element pointers
     struct DataPage
     {
-        alignas(T) unsigned char bytes[sizeof(T) * kDataPageSize];
-        T* element(uint32_t i) { return std::launder(reinterpret_cast<T*>(bytes + size_t(i) * sizeof(T))); }
+        DataPage() {}
+        ~DataPage() {}
+        DataPage(const DataPage&)            = delete;
+        DataPage& operator=(const DataPage&) = delete;
+        union
+        {
+            T items[kDataPageSize];
+        };
+        T* element(uint32_t i) { return &items[i]; }
     };
 
     ComponentPool() : PoolBase(T::id, T::name, sizeof(T), typeid(T)) {}
@@ -183,6 +192,7 @@ class ComponentPool final : public PoolBase
     T& emplace(Entity e, A&&... args)
     {
         SAIGA_ASSERT(!has(e.index));
+        SAIGA_ASSERT(detached == 0, std::string("add of ") + name + " between detachAll and destroyDetached");
         // The sparse page, the entity array and the data page are prepared first; the construction is the commit
         // point. It has no effect if it throws (bad_alloc or the constructor), so data, entities and the sparse pages
         // stay consistent. The arguments may refer to another component of this pool (add<Health>(b, read<Health>(a))):
@@ -272,6 +282,7 @@ class ComponentPool final : public PoolBase
     void commitStage(StagedValues& stage, const std::vector<int64_t>& generation) override
     {
         auto& s = static_cast<StagedOf<T>&>(stage);
+        SAIGA_ASSERT(detached == 0, std::string("commitStage of ") + name + " between detachAll and destroyDetached");
         // Every allocation before the first commit: the data pages and the entity array for all staged values
         entities.reserve(entities.size() + s.values.size());
         if (!s.values.empty()) ensureDataPage(uint32_t(entities.size() + s.values.size() - 1));
