@@ -17,9 +17,11 @@
 #include "saiga/vulkan/scene/ImpostorFile.h"
 #include "saiga/vulkan/scene/PrototypeWorld.h"
 #include "saiga/vulkan/scene/RenderScene.h"
+#include "saiga/vulkan/scene/ShadowPipelineTable.h"
 
 #include <algorithm>
 #include <cmath>
+#include <iostream>
 #include <map>
 #include <random>
 
@@ -859,13 +861,14 @@ TEST_F(ImpostorShadowTest, CasterInFarCascade)
     const RenderStatistics rs = newestStatistics(*scene);
     EXPECT_EQ(rs.instancesPerLod[kImpostorLod], 1u);
     const int a = ShadowedPixels(mesh), b = ShadowedPixels(oct);
+    std::cout << "far cascade: shadowed pixels mesh " << a << ", impostor " << b << std::endl;
     ASSERT_GT(a, 30);
     EXPECT_NEAR(double(b), double(a), 0.1 * a) << "mesh " << a << ", impostor " << b;
 }
 
 // The shadow atlas (H15): a point light 12 m from a tower, beyond its impostor's switch distance (8 m by the light's
-// distance; the atlas faces apply no far rule), casts its impostor into the atlas: the dark floor pixels within 15 % of
-// the mesh's
+// distance; the atlas faces apply no far rule), casts its impostor into the atlas: the pixels it darkens within 15 % of
+// the mesh's; without the impostor class's shadow entry the shadow is gone
 TEST_F(ImpostorShadowTest, AtlasFaceCaster)
 {
     LightingParameters p = scene->lightingParameters();
@@ -902,18 +905,29 @@ TEST_F(ImpostorShadowTest, AtlasFaceCaster)
     light.castShadows = true;
     scene->addLight(ChunkId(), light);
     LookAt(Vec3(4, 0, 0), Vec3(0, 1, 0.001), 30, 1.0);
-    // The dark pixels of the floor behind the tower (x > 1) within the light's lit area
-    auto dark = [](const TemplatedImage<ucvec4>& img)
+    // The pixels darkened by the caster: darker than in the frame without it by a third
+    const TemplatedImage<ucvec4> none = Capture(3);
+    auto shadowed                     = [&](const TemplatedImage<ucvec4>& img)
     {
         int n = 0;
         for (int y = 0; y < img.h; ++y)
-            for (int x = img.w / 2; x < img.w; ++x) n += int(img(y, x)(0)) + img(y, x)(1) + img(y, x)(2) < 30;
+            for (int x = 0; x < img.w; ++x)
+            {
+                const int lit = int(none(y, x)(0)) + none(y, x)(1) + none(y, x)(2);
+                const int v   = int(img(y, x)(0)) + img(y, x)(1) + img(y, x)(2);
+                n += lit > 60 && v * 3 < lit * 2;
+            }
         return n;
     };
-    const int a = dark(CaptureOne(81, 3));
-    const int b = dark(CaptureOne(82, 3));
+    const int a = shadowed(CaptureOne(81, 3));
+    const int b = shadowed(CaptureOne(82, 3));
+    std::cout << "atlas face: shadowed pixels mesh " << a << ", impostor " << b << std::endl;
     ASSERT_GT(a, 50);
     EXPECT_NEAR(double(b), double(a), 0.15 * a) << "mesh " << a << ", impostor " << b;
+    // The shadow is the impostor's: without its class's entry nothing casts (the instance is the impostor LOD); the
+    // tower's own pixels remain (about a fifth of the count)
+    scene->shadowPipelines().setEntry(impostorOctahedralClass, std::nullopt);
+    EXPECT_LT(shadowed(CaptureOne(82, 3)), a / 4);
 }
 
 namespace
