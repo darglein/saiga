@@ -275,11 +275,62 @@ bool ContentCache::inFlight(const ChunkKey& key) const
     return running.count(key) != 0;
 }
 
+std::shared_ptr<const FarBase> ContentCache::findFar(uint64_t key)
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    auto it = farBases.find(key);
+    if (it == farBases.end()) return nullptr;
+    statistics.farHits++;
+    farLru.splice(farLru.begin(), farLru, it->second.lru);
+    return it->second.base;
+}
+
+std::shared_ptr<const FarBase> ContentCache::insertFar(std::shared_ptr<const FarBase> base)
+{
+    SAIGA_ASSERT(base, "ContentCache::insertFar: null");
+    std::lock_guard<std::mutex> lock(mutex);
+    auto it = farBases.find(base->key);
+    if (it != farBases.end()) return it->second.base;
+    FarEntry e;
+    e.bytes = sizeof(FarBase) + base->instances.size() * sizeof(TierOneInstance) + base->versions.size() * 2 +
+              base->chunkFirst.size() * 4;
+    farLru.push_front(base->key);
+    e.lru  = farLru.begin();
+    e.base = std::move(base);
+    statistics.farBytes += e.bytes;
+    statistics.farInserts++;
+    std::shared_ptr<const FarBase> result = e.base;
+    farBases.emplace(result->key, std::move(e));
+    // Keep at least the newest entry
+    while (statistics.farBytes > farBudgetBytes && farLru.size() > 1)
+    {
+        auto old = farBases.find(farLru.back());
+        statistics.farBytes -= old->second.bytes;
+        farBases.erase(old);
+        farLru.pop_back();
+        statistics.farEvictions++;
+    }
+    return result;
+}
+
+void ContentCache::setFarBudget(size_t bytes)
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    farBudgetBytes = bytes;
+}
+
+size_t ContentCache::farBudget() const
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    return farBudgetBytes;
+}
+
 ContentCache::Stats ContentCache::stats() const
 {
     std::lock_guard<std::mutex> lock(mutex);
-    Stats s   = statistics;
-    s.entries = bases.size() + placements.size();
+    Stats s      = statistics;
+    s.entries    = bases.size() + placements.size();
+    s.farEntries = farBases.size();
     return s;
 }
 

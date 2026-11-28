@@ -25,7 +25,8 @@
 //   foothills down the continent to the sea, join other rivers, stop before a range or end in a lake in a basin; more
 //   lakes on a 4 km grid in the lowlands).
 // - Slots: spruce and broadleaf (TombstoneOnEdit) share an 8 m jittered grid (one species per cell by the biome's
-//   density), rock (ReSnapOnEdit) on a 32 m grid; keptCount halves per level.
+//   density), rock (ReSnapOnEdit) on a 32 m grid; v1's counters are row-major, so keptCount
+//   keeps every candidate at every far level (S27a).
 // - Grass: from the natural heights on a 4 m lattice (height above the sea, below 700 m, slope), the density by biome.
 // - Sites (prefab "ruin", an 80 m footprint): the fixed ruin (key 1) in front of the demo's screenshot point (its
 //   ground is checked in every build), grid ruins (keys 100 + cell) on a 2 km grid over the whole space where the
@@ -84,10 +85,8 @@ class OverworldGenerator final : public Engine::Generator
     bool candidate(uint16_t version, const Engine::WorldPlan& plan, ChunkId chunk, uint32_t slot, uint32_t counter,
                    Engine::Candidate& out) const override;
     uint32_t candidatesPerChunk(uint32_t slot) const override { return slot == Rock ? 64 : 1024; }
-    uint32_t keptCount(uint32_t slot, int level) const override
-    {
-        return level >= 16 ? 0 : candidatesPerChunk(slot) >> level;
-    }
+    // v1's counters are row-major (S27a, H2): every far level keeps the whole chunk (a row prefix is no even subset)
+    uint32_t keptCount(uint16_t, uint32_t slot, int) const override { return candidatesPerChunk(slot); }
     void grassMask(uint16_t version, const Engine::WorldPlan& plan, ChunkId chunk,
                    Engine::GrassMask& out) const override;
 

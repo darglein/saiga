@@ -268,6 +268,10 @@ class SAIGA_ENGINE_API EngineApp
     void engineTab();
     // The Engine tab's Streaming section (S24)
     void streamingSection();
+    // S27a: the Engine tab's Far content section and its overlay (the installed far nodes' squares, by level)
+    void farContentSection();
+    void drawFarNodeBounds();
+    bool farNodeBounds = false;
     void barSummary(float width);
     // Pauses or resumes the world between steps (the Pause key, the buttons)
     void togglePause();

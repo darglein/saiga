@@ -10,6 +10,7 @@
 #include "saiga/engine/components/Player.h"
 #include "saiga/engine/content/ChunkRecords.h"
 #include "saiga/engine/content/ContentConvert.h"
+#include "saiga/engine/content/FarContentSystem.h"
 #include "saiga/engine/content/GenerationPipeline.h"
 #include "saiga/engine/content/Tombstones.h"
 #include "saiga/engine/core/Log.h"
@@ -39,7 +40,7 @@ double chunkDistance(const ChunkId& c, const Vec3& p)
 }
 }  // namespace
 
-ContentRenderSystem::ContentRenderSystem(World& world) : w(world) {}
+ContentRenderSystem::ContentRenderSystem(World& world) : w(world), contentMeshes(world) {}
 
 ContentRenderSystem::~ContentRenderSystem() = default;
 
@@ -103,18 +104,6 @@ void ContentRenderSystem::chunksAround(SpaceId space, const Vec3& centre, double
         }
 }
 
-Vulkan::MeshId ContentRenderSystem::meshOf(const std::string& generator, uint32_t slot, const std::string& mesh)
-{
-    const Vulkan::MeshId id = mesh.empty() ? Vulkan::MeshId(0) : w.findMesh(mesh);
-    if (id == 0 && loggedMeshes.insert({generator, slot, mesh}).second)
-    {
-        statistics.unknownMeshes++;
-        SAIGA_LOG("content", "generator '%s' slot %u: the mesh \"%s\" is not registered (its instances are not drawn)",
-                  generator.c_str(), slot, mesh.c_str());
-    }
-    return id;
-}
-
 std::vector<Vulkan::StaticInstance> ContentRenderSystem::buildInstances(const ChunkId& chunk, uint16_t version,
                                                                         std::vector<InstanceKey>* keys)
 {
@@ -155,7 +144,7 @@ std::vector<Vulkan::StaticInstance> ContentRenderSystem::buildFromPlacement(cons
             const std::string mesh    = t.meshSlot < slot.meshes.size() ? slot.meshes[t.meshSlot] : std::string();
             // Exact in float: |x|, |z| < 2^16 in 1/256 m, |y| <= 2^23 height units
             add(float(t.x) / 256.0f, float(t.y) / 1024.0f, float(t.z) / 256.0f, t.yaw, float(contentScale(t.scale)),
-                meshOf(g.generatorName, t.key.generatorSlot, mesh), t.key);
+                contentMeshes.meshOf(g.generatorName, t.key.generatorSlot, mesh), t.key);
         }
     for (uint32_t i = 0; i < uint32_t(statics.size()); ++i)
     {
@@ -165,8 +154,9 @@ std::vector<Vulkan::StaticInstance> ContentRenderSystem::buildFromPlacement(cons
         k.counter        = i;
         const int64_t lx = p.x - int64_t(chunk.x) * 65536, lz = p.z - int64_t(chunk.z) * 65536;
         add(float(lx) / 256.0f, float(p.y) / 1024.0f, float(lz) / 256.0f, p.yaw, 1.0f,
-            meshOf(g.generatorName, 255, p.mesh), k);
+            contentMeshes.meshOf(g.generatorName, 255, p.mesh), k);
     }
+    statistics.unknownMeshes = contentMeshes.unknownMeshes();
     return out;
 }
 
@@ -351,6 +341,12 @@ bool ContentRenderSystem::viewUpdate(SpaceId space, const Vec3& camera, bool com
     statistics.passes++;
     haveViewSpace = true;
     viewSpace     = space;
+    // S27a: a space with far content is drawn by the far system (its level-0 nodes): no sets
+    if (w.farContent().servesSpace(space))
+    {
+        removeFar({});
+        return true;
+    }
     // D5: the sets of other spaces go on a switch
     removeFar({{space, camera}});
     drainResnaps();
@@ -543,7 +539,7 @@ void ContentRenderSystem::drainResnaps()
 
 double ContentRenderSystem::readiness(SpaceId space, const Vec3& camera, double radius) const
 {
-    if (config.centres != ContentCentres::View || !sink) return 1;
+    if (config.centres != ContentCentres::View || !sink || w.farContent().servesSpace(space)) return 1;
     std::set<ChunkId> desired;
     chunksAround(space, camera, std::min(radius, fullRadius(space)), desired);
     if (desired.empty()) return 1;

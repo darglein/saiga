@@ -34,6 +34,12 @@ struct ChunkInputs
     bool openWorld = true;
 };
 
+// The base spacing of the chunk heights: 1 m or 2 m (a template's baseSpacing 1, else 2)
+inline int32_t chunkSpacing(const ChunkInputs& in)
+{
+    return in.plan->space.baseSpacing == 1 ? 1 : 2;
+}
+
 SAIGA_ENGINE_API ChunkBase generateChunkBase(const ChunkInputs& in, const ChunkId& chunk);
 // stamps / statics: the hashes of the chunk's plan lists (they enter the total)
 SAIGA_ENGINE_API ChunkPlacement generateChunkPlacement(const ChunkInputs& in, const ChunkBase& base,

@@ -32,7 +32,7 @@ class SAIGA_ENGINE_API AuthoredSpaceGenerator final : public Generator
     int32_t height(uint16_t, const WorldPlan&, int64_t, int64_t) const override { return 0; }
     bool candidate(uint16_t, const WorldPlan&, ChunkId, uint32_t, uint32_t, Candidate&) const override { return false; }
     uint32_t candidatesPerChunk(uint32_t) const override { return 0; }
-    uint32_t keptCount(uint32_t, int) const override { return 0; }
+    uint32_t keptCount(uint16_t, uint32_t, int) const override { return 0; }
     void grassMask(uint16_t version, const WorldPlan& plan, ChunkId chunk, GrassMask& out) const override;
 
    private:

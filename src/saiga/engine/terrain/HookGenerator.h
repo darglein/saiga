@@ -45,7 +45,7 @@ class SAIGA_ENGINE_API HookGenerator final : public Generator
     int32_t height(uint16_t version, const WorldPlan& plan, int64_t x, int64_t z) const override;
     bool candidate(uint16_t, const WorldPlan&, ChunkId, uint32_t, uint32_t, Candidate&) const override { return false; }
     uint32_t candidatesPerChunk(uint32_t) const override { return 0; }
-    uint32_t keptCount(uint32_t, int) const override { return 0; }
+    uint32_t keptCount(uint16_t, uint32_t, int) const override { return 0; }
     void grassMask(uint16_t version, const WorldPlan& plan, ChunkId chunk, GrassMask& out) const override;
 
     // The rule in Q16 / height units (rounded; the terrain uses grassRule()'s exact thresholds for legacy spaces)

@@ -87,6 +87,11 @@ const std::vector<Operation>& operationTable()
         {"chunk_info", false, {"space", "chunk", "position"}},
         {"list_sites", false, {"space", "near", "limit", "after"}},
         {"streaming_status", false, {"space", "chunks", "limit", "after"}},
+        {"far_content",
+         false,
+         {"enabled", "full_distance", "level_ratio", "view_distance", "hysteresis", "nodes_per_update",
+          "resnaps_per_update", "install_bytes_per_update", "max_resident_instances", "complete_with_view", "fade_band",
+          "compensation_strength", "compensation_reference_keep", "compensation_max", "min_pixels"}},
         {"save_status", false, {}},
         {"load_snapshot", true, {"name", "paused"}},
         {"export_snapshot", true, {"name", "file", "overwrite"}},
@@ -586,6 +591,7 @@ ApiResult WorldApi::run(const std::string& operation, const Json& args)
     if (operation == "chunk_info") return chunkInfo(args);
     if (operation == "list_sites") return listSites(args);
     if (operation == "streaming_status") return streamingStatus(args);
+    if (operation == "far_content") return farContent(args);
     if (operation == "save_status") return saveStatus(args);
     if (operation == "commit_save") return commitSave(args);
     if (operation == "request_arrival") return requestArrival(args);
@@ -1885,6 +1891,129 @@ ApiResult WorldApi::commitSave(const Json&)
     const uint64_t c = w->commit();
     if (c == 0) return ApiResult::failure("commit_save: the commit was refused");
     return ApiResult::success(Json::object{{"commit", double(c)}, {"deferred", false}});
+}
+
+ApiResult WorldApi::farContent(const Json& a)
+{
+    // S27a: the optional arguments set FarContentSettings fields (range-checked by name; the far system checks them
+    // again); then the settings and the statistics
+    FarContentSettings s = w->farContent().settings();
+    std::string error;
+    auto number = [&](const char* key, double lo, double hi, bool openLo, double& out)
+    {
+        const Json& j = a[key];
+        if (j.is_null()) return true;
+        const double d = j.number_value();
+        if (!j.is_number() || !std::isfinite(d) || (openLo ? !(d > lo) : !(d >= lo)) || !(d <= hi))
+        {
+            error = std::string(key) + ": a number in " + (openLo ? "(" : "[") + std::to_string(lo) + ", " +
+                    std::to_string(hi) + "]";
+            return false;
+        }
+        out = d;
+        return true;
+    };
+    auto numberF = [&](const char* key, double lo, double hi, bool openLo, float& out)
+    {
+        double d = out;
+        if (!number(key, lo, hi, openLo, d)) return false;
+        out = float(d);
+        return true;
+    };
+    int64_t nodes = s.nodesPerUpdate, resnaps = s.resnapsPerUpdate, installBytes = int64_t(s.installBytesPerUpdate),
+            maxResident = int64_t(s.maxResidentInstances);
+    if (!boolArg(a, "enabled", s.enabled, s.enabled, error) ||
+        !number("full_distance", 0, 1e6, false, s.fullDistance) || !number("level_ratio", 1, 2, true, s.levelRatio) ||
+        !number("view_distance", 0, 1e7, true, s.viewDistance) || !number("hysteresis", 0, 1, false, s.hysteresis) ||
+        !intArg(a, "nodes_per_update", 1, 100000, nodes, nodes, error) ||
+        !intArg(a, "resnaps_per_update", 1, int64_t(1) << 30, resnaps, resnaps, error) ||
+        !intArg(a, "install_bytes_per_update", 1, int64_t(1) << 40, installBytes, installBytes, error) ||
+        !intArg(a, "max_resident_instances", 1, int64_t(1) << 32, maxResident, maxResident, error) ||
+        !boolArg(a, "complete_with_view", s.completeWithView, s.completeWithView, error) ||
+        !numberF("fade_band", 0, 1, false, s.render.fadeBand) ||
+        !numberF("compensation_strength", 0, 100, false, s.render.compensationStrength) ||
+        !numberF("compensation_reference_keep", 0, 1, true, s.render.compensationReferenceKeep) ||
+        !numberF("compensation_max", 1, 100, false, s.render.compensationMax) ||
+        !numberF("min_pixels", 0, 1000, false, s.render.minPixels))
+        return ApiResult::failure(error);
+    s.nodesPerUpdate        = int(nodes);
+    s.resnapsPerUpdate      = int(resnaps);
+    s.installBytesPerUpdate = size_t(installBytes);
+    s.maxResidentInstances  = size_t(maxResident);
+    bool changed            = false;
+    for (const auto& kv : a.object_items()) changed = changed || !kv.second.is_null();
+    if (changed)
+    {
+        if (w->inStep()) return ApiResult::failure("far_content: settings change between steps only");
+        w->setFarContentSettings(s);
+    }
+    const FarContentSystem& f       = w->farContent();
+    const FarContentSystem::Stats t = f.stats();
+    Json::array levels;
+    for (int l = 0; l < kMaxFarLevels; ++l) levels.push_back(double(t.nodesPerLevel[size_t(l)]));
+    Json::array spaces;
+    for (size_t i = 0; i < w->spaceCount(); ++i)
+    {
+        const SpaceTemplate& st = w->spaceTemplate(SpaceId(i));
+        if (st.farLevels <= 0) continue;
+        spaces.push_back(Json::object{{"space", double(i)},
+                                      {"name", st.name},
+                                      {"far_levels", st.farLevels},
+                                      {"served", f.servesSpace(SpaceId(i))},
+                                      {"full_distance", f.fullDistance(SpaceId(i))}});
+    }
+    Json::object o{
+        {"changed", changed},
+        {"settings", Json::object{{"enabled", s.enabled},
+                                  {"full_distance", s.fullDistance},
+                                  {"level_ratio", s.levelRatio},
+                                  {"view_distance", s.viewDistance},
+                                  {"hysteresis", s.hysteresis},
+                                  {"nodes_per_update", s.nodesPerUpdate},
+                                  {"resnaps_per_update", s.resnapsPerUpdate},
+                                  {"install_bytes_per_update", double(s.installBytesPerUpdate)},
+                                  {"max_resident_instances", double(s.maxResidentInstances)},
+                                  {"complete_with_view", s.completeWithView},
+                                  {"fade_band", double(s.render.fadeBand)},
+                                  {"compensation_strength", double(s.render.compensationStrength)},
+                                  {"compensation_reference_keep", double(s.render.compensationReferenceKeep)},
+                                  {"compensation_max", double(s.render.compensationMax)},
+                                  {"min_pixels", double(s.render.minPixels)}}},
+        {"spaces", spaces},
+        {"effective_cap", double(f.effectiveCap())},
+        {"pending", f.pendingRequests()},
+        {"stats", Json::object{{"nodes_per_level", levels},
+                               {"resident_instances", double(t.residentInstances)},
+                               {"desired_nodes", double(t.desiredNodes)},
+                               {"updates", double(t.updates)},
+                               {"requests", double(t.requests)},
+                               {"builds", double(t.builds)},
+                               {"memory_hits", double(t.memoryHits)},
+                               {"disk_hits", double(t.diskHits)},
+                               {"results_dropped", double(t.resultsDropped)},
+                               {"installs", double(t.installs)},
+                               {"removals", double(t.removals)},
+                               {"swaps", double(t.swaps)},
+                               {"late_swaps", double(t.lateSwaps)},
+                               {"rebuilds", double(t.rebuilds)},
+                               {"cap_limited", double(t.capLimited)},
+                               {"tombstones_hidden", double(t.tombstonesHidden)},
+                               {"instances_restored", double(t.instancesRestored)},
+                               {"resnapped", double(t.resnapped)},
+                               {"max_pending", t.maxPending},
+                               {"build_ms", t.buildMs}}}};
+    if (const FarCache* c = f.diskCache())
+    {
+        const FarCache::Stats d = c->stats();
+        o["disk"]               = Json::object{{"enabled", c->enabled()},
+                                               {"hits", double(d.hits)},
+                                               {"misses", double(d.misses)},
+                                               {"writes", double(d.writes)},
+                                               {"invalid", double(d.invalid)},
+                                               {"write_errors", double(d.writeErrors)},
+                                               {"removed_plans", double(d.removedPlans)}};
+    }
+    return ApiResult::success(o);
 }
 
 ApiResult WorldApi::streamingStatus(const Json& a)

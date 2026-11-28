@@ -6,7 +6,8 @@
 
 // The generated content of a chunk (docs/engine_design.md §12.1; S23a), split by the version that keys it: ChunkBase
 // (the pinned plan / terrain version: the level-0 heights), ChunkPlacement (the chunk's placement version: tier-1
-// instances and the grass mask), and the plan-only stamp and static-part lists. Integer only (content code: the
+// instances and the grass mask), and the plan-only stamp and static-part lists; S27a: the far base of a far node.
+// Integer only (content code: the
 // ContentLint test scans this header).
 
 #pragma once
@@ -79,6 +80,43 @@ struct StaticPart
     int64_t x = 0, z = 0;
     int32_t y    = 0;
     uint16_t yaw = 0;
+};
+
+// ---- far content (S27a, docs/engine_design.md §10.4)
+
+// A run of chunks of a far node at one effective placement version (the node's chunks inside the space in row-major
+// order: z, then x)
+struct VersionRun
+{
+    uint16_t version = 0;
+    uint32_t length  = 0;
+    bool operator==(const VersionRun& o) const { return version == o.version && length == o.length; }
+    bool operator!=(const VersionRun& o) const { return !(*this == o); }
+};
+
+// The cacheable base of a far node (H7): per chunk of the node inside the space (row-major) the tier-1 instances with
+// counter < keptCount(v, slot, L) at the chunk's placement version v, in (slot, counter) order. A pure function of the
+// generation (generator, pinned version, plan hash), the node, the version runs and the far hash (key)
+struct FarBase
+{
+    RegionId node;
+    // The node's chunks inside the space: [chunkX0, chunkX0 + chunksX) x [chunkZ0, chunkZ0 + chunksZ)
+    int32_t chunkX0 = 0, chunkZ0 = 0, chunksX = 0, chunksZ = 0;
+    // Per chunk (row-major): the placement version and the first instance (chunkFirst has chunks + 1 entries)
+    std::vector<uint16_t> versions;
+    std::vector<uint32_t> chunkFirst;
+    std::vector<TierOneInstance> instances;
+    uint64_t key = 0;
+
+    int32_t chunkCount() const { return chunksX * chunksZ; }
+    ChunkId chunk(int32_t index) const
+    {
+        ChunkId c;
+        c.space = node.space;
+        c.x     = chunkX0 + index % chunksX;
+        c.z     = chunkZ0 + index / chunksX;
+        return c;
+    }
 };
 
 }  // namespace Engine

@@ -7,7 +7,9 @@
 #include "saiga/engine/content/GeneratorList.h"
 
 #include "saiga/core/util/assert.h"
+#include "saiga/engine/content/gen/FarThinning.h"
 #include "saiga/engine/content/gen/FlatGenerator.h"
+#include "saiga/engine/core/Hash.h"
 #include "saiga/engine/world/SpaceTemplate.h"
 
 #include <algorithm>
@@ -31,6 +33,7 @@ void GeneratorList::add(GeneratorId id, std::shared_ptr<const Generator> generat
     Entry e;
     e.id        = id;
     e.slots     = generator->slots();
+    e.farHash   = farThinningHash(*generator, uint32_t(e.slots.size()));
     e.generator = std::move(generator);
     byId[id]    = std::move(e);
 }
@@ -81,12 +84,18 @@ void GeneratorList::validate(const std::vector<SpaceTemplate>& templates) const
             const uint32_t n = g.candidatesPerChunk(s);
             if (n > (uint32_t(1) << 24))
                 SAIGA_EXIT_ERROR(sw + "candidatesPerChunk " + std::to_string(n) + " is above 2^24");
-            if (g.keptCount(s, 0) != n)
-                SAIGA_EXIT_ERROR(sw + "keptCount(slot, 0) = " + std::to_string(g.keptCount(s, 0)) +
-                                 " differs from candidatesPerChunk = " + std::to_string(n));
-            for (int level = 1; level < 16; ++level)
-                if (g.keptCount(s, level) > g.keptCount(s, level - 1))
-                    SAIGA_EXIT_ERROR(sw + "keptCount increases at level " + std::to_string(level));
+            // S27a (H3): per version, the levels of a far node
+            for (uint32_t v = 1; v <= g.version(); ++v)
+            {
+                const std::string vw = sw + "version " + std::to_string(v) + ": ";
+                if (g.keptCount(uint16_t(v), s, 0) != n)
+                    SAIGA_EXIT_ERROR(vw +
+                                     "keptCount(version, slot, 0) = " + std::to_string(g.keptCount(uint16_t(v), s, 0)) +
+                                     " differs from candidatesPerChunk = " + std::to_string(n));
+                for (int level = 1; level < kMaxFarLevels; ++level)
+                    if (g.keptCount(uint16_t(v), s, level) > g.keptCount(uint16_t(v), s, level - 1))
+                        SAIGA_EXIT_ERROR(vw + "keptCount increases at level " + std::to_string(level));
+            }
         }
     }
     const std::vector<SpaceTemplate> defaults(1);
@@ -95,6 +104,17 @@ void GeneratorList::validate(const std::vector<SpaceTemplate>& templates) const
         if (!find(t.generator))
             SAIGA_EXIT_ERROR("space template '" + t.name + "': the generator " + std::to_string(t.generator) +
                              " is not registered (WorldSetup::generators)");
+}
+
+uint64_t farThinningHash(const Generator& g, uint32_t slotCount)
+{
+    Hasher h(fnv1a64("saiga.far.thinning.v1"));
+    h.addString(g.name() ? g.name() : "");
+    h.addU32(g.version()).addU32(slotCount);
+    for (uint32_t v = 1; v <= g.version(); ++v)
+        for (uint32_t s = 0; s < slotCount; ++s)
+            for (int level = 0; level < kMaxFarLevels; ++level) h.addU32(g.keptCount(uint16_t(v), s, level));
+    return h.value();
 }
 
 GeneratorList makeGeneratorList(void (*games)(GeneratorList&), const std::vector<SpaceTemplate>& templates)

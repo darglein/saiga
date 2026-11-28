@@ -21,12 +21,15 @@
 // reappears). Pool results carry the request counter and version they started with and are dropped when either changed;
 // tombstones and re-snaps never drop a result (the drain applies the current state). Terrain edits re-snap ReSnapOnEdit
 // instances (step 7: the changed boxes of World::onTerrainChanged, queued per chunk, drained in viewUpdate / the pass).
+// S27a: in a space with far content (FarContentSystem::servesSpace: View, SpaceTemplate::farLevels > 0) the View mode
+// builds no sets (the far system's level-0 nodes replace them); Players mode and spaces without far content unchanged.
 
 #pragma once
 
 #include "saiga/core/math/ChunkId.h"
 #include "saiga/core/math/Types.h"
 #include "saiga/engine/content/ChunkContent.h"
+#include "saiga/engine/content/ContentMeshes.h"
 #include "saiga/engine/terrain/SampleRect.h"
 #include "saiga/export.h"
 #include "saiga/vulkan/scene/RenderSceneTypes.h"
@@ -110,6 +113,8 @@ class SAIGA_ENGINE_API ContentRenderSystem
         uint64_t tombstonesHidden = 0, instancesRestored = 0, regenerated = 0, resnapped = 0, unknownMeshes = 0;
     };
     const Stats& stats() const { return statistics; }
+    // The meshes of the slots' names and their logging (S27a: shared with the far system)
+    ContentMeshes& meshes() { return contentMeshes; }
     // Tests: runs in every pool job before it generates (e.g. waits on a latch)
     std::function<void()> jobHookForTests;
 
@@ -134,7 +139,7 @@ class SAIGA_ENGINE_API ContentRenderSystem
     ContentRenderSettings config;
     RenderSink* sink = nullptr;
     std::map<ChunkId, ChunkSet> sets;
-    std::set<std::tuple<std::string, uint32_t, std::string>> loggedMeshes;
+    ContentMeshes contentMeshes;
     bool haveViewSpace = false;
     SpaceId viewSpace  = 0;
     Stats statistics;
@@ -162,7 +167,6 @@ class SAIGA_ENGINE_API ContentRenderSystem
     // The original instance i with the current surface (ReSnapOnEdit) and the tombstone (scale 0)
     Vulkan::StaticInstance instanceNow(const ChunkId& chunk, const ChunkSet& s, size_t i, bool tombstoned) const;
     void drainResnaps();
-    Vulkan::MeshId meshOf(const std::string& generator, uint32_t slot, const std::string& mesh);
 };
 
 }  // namespace Engine

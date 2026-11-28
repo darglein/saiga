@@ -163,8 +163,8 @@ inline std::vector<SpaceTemplate> contentTestTemplates()
     return {overworld, valley, dungeon};
 }
 
-// The setup of the content tests: maxVersion 1 or 2 of test_terrain, a variant (tests only), the cache (null: a new
-// one per setup)
+// The setup of the content tests: maxVersion 1, 2 or 3 (S27a: only the Committed variant) of test_terrain, a variant
+// (tests only), the cache (null: a new one per setup)
 inline WorldSetup contentTestSetup(uint16_t maxVersion, std::shared_ptr<ContentCache> cache = nullptr,
                                    Variant variant = Variant::Committed)
 {
@@ -177,11 +177,13 @@ inline WorldSetup contentTestSetup(uint16_t maxVersion, std::shared_ptr<ContentC
     s.renderAssets          = contentTestAssets;
     s.sharedContent         = cache ? cache : std::make_shared<ContentCache>();
     const bool v2           = maxVersion >= 2;
+    SAIGA_ASSERT(maxVersion <= 2 || variant == Variant::Committed, "contentTestSetup: version 3 has no variants");
     switch (variant)
     {
         case Variant::Committed:
-            s.generators = v2 ? registerContentTestGenerators<2, Variant::Committed>
-                              : registerContentTestGenerators<1, Variant::Committed>;
+            s.generators = maxVersion >= 3 ? registerContentTestGenerators<3, Variant::Committed>
+                           : v2            ? registerContentTestGenerators<2, Variant::Committed>
+                                           : registerContentTestGenerators<1, Variant::Committed>;
             break;
         case Variant::PlanChangeV2:
             s.generators = v2 ? registerContentTestGenerators<2, Variant::PlanChangeV2>

@@ -53,6 +53,8 @@ class SAIGA_ENGINE_API SaveFileSystem
 
     // Reads a whole file
     bool readAll(const std::string& path, std::vector<uint8_t>& out, std::string* error);
+    // S27a (the far cache): removes a directory with everything in it (list and remove; "" empties the root)
+    bool removeTree(const std::string& dir, std::string* error);
 };
 
 // The directory root on disk (POSIX: open/pwrite/pread/fsync/rename/flock; Windows: CreateFileW, FlushFileBuffers,

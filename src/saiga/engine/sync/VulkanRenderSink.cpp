@@ -11,6 +11,8 @@
 #include "saiga/core/util/assert.h"
 #include "saiga/vulkan/scene/RenderScene.h"
 
+#include <algorithm>
+
 namespace Saiga
 {
 namespace Engine
@@ -112,6 +114,21 @@ void VulkanRenderSink::removeGrassMask(const ChunkId& chunk)
 void VulkanRenderSink::setSpaceSettings(SpaceId space, const SpaceRenderSettings& settings)
 {
     renderScene.setSpaceSettings(space, settings);
+}
+
+void VulkanRenderSink::setFarParameters(const Vulkan::FarRenderParameters& parameters)
+{
+    renderScene.setFarParameters(parameters);
+}
+
+uint64_t VulkanRenderSink::staticInstanceLimit() const
+{
+    return renderScene.staticInstanceLimit();
+}
+
+void VulkanRenderSink::reserveStaticInstances(uint64_t count)
+{
+    renderScene.reserveInstances(uint32_t(std::min<uint64_t>(count, UINT32_MAX)));
 }
 
 void VulkanRenderSink::setEnvironment(const EnvironmentState& environment)

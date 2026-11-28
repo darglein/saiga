@@ -268,6 +268,13 @@ void RecordingRenderSink::setSpaceSettings(SpaceId space, const SpaceRenderSetti
     if (logging) note("setSpaceSettings " + std::to_string(space) + (settings.openWorld ? " open" : " enclosed"));
 }
 
+void RecordingRenderSink::setFarParameters(const Vulkan::FarRenderParameters& parameters)
+{
+    lastFar = parameters;
+    count.setFarParameters++;
+    if (logging) note("setFarParameters " + std::to_string(parameters.fullDistance));
+}
+
 void RecordingRenderSink::setEnvironment(const EnvironmentState& environment)
 {
     lastEnvironment = environment;

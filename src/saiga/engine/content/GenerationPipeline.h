@@ -23,12 +23,15 @@
 #include "saiga/core/math/TerrainSurface.h"
 #include "saiga/engine/content/ChunkContent.h"
 #include "saiga/engine/content/ContentCache.h"
+#include "saiga/engine/content/FarBaseBuilder.h"
 #include "saiga/engine/content/GeneratorList.h"
 #include "saiga/engine/content/Prefab.h"
+#include "saiga/engine/content/gen/ChunkGeneration.h"
 #include "saiga/engine/content/gen/SitePatch.h"
 #include "saiga/engine/world/SpaceTemplate.h"
 #include "saiga/export.h"
 
+#include <atomic>
 #include <functional>
 #include <map>
 #include <memory>
@@ -87,6 +90,36 @@ struct GenerationPlans
     bool anySites = false, nonLegacy = false;
 };
 
+class FarCache;
+
+// S27a: one far base request (ContentSource::requestFarBase): shared by its pool jobs (a disk read, then one job per 4
+// x 4-chunk block, the last of which assembles the base); cancel drops it (queued jobs are cancelled, running ones
+// finish without a result)
+struct SAIGA_ENGINE_API FarBuildRequest
+{
+    std::atomic<bool> cancelled{false};
+    // Filled by the jobs (read on the main thread after the completion)
+    bool fromDisk  = false;
+    double buildMs = 0;  // the band evaluations of the blocks (summed over the jobs)
+    void cancel(StreamingPool& pool);
+
+    // Internal (the mutex guards the rest)
+    std::mutex mutex;
+    std::vector<uint64_t> jobs;
+    std::vector<std::vector<FarBaseBuilder::BlockChunk>> blocks;
+    int remaining = 0;
+    std::shared_ptr<const FarBase> result;
+    bool delivered = false;
+    // The result once (null before the assembly and after the first take)
+    std::shared_ptr<const FarBase> take()
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (delivered || !result) return nullptr;
+        delivered = true;
+        return result;
+    }
+};
+
 // A copyable value for pool jobs (D8): the space's generation data and the cache; never the World
 class SAIGA_ENGINE_API ContentSource
 {
@@ -103,8 +136,19 @@ class SAIGA_ENGINE_API ContentSource
     // The base in a pool job (S24, G17: the residency's job): a hit, a running generation (waited for), or generated
     // here with the key in flight
     std::shared_ptr<const ChunkBase> baseInJob(ChunkId chunk) const;
+    // S27a (H7, H8, H9): the far base of a node on the pool: the far cache file (disk set and enabled), else built
+    // from the parent's base (null or unusable: directly) in one job per 4 x 4-chunk block, the last assembling it,
+    // inserting it into the ContentCache and writing the file; done(base) runs at the pool's drain on the main thread
+    // (never after cancel; a null base: the build threw nothing but was cancelled). hook (tests) runs in every job
+    std::shared_ptr<FarBuildRequest> requestFarBase(StreamingPool& pool, const RegionId& node,
+                                                    const std::vector<VersionRun>& runs, uint64_t farHash,
+                                                    std::shared_ptr<const FarBase> parent,
+                                                    std::shared_ptr<FarCache> disk, int priority,
+                                                    std::function<void(std::shared_ptr<const FarBase>)> done,
+                                                    std::function<void()> hook = {}) const;
     bool valid() const { return sp != nullptr; }
     const SpaceGeneration& space() const { return *sp; }
+    std::shared_ptr<ContentCache> sharedCache() const { return cache; }
 
    private:
     std::shared_ptr<const SpaceGeneration> sp;
@@ -159,6 +203,8 @@ class SAIGA_ENGINE_API GenerationPipeline
 };
 
 // Pure helpers (the pipeline, ContentSource jobs, checkContentHashes)
+// What chunk generation reads of a space (pointers into it: the space outlives the inputs)
+SAIGA_ENGINE_API ChunkInputs chunkInputsOf(const SpaceGeneration& space);
 SAIGA_ENGINE_API std::vector<StampRecord> computeStampList(const SpaceGeneration& space, ChunkId chunk);
 SAIGA_ENGINE_API std::vector<StaticPart> computeStaticList(const SpaceGeneration& space, ChunkId chunk);
 // inJob: the pool form of the cache (waits for a running generation of the same key; S24)

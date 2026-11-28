@@ -13,6 +13,8 @@
 #include "saiga/engine/components/RenderInstance.h"
 #include "saiga/engine/content/ChunkRecords.h"
 #include "saiga/engine/content/ContentRenderSystem.h"
+#include "saiga/engine/content/FarCache.h"
+#include "saiga/engine/content/FarContentSystem.h"
 #include "saiga/engine/core/Hash.h"
 #include "saiga/engine/core/JobPool.h"
 #include "saiga/engine/core/Profiler.h"
@@ -135,6 +137,9 @@ struct WorldSetup
     // The cache of generated content (plans, prefabs, chunks; §12.1, S23a): shared by the worlds of a setup like
     // sharedData (null: the world creates its own)
     std::shared_ptr<ContentCache> sharedContent;
+    // The far disk cache (S27a, §10.4: FarCache; an empty directory and no file system: memory only) and the budget of
+    // the in-memory far bases (set on the content cache)
+    FarCacheSetup farCache;
     // The shared store must not be reloaded by this world (reloadData and the reload_data operation fail): the worlds
     // run_scenario creates share the live world's store (S14)
     bool sharedDataReadOnly = false;
@@ -501,7 +506,8 @@ class SAIGA_ENGINE_API World
     // How much of the visual data around camera within radius is resident and sent (E8; S21): the one readiness the app
     // reads (its loading screen). In S21 the terrain's (TerrainSystem::readiness: the fraction of the desired tiles
     // plus the pyramid that have been sent, 0 while the pyramid is not, 1 for a space without terrain; monotone only
-    // for a fixed camera); S23b adds the content sets, S27 far content
+    // for a fixed camera); S23b adds the content sets, S27a the far nodes (the installed fraction of the desired nodes
+    // within the radius)
     double spaceReadiness(SpaceId space, const Vec3& camera, double radius) const;
     // ---- content generation (§12.1, §15.3; S23a) ------------------------------------------------------------------
 
@@ -569,6 +575,11 @@ class SAIGA_ENGINE_API World
     void setContentRenderSettings(const ContentRenderSettings& settings);
     const ContentRenderSystem& contentRender() const { return *contentRenderSys; }
     ContentRenderSystem& contentRenderForUpdate() { return *contentRenderSys; }
+    // S27a (§10.4): the far content of the view camera's space (spaces with farLevels > 0 and View centres); runtime
+    // settings (not saved; between steps)
+    void setFarContentSettings(const FarContentSettings& settings);
+    const FarContentSystem& farContent() const { return *farContentSys; }
+    FarContentSystem& farContentForUpdate() { return *farContentSys; }
     // The terrain of the spaces (streaming, samples; engine-internal and the app)
     TerrainSystem& terrain() { return *terrainSys; }
     const TerrainSystem& terrain() const { return *terrainSys; }
@@ -1322,6 +1333,9 @@ class SAIGA_ENGINE_API World
     bool checkIslandLimit(Entity e, SpaceId space, const Vec3& position, std::string* error) const;
     // S23b: the content render sets; declared before terrainSys, so the streaming pool (and its completions) goes first
     std::unique_ptr<ContentRenderSystem> contentRenderSys;
+    // S27a: the far nodes (also before terrainSys) and the far disk cache
+    std::unique_ptr<FarContentSystem> farContentSys;
+    std::shared_ptr<FarCache> farDiskCache;
     // The spaces' terrain (S20)
     std::unique_ptr<TerrainSystem> terrainSys;
     // The content generation (S23a); generationSetup: the setup fields phase A reads (a load builds the plans of the

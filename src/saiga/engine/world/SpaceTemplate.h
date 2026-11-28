@@ -19,6 +19,7 @@
 #include "saiga/engine/ecs/Ids.h"
 #include "saiga/engine/world/SpaceKind.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <optional>
@@ -56,6 +57,10 @@ struct SpaceTemplate
     double simulationRadius = 384;
     double prefetchMargin   = 256;
     double unloadMargin     = 128;
+    // Far content (S27a, docs/engine_design.md §10.4): the levels of the space's far-node quadtree above the chunks
+    // (0: none; 1..9 and at most ceil(log2(sizeChunks)); open world only). With far content the View render of the
+    // space draws far nodes (level 0: one chunk) instead of the content render sets (FarContentSystem)
+    int farLevels = 0;
     // The clear color of an enclosed space (linear RGB; open-world spaces draw the sky). S36's ambient / fog replace it
     Vec3 background = Vec3(0.02, 0.02, 0.025);
     // The lighting of an enclosed space (S36, the environment extract; open-world spaces have the sky): its ambient
@@ -91,7 +96,7 @@ struct SpaceTemplate
 // generation pipeline); an open-world template has spacing 1 or 2, a multiple of 16 chunks in 16..512 and a seaLevel
 // within kTerrainHeightLimit. S24: every streaming radius and margin finite, fullRadius and simulationRadius positive,
 // the margins not negative; with streaming also simulationRadius <= fullRadius and residencyRadius 0 or in
-// [simulationRadius, fullRadius]
+// [simulationRadius, fullRadius]; S27a: farLevels 0 in an enclosed space, else in 0..min(9, ceil(log2(sizeChunks)))
 inline void validateSpaceTemplates(const std::vector<SpaceTemplate>& templates, bool streaming = false)
 {
     if (templates.size() > 65535)
@@ -128,6 +133,9 @@ inline void validateSpaceTemplates(const std::vector<SpaceTemplate>& templates, 
                              std::to_string(t.residencyRadius) + ")");
         if (t.prefetchMargin < 0) SAIGA_EXIT_ERROR(what + "prefetchMargin must not be negative");
         if (t.unloadMargin < 0) SAIGA_EXIT_ERROR(what + "unloadMargin must not be negative");
+        if (t.farLevels != 0 && t.kind != SpaceKind::OpenWorld)
+            SAIGA_EXIT_ERROR(what + "farLevels must be 0 in an enclosed space (is " + std::to_string(t.farLevels) +
+                             ")");
         if (t.kind == SpaceKind::Enclosed)
         {
             if (t.sizeChunks < 1 || t.sizeChunks > 512)
@@ -141,6 +149,12 @@ inline void validateSpaceTemplates(const std::vector<SpaceTemplate>& templates, 
         if (t.sizeChunks % 16 != 0 || t.sizeChunks < 16 || t.sizeChunks > 512)
             SAIGA_EXIT_ERROR(what + "sizeChunks of an open-world space must be a multiple of 16 in 16..512 (is " +
                              std::to_string(t.sizeChunks) + ")");
+        // S27a: farLevels in 0..9 and at most ceil(log2(sizeChunks)) (a root node covers the space)
+        int maxLevels = 0;
+        while ((int32_t(1) << maxLevels) < t.sizeChunks) maxLevels++;
+        if (t.farLevels < 0 || t.farLevels > 9 || t.farLevels > maxLevels)
+            SAIGA_EXIT_ERROR(what + "farLevels must be in 0.." + std::to_string(std::min(9, maxLevels)) + " (is " +
+                             std::to_string(t.farLevels) + ")");
         if (t.seaLevel && (*t.seaLevel > kTerrainHeightLimit || *t.seaLevel < -kTerrainHeightLimit))
             SAIGA_EXIT_ERROR(what + "seaLevel beyond kTerrainHeightLimit (" + std::to_string(*t.seaLevel) + ")");
     }

@@ -65,6 +65,18 @@ struct SAIGA_ENGINE_API ContentHashReport
 SAIGA_ENGINE_API ContentHashReport checkContentHashes(const WorldSetup& setup, const std::string& file, bool update,
                                                       std::shared_ptr<ContentCache> cache = nullptr);
 
+// S27a (docs/engine_design.md §10.4, §12.1): the far blocks of the file, an optional key of an entry
+// (checkContentHashes skips it; the file's format stays 1):
+//   "far": {"thinning": {"<generator>": "0x.."},                 the far hash (GeneratorList::Entry::farHash)
+//           "nodes": {"<space>:<level>:<x>:<z>": "0x.."},          FarBaseBuilder::contentHash of the node's base
+//           "digest": "0x.."}
+// The nodes' bases at the entry's pins with every chunk at the current placement version (no records), built from
+// the coarsest node down (each from its parent's base where usable); the digest: FNV-1a 64 seeded with
+// fnv1a64("saiga.far.digest.v1") over the thinning hashes (u64, generator name order) and per node (key order) its
+// space (u32), level (u32), x, z (i32) and hash (u64). update and the errors as checkContentHashes (an update fails)
+SAIGA_ENGINE_API ContentHashReport checkFarHashes(const WorldSetup& setup, const std::string& file, bool update,
+                                                  std::shared_ptr<ContentCache> cache = nullptr);
+
 // A u64 from a string with std::from_chars: decimal, or hexadecimal after a "0x" prefix (hex); the whole string must
 // be consumed
 SAIGA_ENGINE_API bool parseU64(const std::string& text, bool hex, uint64_t& out);

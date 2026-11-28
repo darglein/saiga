@@ -19,14 +19,20 @@
 //   (5..6, 5..6)), further test_shrine sites on a 4 km grid (at most 64) with random quarter turns where they fit;
 //   every baseHeight is the natural height at the site origin; it lists one instance of test_valley;
 // - the plan of "test_valley" (base spacing 1, 16 chunks): two test_shrine sites, one with three quarter turns;
-// - version 2 changes only the placement (another jitter seed) and the grass threshold; plan and height equal v1.
+// - version 2 changes only the placement (another jitter seed) and the grass threshold; plan and height equal v1;
+// - version 3 (S27a, H2 of docs/stages/S27_far_content.plan.md) = v2 with the hierarchical counter order
+//   (hierarchicalCell, seeded per chunk and slot: test_tree 128 x 128 cells (bits 7), test_rock 32 x 32 (bits 5)) and
+//   thinning curves (test_tree kDefaultFarThinning, test_rock keep 0.7 with the default minimum); v1 and v2 are
+//   row-ordered and keep every candidate at every far level.
 // The variants (tests only, never in the committed file): PlanChangeV2 moves site 1 by 256 m in v2 (the same space
 // table, other heights), TableChangeV2 lists a second test_valley instance in v2, ReleasedChangeV1 moves site 1 in v1.
 
 #pragma once
 
 #include "saiga/engine/content/Generator.h"
+#include "saiga/engine/content/gen/FarThinning.h"
 #include "saiga/engine/content/gen/FixedMath.h"
+#include "saiga/engine/content/gen/HierarchicalOrder.h"
 #include "saiga/engine/content/gen/IntNoise.h"
 #include "saiga/engine/content/gen/SitePatch.h"
 #include "saiga/engine/content/gen/TrigTable.h"
@@ -150,11 +156,17 @@ class TestTerrainGenerator final : public Generator
         const uint64_t jitter = contentHash64(plan.seed, version >= 2 ? 2 : 1, 0x7E57, 0, 0);
         const uint64_t h = contentHash64(jitter, slot, uint64_t(int64_t(chunk.x)), uint64_t(int64_t(chunk.z)), counter);
         const int64_t sea = plan.space.seaLevel ? *plan.space.seaLevel : 0;
+        // v3: the hierarchical order (the counter's cell), v1 / v2: row-major
+        int32_t hi = 0, hj = 0;
+        if (version >= 3)
+            hierarchicalCell(
+                contentHash64(jitter, slot, uint64_t(int64_t(chunk.x)), uint64_t(int64_t(chunk.z)), 0x41E7), counter,
+                slot == 0 ? 7 : 5, hi, hj);
         if (slot == 0)
         {
             // test_tree: 2 m cells, about one in 16
             if ((h & 15) != 0) return false;
-            const int64_t i = counter & 127, j = counter >> 7;
+            const int64_t i = version >= 3 ? hi : counter & 127, j = version >= 3 ? hj : counter >> 7;
             out.x        = int32_t(i * 512 + int64_t((h >> 8) % 512));
             out.z        = int32_t(j * 512 + int64_t((h >> 20) % 512));
             out.meshSlot = uint16_t((h >> 40) & 1);
@@ -166,7 +178,7 @@ class TestTerrainGenerator final : public Generator
         {
             // test_rock: 8 m cells, about one in 4, offset by up to 3 m in a direction from the trig table
             if ((h & 3) != 0) return false;
-            const int64_t i = counter & 31, j = counter >> 5;
+            const int64_t i = version >= 3 ? hi : counter & 31, j = version >= 3 ? hj : counter >> 5;
             const uint32_t angle = uint32_t((h >> 8) & 0x1FFFF);
             const int64_t r      = int64_t((h >> 32) % 768);
             out.x                = int32_t(i * 2048 + 1024 + mulShift(cosQ30(angle), r, 30));
@@ -191,9 +203,12 @@ class TestTerrainGenerator final : public Generator
         r.minAboveSeaUnits = 410;
         return r;
     }
-    uint32_t keptCount(uint32_t slot, int level) const override
+    // v3: the curves; v1 and v2 (row order): every candidate at every level
+    uint32_t keptCount(uint16_t version, uint32_t slot, int level) const override
     {
-        return level >= 15 ? 0 : candidatesPerChunk(slot) >> level;
+        if (version < 3) return candidatesPerChunk(slot);
+        return farKeptCount(slot == 0 ? kDefaultFarThinning : farThinningUniform(45875, 2048), candidatesPerChunk(slot),
+                            level);
     }
 
     void grassMask(uint16_t version, const WorldPlan& plan, ChunkId chunk, GrassMask& out) const override

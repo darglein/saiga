@@ -460,18 +460,21 @@ class SlotTestGenerator final : public Generator
     std::vector<GeneratorSlot> table;
     uint32_t perChunk = 16, keptAt0 = 16;
     bool increasingKept = false, legacy = false;
+    // S27a: the versions of the generator; only badVersion (0: every version) breaks the keptCount rules
+    uint16_t versions = 1, badVersion = 0;
     const char* name() const override { return generatorName.c_str(); }
-    uint16_t version() const override { return 1; }
+    uint16_t version() const override { return versions; }
     std::vector<GeneratorSlot> slots() const override { return table; }
     bool legacyTerrain() const override { return legacy; }
     void plan(uint16_t, WorldPlan&) const override {}
     int32_t height(uint16_t, const WorldPlan&, int64_t, int64_t) const override { return 0; }
     bool candidate(uint16_t, const WorldPlan&, ChunkId, uint32_t, uint32_t, Candidate&) const override { return false; }
     uint32_t candidatesPerChunk(uint32_t) const override { return perChunk; }
-    uint32_t keptCount(uint32_t, int level) const override
+    uint32_t keptCount(uint16_t v, uint32_t, int level) const override
     {
-        if (level == 0) return keptAt0;
-        return increasingKept ? perChunk + uint32_t(level) : perChunk >> level;
+        const bool bad = badVersion == 0 || v == badVersion;
+        if (level == 0) return bad ? keptAt0 : perChunk;
+        return increasingKept && bad ? perChunk + uint32_t(level) : perChunk >> level;
     }
     void grassMask(uint16_t, const WorldPlan& plan, ChunkId, GrassMask& out) const override
     {
@@ -525,12 +528,25 @@ TEST(GeneratorDeathTest, RegistrationChecks)
     {
         auto g     = slotGenerator(1);
         g->keptAt0 = 15;
-        EXPECT_DEATH(registerOne(g), "keptCount\\(slot, 0\\)");
+        EXPECT_DEATH(registerOne(g), "keptCount\\(version, slot, 0\\)");
     }
     {
         auto g            = slotGenerator(1);
         g->increasingKept = true;
         EXPECT_DEATH(registerOne(g), "keptCount increases");
+    }
+    // S27a (H3): every version is checked (version 1 valid, version 3 breaks a rule), at every far level up to 9
+    {
+        auto g        = slotGenerator(1);
+        g->versions   = 3;
+        g->badVersion = 3;
+        g->keptAt0    = 15;
+        EXPECT_DEATH(registerOne(g), "version 3: keptCount\\(version, slot, 0\\)");
+        g->keptAt0        = 16;
+        g->increasingKept = true;
+        EXPECT_DEATH(registerOne(g), "version 3: keptCount increases at level 1");
+        g->badVersion = 2;
+        EXPECT_DEATH(registerOne(g), "version 2: keptCount increases");
     }
     {
         auto g      = slotGenerator(1);
@@ -829,7 +845,7 @@ class SiteTestGenerator final : public Generator
         return counter % 5 != 3;
     }
     uint32_t candidatesPerChunk(uint32_t) const override { return 64; }
-    uint32_t keptCount(uint32_t, int level) const override { return 64u >> level; }
+    uint32_t keptCount(uint16_t, uint32_t, int level) const override { return 64u >> level; }
     void grassMask(uint16_t, const WorldPlan& plan, ChunkId, GrassMask& out) const override
     {
         out.size = 256 / plan.space.baseSpacing;
@@ -1393,9 +1409,10 @@ std::string contentHashFile()
     return std::string(SAIGA_PROJECT_SOURCE_DIR) + "/data/tests/engine/content_hashes.json";
 }
 
-// The content cache of the hash checks of contentTestSetup(2), one per process: the committed file's second entry and
+// The content cache of the hash checks of contentTestSetup(3), one per process: the committed file's second entry and
 // UpdateAndMismatch's small file have the same pins and seed (plan v1, placement v2), so their chunks are generated
-// once (each check still compares every value; the first to run generates them)
+// once (each check still compares every value; the first to run generates them). S27a: the setup of the newest test
+// generator (v3) checks every entry (a build generates every older version)
 std::shared_ptr<ContentCache> hashCheckCache()
 {
     static const std::shared_ptr<ContentCache> cache = std::make_shared<ContentCache>();
@@ -1424,10 +1441,11 @@ TEST(ContentHash, CommittedHashesReproduce)
     const auto env    = GetEnvIfSet("SAIGA_UPDATE_CONTENT_HASHES");
     const bool update = env && *env == "1";
     const ContentHashReport report =
-        checkContentHashes(ContentTest::contentTestSetup(2), contentHashFile(), update, hashCheckCache());
+        checkContentHashes(ContentTest::contentTestSetup(3), contentHashFile(), update, hashCheckCache());
     std::cout << report.summary() << std::endl;
     EXPECT_TRUE(report.ok) << report.summary();
-    EXPECT_EQ(report.entries, 2);
+    // v1, v2 and S27a's v3 (the hierarchical order)
+    EXPECT_EQ(report.entries, 3);
     // The toolkit section is optional for checkContentHashes, the engine's file has it (PR review)
     json11::Json file;
     std::string error;
@@ -1467,7 +1485,8 @@ TEST(ContentHash, PlacementVersionsCoexist)
     std::set<double> placements;
     for (const auto& e : file["setups"].array_items())
         placements.insert(e["generators"]["test_terrain"]["placement_version"].number_value());
-    EXPECT_EQ(placements, (std::set<double>{1, 2}));
+    // S27a: and v3 (the hierarchical order)
+    EXPECT_EQ(placements, (std::set<double>{1, 2, 3}));
 }
 
 TEST(ContentHashFile, ParseU64)
@@ -1494,7 +1513,7 @@ TEST(ContentHashFile, ParseU64)
 // section
 TEST(ContentHashFile, UpdateAndMismatch)
 {
-    const WorldSetup setup = ContentTest::contentTestSetup(2);
+    const WorldSetup setup = ContentTest::contentTestSetup(3);
     TempPrefabs tmp;
     const std::string missing = (tmp.dir / "nope.json").string();
     for (bool update : {false, true})
@@ -1926,7 +1945,7 @@ class ChangedGenerator final : public Generator
         return base.candidate(v, p, c, s, n, o);
     }
     uint32_t candidatesPerChunk(uint32_t s) const override { return base.candidatesPerChunk(s); }
-    uint32_t keptCount(uint32_t s, int l) const override { return base.keptCount(s, l); }
+    uint32_t keptCount(uint16_t v, uint32_t s, int l) const override { return base.keptCount(v, s, l); }
     void grassMask(uint16_t v, const WorldPlan& p, ChunkId c, GrassMask& o) const override
     {
         base.grassMask(v, p, c, o);
@@ -1956,7 +1975,7 @@ class EnclosedSlotsGenerator final : public Generator
         return base.candidate(v, p, c, s, n, o);
     }
     uint32_t candidatesPerChunk(uint32_t s) const override { return base.candidatesPerChunk(s); }
-    uint32_t keptCount(uint32_t s, int l) const override { return base.keptCount(s, l); }
+    uint32_t keptCount(uint16_t v, uint32_t s, int l) const override { return base.keptCount(v, s, l); }
     void grassMask(uint16_t v, const WorldPlan& p, ChunkId c, GrassMask& o) const override
     {
         base.grassMask(v, p, c, o);
@@ -2261,7 +2280,7 @@ class ListedSeedGenerator final : public Generator
         return base.candidate(v, p, c, s, n, o);
     }
     uint32_t candidatesPerChunk(uint32_t s) const override { return base.candidatesPerChunk(s); }
-    uint32_t keptCount(uint32_t s, int l) const override { return base.keptCount(s, l); }
+    uint32_t keptCount(uint16_t v, uint32_t s, int l) const override { return base.keptCount(v, s, l); }
     void grassMask(uint16_t v, const WorldPlan& p, ChunkId c, GrassMask& o) const override
     {
         base.grassMask(v, p, c, o);
@@ -4030,7 +4049,7 @@ class ThrowingGenerator final : public Generator
         return base.candidate(v, p, c, s, n, o);
     }
     uint32_t candidatesPerChunk(uint32_t s) const override { return base.candidatesPerChunk(s); }
-    uint32_t keptCount(uint32_t s, int l) const override { return base.keptCount(s, l); }
+    uint32_t keptCount(uint16_t v, uint32_t s, int l) const override { return base.keptCount(v, s, l); }
     void grassMask(uint16_t v, const WorldPlan& p, ChunkId c, GrassMask& o) const override
     {
         base.grassMask(v, p, c, o);

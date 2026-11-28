@@ -78,6 +78,13 @@ class RenderSink
     virtual LightHandle addLight(const ChunkId& chunk, const LightData& light)         = 0;
     virtual void setLight(LightHandle h, const ChunkId& chunk, const LightData& light) = 0;
     virtual void removeLight(LightHandle h)                                            = 0;
+    // The far rules of the GPU (S27a, §10.4): sent by the World's FarContentSystem when they change (fullDistance 0:
+    // off); RenderScene::setFarParameters from the next frame
+    virtual void setFarParameters(const Vulkan::FarRenderParameters& parameters) = 0;
+    // S27a: the static instances the sink can hold (the instance buffer is bound whole: maxStorageBufferRange / 32
+    // bytes) and a capacity reserved up front (far content: installs never grow the buffer during a flight)
+    virtual uint64_t staticInstanceLimit() const { return uint64_t(1) << 32; }
+    virtual void reserveStaticInstances(uint64_t count) { (void)count; }
 
     // ---- terrain (S20, §10.1, §12.2): sent only by TerrainSystem (its single send point). The sink holds the terrain
     // of one space: a pyramid of another space or layout starts a new GPU terrain set (the sink drops the old set's

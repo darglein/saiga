@@ -246,6 +246,35 @@ std::vector<ToolSpec> toolSpecs()
                           {"limit", S::IntegerProperty("Chunks per page (1..1000, default 100)")},
                           {"after", S::IntegerProperty("The next value of the previous page")}},
                          {})},
+        {"far_content",
+         "Reads the far content of the view (S27a; spaces with far levels drawn by far nodes of the view camera's "
+         "space): the settings (enabled, full_distance D0 (0: the template's fullRadius), level_ratio r in (1, 2] "
+         "(an instance of importance level L is drawn up to D0 * r^L), view_distance, hysteresis, the budgets "
+         "nodes_per_update, resnaps_per_update, install_bytes_per_update, max_resident_instances, complete_with_view, "
+         "and the render rules fade_band, compensation_strength, compensation_reference_keep, compensation_max, "
+         "min_pixels), the far spaces {space, name, far_levels, served, full_distance}, effective_cap, pending (pool "
+         "requests), the statistics (nodes_per_level, resident_instances, desired_nodes, updates, requests, builds, "
+         "memory_hits, disk_hits, results_dropped, installs, removals, swaps, late_swaps, rebuilds, cap_limited, "
+         "tombstones_hidden, instances_restored, resnapped, max_pending, build_ms) and the disk cache's {enabled, "
+         "hits, misses, writes, invalid, write_errors, removed_plans}. Changes the settings given as arguments "
+         "(range-checked; runtime only, not saved; between steps; every far node is selected again).",
+         S::ObjectSchema(
+             {{"enabled", Json::object{{"type", "boolean"}, {"description", "Far content on"}}},
+              {"full_distance", S::NumberProperty("D0 in metres (0: the template's fullRadius)")},
+              {"level_ratio", S::NumberProperty("r in (1, 2]")},
+              {"view_distance", S::NumberProperty("Metres (> 0)")},
+              {"hysteresis", S::NumberProperty("[0, 1]")},
+              {"nodes_per_update", S::IntegerProperty("Pool requests per update (>= 1)")},
+              {"resnaps_per_update", S::IntegerProperty("Re-snapped instances per update (>= 1)")},
+              {"install_bytes_per_update", S::IntegerProperty("Installed bytes per update (>= 1)")},
+              {"max_resident_instances", S::IntegerProperty("The resident instance cap (>= 1)")},
+              {"complete_with_view", Json::object{{"type", "boolean"}, {"description", "completeView completes"}}},
+              {"fade_band", S::NumberProperty("The fade band's fraction of the limit, [0, 1]")},
+              {"compensation_strength", S::NumberProperty("Size compensation strength (>= 0)")},
+              {"compensation_reference_keep", S::NumberProperty("The reference keep fraction (0, 1]")},
+              {"compensation_max", S::NumberProperty("The largest compensation (>= 1)")},
+              {"min_pixels", S::NumberProperty("The projected diameter cull in pixels (>= 0)")}},
+             {})},
         {"save_status",
          "Reads the save directory of the world (S25; open false without one: --save <dir>): path, committed (the "
          "newest successful commit), in_flight (the commit being written, 0: none), last_commit_step and "
