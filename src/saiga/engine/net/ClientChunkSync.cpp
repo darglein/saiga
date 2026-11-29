@@ -440,8 +440,9 @@ void ClientChunkSync::onSnapshot(uint8_t from, const uint8_t* data, size_t size)
         st.removeEntry(c);
     // The stored base before the record's listeners (they read the placement). A received base is kept when the record
     // moves on (also on drop and resync, S27 review): it is a pure function of (seed, pin, chunk, version), and a pool
-    // job queued for the old record may still read it (generatePlacement stops the program on a missing base of a
-    // version this build cannot generate)
+    // job queued or running for the old record may still read it (generatePlacement stops the program on a missing base
+    // of a version this build cannot generate): a base of a newer version keeps the old one readable by its version
+    // (StoredBases::set)
     if (base.frame)
     {
         if (!w.storedBases().has(c)) statistics.basesReceived++;

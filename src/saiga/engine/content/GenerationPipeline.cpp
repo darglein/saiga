@@ -506,8 +506,12 @@ std::shared_ptr<const ChunkPlacement> generatePlacement(ContentCache& cache, con
         // S27d (H16): the chunk's stored base of the version (a retired version: never generated again)
         ChunkPlacement stored;
         // (a base of another pin, kept by a client across a resync, is not this space's)
+        // (and the plan's: its stamps and statics, the plan's inputs of a placement; CodeRabbit: a job that began
+        // under the previous plan read the store a commit had replaced and cached its base under the old plan's key)
         if (space.storedBases && space.storedBases->placement(chunk, placementVersion, stored) &&
-            stored.pinnedVersion == space.pinned)
+            stored.pinnedVersion == space.pinned &&
+            stored.hashes.stamps == hashStamps(computeStampList(space, chunk)) &&
+            stored.hashes.statics == hashStatics(computeStaticList(space, chunk)))
             return stored;
         if (!space.retirement.callable(placementVersion))
             SAIGA_EXIT_ERROR("chunk (" + std::to_string(chunk.space) + ", " + std::to_string(chunk.x) + ", " +
@@ -759,7 +763,7 @@ std::shared_ptr<FarBuildRequest> ContentSource::requestFarBase(StreamingPool& po
     std::shared_ptr<const SpaceGeneration> space = sp;
     std::shared_ptr<ContentCache> c              = cache;
     auto versions      = std::make_shared<const std::vector<uint16_t>>(expandVersionRuns(runs));
-    const uint64_t key = FarBaseBuilder::key(*space, node, runs, farHash);
+    const uint64_t key = FarBaseBuilder::key(*space, node, runs, farHash, retired.get());
     if (!disk || !disk->enabled())
     {
         submitFarBlocks(pool, space, c, nullptr, node, versions, key, std::move(parent), priority, request,

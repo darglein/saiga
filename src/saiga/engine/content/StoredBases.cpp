@@ -33,8 +33,12 @@ bool StoredBases::placement(const ChunkId& chunk, uint16_t version, ChunkPlaceme
     {
         std::lock_guard<std::mutex> lock(mutex);
         auto it = byChunk.find(chunk);
-        if (it == byChunk.end() || it->second.version != version) return false;
-        frame = it->second.frame;
+        if (it != byChunk.end() && it->second.version == version)
+            frame = it->second.frame;
+        else if (auto s = superseded.find({chunk, version}); s != superseded.end())
+            frame = s->second;
+        else
+            return false;
     }
     std::string error;
     if (!decompressStoredBase(frame->data(), frame->size(), chunk, out, error))
@@ -66,7 +70,12 @@ void StoredBases::set(const ChunkId& chunk, StoredBase base)
     SAIGA_ASSERT(base.frame, "StoredBases::set: no frame");
     std::lock_guard<std::mutex> lock(mutex);
     auto it = byChunk.find(chunk);
-    if (it != byChunk.end()) totalBytes -= it->second.frame->size();
+    if (it != byChunk.end())
+    {
+        totalBytes -= it->second.frame->size();
+        if (it->second.version != base.version) superseded[{chunk, it->second.version}] = it->second.frame;
+    }
+    superseded.erase({chunk, base.version});
     totalBytes += base.frame->size();
     byChunk[chunk] = std::move(base);
 }
@@ -77,6 +86,7 @@ void StoredBases::erase(const ChunkId& chunk)
     auto it = byChunk.find(chunk);
     if (it == byChunk.end()) return;
     totalBytes -= it->second.frame->size();
+    superseded[{chunk, it->second.version}] = it->second.frame;
     byChunk.erase(it);
 }
 
@@ -84,13 +94,21 @@ void StoredBases::clear()
 {
     std::lock_guard<std::mutex> lock(mutex);
     byChunk.clear();
+    superseded.clear();
     totalBytes = 0;
+}
+
+size_t StoredBases::supersededCount() const
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    return superseded.size();
 }
 
 void StoredBases::replace(Map entries)
 {
     std::lock_guard<std::mutex> lock(mutex);
-    byChunk    = std::move(entries);
+    byChunk = std::move(entries);
+    superseded.clear();
     totalBytes = 0;
     for (const auto& kv : byChunk) totalBytes += kv.second.frame->size();
 }

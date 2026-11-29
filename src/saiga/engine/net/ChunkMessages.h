@@ -27,6 +27,7 @@
 #pragma once
 
 #include "saiga/core/math/ChunkId.h"
+#include "saiga/engine/content/StoredBaseCodec.h"
 #include "saiga/export.h"
 
 #include <cstdint>
@@ -40,11 +41,15 @@ namespace Engine
 constexpr size_t kMaxInterestEntries   = 4096;
 constexpr size_t kMaxIndexChunks       = 262144;
 constexpr size_t kMaxChunkSnapshotBody = size_t(8) << 20;
-constexpr uint8_t kSnapshotZstd        = 1;
-constexpr uint8_t kSnapshotDeltas      = 2;
-constexpr uint8_t kSnapshotRecord      = 4;
-constexpr uint8_t kSnapshotBase        = 8;
-constexpr uint8_t kInterestAll         = 1;
+// The body limit of a snapshot with a stored base (the raw base, up to kMaxStoredBaseBytes, on top of the record and
+// the deltas); one limit for the compressed and the raw body (CodeRabbit: a compressible base above 8 MB was rejected
+// only when compressed)
+constexpr size_t kMaxChunkSnapshotBodyWithBase = kMaxChunkSnapshotBody + kMaxStoredBaseBytes + 16;
+constexpr uint8_t kSnapshotZstd                = 1;
+constexpr uint8_t kSnapshotDeltas              = 2;
+constexpr uint8_t kSnapshotRecord              = 4;
+constexpr uint8_t kSnapshotBase                = 8;
+constexpr uint8_t kInterestAll                 = 1;
 
 struct ChunkInterestMessage
 {

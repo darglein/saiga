@@ -3332,14 +3332,18 @@ of `docs/stages/S27_far_content.plan.md`):
   on demand (`StoredBaseConversion::requestNow`, ahead of the background queue); `HostChunkSubscriptions::Stats::
   basesSent` / `deferredForBase`. The client checks that a retired record comes with its base (and only then), decodes
   it (the codec's bounds and hashes, the version and the pin), stores it in `World::storedBases` before the record's
-  listeners and drops it with the chunk (unsubscribe, `Resync`). The chunk index lists such chunks already (another
+  listeners and keeps it when the chunk is dropped or its record moves on (a pure function of seed, pin, chunk and
+  version; a replaced version stays readable for the pool jobs that started before, `StoredBases::set`). The chunk index lists such chunks already (another
   placement version than the current one).
 - **Far bases.** A full `RegionSnapshot` of a node with retired chunks has flag bit 2 and appends to the summary per
   retired chunk (ascending index) its index, version and the instances with `counter < keptCount(v, slot, L)` (the far
   cache's per-chunk form); immutable, never in a partial snapshot (bit 2 with bit 3 is an error); the host defers the
-  snapshot until the chunks' stored bases exist. The client requires one for every retired chunk of a full snapshot,
-  checks the counters against the node's level and keeps them with the summary (`FarSummary::farBases`, kept by partial
-  resends).
+  snapshot until the chunks' stored bases exist. The far bases stay below half of `kMaxRegionSnapshotBody`: a base that
+  does not fit whole is omitted (in index order; `farBasesOmitted`), and its retired chunk draws no tier-1 instances at
+  that level (the finer nodes carry them). The client accepts a missing base, rejects a base of a chunk that is not
+  retired at the base's version or with a generator slot or counter outside the node's level, and keeps them with the
+  summary (`FarSummary::farBases`, kept by partial resends; part of the far cache key, so a base built before they
+  arrived is rebuilt).
 
 ### 13.3 Ownership [planned: S16; moving platforms: S40]
 

@@ -1258,6 +1258,9 @@ SaveOpenResult SaveDirectory::open()
                     return fail(where + ": the record has a stored base, its index entry has none");
                 sp.records.push_back(std::move(r));
             }
+            else if (rc.storedBase)
+                // CodeRabbit: a record read for its terrain only dropped its stored base without the presence check
+                return fail(where + ": the record has a stored base, its index entry has none");
             dir.store.indexEntries[ie.key] = std::move(ce);
         }
         if (corrupt)

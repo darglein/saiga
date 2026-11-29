@@ -50,8 +50,9 @@ class SAIGA_ENGINE_API StoredBases
     // The chunk's entry (none: no stored base)
     std::optional<StoredBase> find(const ChunkId& chunk) const;
     bool has(const ChunkId& chunk) const;
-    // The decoded placement of the chunk at the version (false: none stored at that version). A stored frame was
-    // validated when it entered (load, conversion, snapshot): a frame that does not decode stops the program
+    // The decoded placement of the chunk at the version (false: none stored at that version; also a superseded entry,
+    // see set). A stored frame was validated when it entered (load, conversion, snapshot): a frame that does not decode
+    // stops the program
     bool placement(const ChunkId& chunk, uint16_t version, ChunkPlacement& out) const;
     size_t count() const;
     // The compressed bytes of every frame
@@ -59,15 +60,19 @@ class SAIGA_ENGINE_API StoredBases
     // A copy of every entry in ChunkId order (saves)
     Map all() const;
 
-    // Main thread
+    // Main thread. set and erase keep the replaced entry readable by its version (placement) until clear or replace: a
+    // pool job that started at the old version may still read it (CodeRabbit: a client's snapshot of a newer retired
+    // version replaced the base a running residency job needed). Superseded entries are not counted, saved or listed
     void set(const ChunkId& chunk, StoredBase base);
     void erase(const ChunkId& chunk);
     void clear();
     void replace(Map entries);
+    size_t supersededCount() const;
 
    private:
     mutable std::mutex mutex;
     Map byChunk;
+    std::map<std::pair<ChunkId, uint16_t>, std::shared_ptr<const std::vector<uint8_t>>> superseded;
     uint64_t totalBytes = 0;
 };
 

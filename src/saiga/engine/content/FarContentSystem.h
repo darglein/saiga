@@ -206,6 +206,7 @@ class SAIGA_ENGINE_API FarContentSystem
     {
         uint64_t counter = 0;
         std::vector<VersionRun> runs;
+        uint64_t key = 0;  // the base's far key (with the received far bases)
         std::shared_ptr<FarBuildRequest> request;
     };
     struct Built

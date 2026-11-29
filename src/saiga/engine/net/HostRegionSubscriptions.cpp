@@ -248,18 +248,13 @@ bool HostRegionSubscriptions::farBasesOf(const RegionId& node, const std::vector
     bool complete            = true;
     // The far bases stay below half the body limit (S27 review: a retired version is not thinned, so a coarse node of
     // many retired chunks passed kMaxRegionSnapshotBody and the client rejected the snapshot): the chunks beyond the
-    // budget, in index order (deterministic), get no far base; the client draws nothing for them at this level (the
-    // finer nodes carry them)
+    // budget (in index order, each base whole: deterministic) get no far base; the client draws nothing for them at
+    // this level (the finer nodes carry them)
     const size_t budget = kMaxRegionSnapshotBody / 2 / kMaxEncodedInstanceBytes;
     size_t instances    = 0;
     for (const FarChunkState& st : states)
     {
         if (!g.retirement.retired(st.version)) continue;
-        if (instances >= budget)
-        {
-            statistics.farBasesOmitted++;
-            continue;
-        }
         ChunkId c;
         c.space = node.space;
         c.x     = n.x0 + st.index % n.nx;
@@ -277,6 +272,13 @@ bool HostRegionSubscriptions::farBasesOf(const RegionId& node, const std::vector
         for (const TierOneInstance& t : p.instances)
             if (t.key.counter < g.generator->keptCount(st.version, t.key.generatorSlot, node.level))
                 b.instances.push_back(t);
+        // The candidate checked whole before it is appended (CodeRabbit: one chunk of a million retained instances
+        // passed the check of the bases before it and exceeded the client's body limit)
+        if (instances + b.instances.size() > budget)
+        {
+            statistics.farBasesOmitted++;
+            continue;
+        }
         instances += b.instances.size();
         out.push_back(std::move(b));
     }

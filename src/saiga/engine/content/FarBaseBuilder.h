@@ -46,9 +46,10 @@ class SAIGA_ENGINE_API FarBaseBuilder
     using Block = std::vector<BlockChunk>;
 
     // FNV-1a 64 seeded "saiga.far.base.v1" over the generator name, the pinned version, the plan hash, the node, the
-    // version runs and the far hash (the far cache key)
+    // version runs and the far hash (the far cache key); retired (non-empty): also the received bases' chunks and
+    // instance keys (CodeRabbit: a base built before they arrived was served after, its retired chunks empty)
     static uint64_t key(const SpaceGeneration& space, const RegionId& node, const std::vector<VersionRun>& runs,
-                        uint64_t farHash);
+                        uint64_t farHash, const FarRetiredBases* retired = nullptr);
     // The parent's base can seed the node's (its versions restricted to the node equal the node's)
     static bool parentUsable(const FarBase& parent, const RegionId& node, const std::vector<uint16_t>& versions,
                              int32_t sizeChunks);

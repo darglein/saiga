@@ -6,6 +6,7 @@
 
 #include "saiga/engine/net/ChunkMessages.h"
 
+#include "saiga/core/util/assert.h"
 #include "saiga/engine/content/ChunkRecords.h"
 #include "saiga/engine/net/WireFormat.h"
 #include "saiga/engine/terrain/TerrainDeltaCodec.h"
@@ -149,6 +150,8 @@ void encodeChunkSnapshot(const ChunkSnapshotMessage& m, std::vector<uint8_t>& ou
         writeVarint(body, m.storedBase.size());
         body.insert(body.end(), m.storedBase.begin(), m.storedBase.end());
     }
+    SAIGA_ASSERT(body.size() <= (m.hasBase ? kMaxChunkSnapshotBodyWithBase : kMaxChunkSnapshotBody),
+                 "encodeChunkSnapshot: the body exceeds the receivers' limit");
     bool zstd = false;
     std::vector<uint8_t> packed;
     if (body.size() >= kZstdBodyBytes)
@@ -198,17 +201,21 @@ bool decodeChunkSnapshot(const uint8_t* data, size_t size, ChunkSnapshotMessage&
     std::vector<uint8_t> unpacked;
     const uint8_t* body = data + r.pos;
     size_t bodySize     = r.remaining();
+    // The same limit for the raw and the compressed body
+    const size_t limit = out.hasBase ? kMaxChunkSnapshotBodyWithBase : kMaxChunkSnapshotBody;
     if (flags & kSnapshotZstd)
     {
         const unsigned long long content = ZSTD_getFrameContentSize(body, bodySize);
-        if (content == ZSTD_CONTENTSIZE_ERROR || content == ZSTD_CONTENTSIZE_UNKNOWN || content > kMaxChunkSnapshotBody)
-            return (error = "ChunkSnapshot: a compressed body of unknown size or above 8 MB", false);
+        if (content == ZSTD_CONTENTSIZE_ERROR || content == ZSTD_CONTENTSIZE_UNKNOWN || content > limit)
+            return (error = "ChunkSnapshot: a compressed body of unknown size or above the limit", false);
         unpacked.resize(size_t(content));
         const size_t n = ZSTD_decompress(unpacked.data(), unpacked.size(), body, bodySize);
         if (ZSTD_isError(n) || n != unpacked.size()) return (error = "ChunkSnapshot: a corrupt compressed body", false);
         body     = unpacked.data();
         bodySize = unpacked.size();
     }
+    else if (bodySize > limit)
+        return (error = "ChunkSnapshot: a body above the limit", false);
     WireReader b(body, bodySize);
     if (out.hasRecord)
     {

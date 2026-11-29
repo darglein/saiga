@@ -20,7 +20,7 @@ namespace Saiga
 namespace Engine
 {
 uint64_t FarBaseBuilder::key(const SpaceGeneration& space, const RegionId& node, const std::vector<VersionRun>& runs,
-                             uint64_t farHash)
+                             uint64_t farHash, const FarRetiredBases* retired)
 {
     Hasher h(fnv1a64("saiga.far.base.v1"));
     auto u16 = [&](uint16_t v) { h.addU8(uint8_t(v & 0xFF)).addU8(uint8_t(v >> 8)); };
@@ -36,6 +36,15 @@ uint64_t FarBaseBuilder::key(const SpaceGeneration& space, const RegionId& node,
         h.addU32(r.length);
     }
     h.addU64(farHash);
+    if (retired && !retired->empty())
+    {
+        h.addU32(uint32_t(retired->size()));
+        for (const auto& [index, instances] : *retired)
+        {
+            h.addI32(index).addU32(uint32_t(instances.size()));
+            for (const TierOneInstance& t : instances) h.addU32(t.key.generatorSlot).addU32(t.key.counter);
+        }
+    }
     return h.value();
 }
 
@@ -113,17 +122,20 @@ FarBaseBuilder::Block FarBaseBuilder::buildBlock(const SpaceGeneration& space, c
             {
                 const uint32_t lo = parent ? g.keptCount(v, s, level + 1) : 0;
                 const uint32_t hi = g.keptCount(v, s, level);
+                if (stored)
+                {
+                    // A stored or received base holds the chunk's whole prefix [0, hi): taken alone, not on top of the
+                    // parent's (CodeRabbit: a parent without the chunk's base, e.g. omitted from a coarse snapshot,
+                    // left out the counters below kept(L + 1))
+                    for (const TierOneInstance& t : *stored)
+                        if (t.key.generatorSlot == s && t.key.counter < hi) bc.instances.push_back(t);
+                    continue;
+                }
                 if (parent)
                     for (const TierOneInstance* t = pFirst; t != pLast; ++t)
                         if (t->key.generatorSlot == s) bc.instances.push_back(*t);
                 if (hi <= lo) continue;
-                if (stored)
-                {
-                    for (const TierOneInstance& t : *stored)
-                        if (t.key.generatorSlot == s && t.key.counter >= lo && t.key.counter < hi)
-                            bc.instances.push_back(t);
-                }
-                else if (!space.retirement.callable(v))
+                if (!space.retirement.callable(v))
                 {
                     // A retired chunk without a far base on this peer (a client: the host leaves the far bases out
                     // beyond a snapshot's byte budget, HostRegionSubscriptions::farBasesOf): nothing at this level
