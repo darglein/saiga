@@ -167,10 +167,12 @@ ShaderCode LoadFileAndResolveIncludes(const std::filesystem::path& file, bool ad
                 if (!assert_missing_includes)
                 {
                     // Invalid, with the files found so far and the missing one, so a hot reload watches them. A
-                    // missing file is not in the search paths; it is watched next to the including file.
+                    // missing file is watched at each place it may appear.
                     if (includeFileName.empty() && !include_name.empty())
                     {
-                        result.dependent_files.push_back(file.parent_path() / include_name);
+                        auto candidates = SearchPathes::shader.relativeCandidates(file, include_name);
+                        result.dependent_files.insert(result.dependent_files.end(), candidates.begin(),
+                                                      candidates.end());
                     }
                     else
                     {

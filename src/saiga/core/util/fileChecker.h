@@ -25,6 +25,10 @@ class SAIGA_CORE_API FileChecker
 
     // returns the full file name of 'file' that is relative addressed to 'basefile'
     std::filesystem::path getRelative(const std::filesystem::path& baseFile, const std::filesystem::path& file);
+    // The places where getRelative looks for 'file', in its order, also if it exists at none (e.g. to watch them for
+    // the file to appear).
+    std::vector<std::filesystem::path> relativeCandidates(const std::filesystem::path& baseFile,
+                                                          const std::filesystem::path& file);
 
     /**
      * returns the parent directory of 'file'

@@ -8,6 +8,7 @@
 // that a shader is valid for both backends (GLSLANG::crossCompileGLSL). The tests without a fixture need no device.
 
 #include "saiga/core/framework/framework.h"
+#include "saiga/core/util/fileChecker.h"
 #include "saiga/vulkan/Shader/GLSL.h"
 #include "saiga/vulkan/Shader/ShaderPipeline.h"
 
@@ -427,6 +428,19 @@ TEST_F(VulkanSingleFile, ReloadsWhenAnIncludeChanges)
     temp.write("scale.glsl", "float scale() { return 0.5; }\n");
     std::filesystem::last_write_time(temp.dir / "scale.glsl",
                                      std::filesystem::file_time_type::clock::now() + std::chrono::seconds(5));
+    EXPECT_TRUE(module.autoReload());
+
+    // The same for an include that appears in a search path instead of next to the shader
+    std::filesystem::create_directories(temp.dir / "lib");
+    SearchPathes::shader.addSearchPath(temp.dir / "lib");
+    temp.write("main.glsl",
+               "##GL_FRAGMENT_SHADER\n#version 450\n#include \"color.glsl\"\n#include \"bias.glsl\"\n"
+               "layout(location = 0) out vec4 outColor;\nvoid main() { outColor = color() + bias(); }\n");
+    std::filesystem::last_write_time(file, std::filesystem::file_time_type::clock::now() + std::chrono::seconds(6));
+    EXPECT_FALSE(module.autoReload());
+    temp.write("lib/bias.glsl", "vec4 bias() { return vec4(0.1); }\n");
+    std::filesystem::last_write_time(temp.dir / "lib/bias.glsl",
+                                     std::filesystem::file_time_type::clock::now() + std::chrono::seconds(7));
     EXPECT_TRUE(module.autoReload());
     module.destroy();
 }
