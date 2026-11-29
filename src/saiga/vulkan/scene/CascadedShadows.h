@@ -179,6 +179,12 @@ class SAIGA_VULKAN_API CascadedShadows
     bool anyFit = false;
     // S27f: the last fit was frozen (the receiver footprint is off: the camera moves away from the frozen fit)
     bool frozenFit = false;
+
+   public:
+    // S27f: the casters culled to the receivers' footprint (tests: off for the image comparison)
+    bool receiverFootprint = true;
+
+   private:
     CascadeInput lastInput;
     Vec3 fitLight = Vec3(0, 1, 0);
 

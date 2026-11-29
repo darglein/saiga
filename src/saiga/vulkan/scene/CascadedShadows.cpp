@@ -124,8 +124,10 @@ bool frustumCone(const CascadeInput& in, const Vec3& x, const Vec3& y, double wi
                  double& tanX, double& tanY)
 {
     const double halfY = std::atan(std::tan(in.fovy * 0.5)), halfX = std::atan(std::tan(in.fovy * 0.5) * in.aspect);
-    tanY = std::tan(std::min(halfY + widen, 1.4));
-    tanX = std::tan(std::min(halfX + widen, 1.4));
+    // A widened half angle beyond 80 degrees: no cone (a clamped one would be narrower than the frustum)
+    if (halfX + widen > 1.4 || halfY + widen > 1.4) return false;
+    tanY = std::tan(halfY + widen);
+    tanX = std::tan(halfX + widen);
     std::array<double, 4> angles;
     int n = 0;
     for (int sx : {-1, 1})
@@ -444,7 +446,7 @@ ShadowView CascadedShadows::view(int c, const Vec3& camera, const LightingParame
     // until the next update (margin), the receivers' PCF footprint and normal offset (texels) and 2 m for the grass's
     // per-vertex shadows (a blade's vertices may lie just outside the frustum). Off while frozen (the camera leaves the
     // frozen fit); golden mode fits every cascade in every frame (no rotation margin)
-    if (s.cone && !frozenFit)
+    if (s.cone && !frozenFit && receiverFootprint)
     {
         const Vec3 apex     = s.fitCamera - camera;
         const double margin = s.margin + s.texelSize * (double(p.normalOffsetTexels) + 3.0) + 2.0;

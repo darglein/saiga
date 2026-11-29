@@ -144,7 +144,7 @@ DescriptorSetLayout sceneLayout()
     return layout;
 }
 
-// The planes of the main camera as a view's six (the sixth always passes)
+// The planes of the main camera as a view's eight (CullPlanes: the last three always pass)
 CullPlanes mainPlanes(const std::array<Vec4, 5>& planes)
 {
     const Vec4 none(0, 0, 0, 1e30);

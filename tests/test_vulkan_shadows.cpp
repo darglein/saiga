@@ -203,6 +203,11 @@ TEST_F(Cascades, CullingCountsPerViewMatchCpuReference)
     dedupAgainst(views[2], views[1], 10);
     views[2].smallRadius = 1.5;
     views[2].lodBias     = 1;
+    // S27f: a receiver footprint on the last view (the quadrant x >= 0, y >= 0 of its light xy around the camera): the
+    // count pass's 8 planes against the reference's
+    views[2].coneCount  = 2;
+    views[2].conePlanes = {Vec4(views[2].axisX(0), views[2].axisX(1), views[2].axisX(2), 0.0),
+                           Vec4(views[2].axisY(0), views[2].axisY(1), views[2].axisY(2), 0.0)};
     scene->setShadowViewsOverride(views);
 
     const RenderStatistics st = Stats();
@@ -605,10 +610,13 @@ TEST(CascadesFit, SlowLightMovesInSteps)
 TEST(CascadesFit, ReceiverFootprintCullsCastersBehindTheCamera)
 {
     LightingParameters p;
-    p.sunShadows     = true;
-    const Vec3 light = Vec3(0.3, 0.6, 0.2).normalized();
-    const Vec3 eye   = Vec3(0, 200, 0);
-    const Vec3 ahead = Vec3(0, -0.4, -1).normalized();
+    p.sunShadows = true;
+    // The last cascade is staggered with a long interval: only the turn can make it due (review: with the default
+    // interval 2 the refit assertion held without the rotation test)
+    p.cascadeInterval[3] = 8;
+    const Vec3 light     = Vec3(0.3, 0.6, 0.2).normalized();
+    const Vec3 eye       = Vec3(0, 200, 0);
+    const Vec3 ahead     = Vec3(0, -0.4, -1).normalized();
     CascadedShadows cs;
     cs.fit(cameraInput(eye, ahead, light, 1), p, false);
     const double elevation = std::asin(cs.fittedLight()(1));
@@ -638,6 +646,8 @@ TEST(CascadesFit, ReceiverFootprintCullsCastersBehindTheCamera)
     const Vec3 slight       = (ahead + Vec3(0.05, 0, 0)).normalized();
     cs.fit(cameraInput(eye, slight, light, fitFrame + 1), p, false);
     EXPECT_EQ(cs.cascades()[size_t(last)].lastUpdate, fitFrame) << "a small turn keeps the staggered fit";
+    // ... and its kept footprint still holds a caster on the ground the slightly turned camera sees
+    EXPECT_TRUE(inside(last, eye + slight * (eye(1) / -slight(1)), 5));
     const Vec3 turned = Vec3(1, -0.4, 0).normalized();
     cs.fit(cameraInput(eye, turned, light, fitFrame + 2), p, false);
     EXPECT_EQ(cs.cascades()[size_t(last)].lastUpdate, fitFrame + 2) << "a turn beyond the margin refits";
@@ -1035,6 +1045,43 @@ TEST_F(Shadows, LongShadowLeavesNearCascade)
 // Regression (the flight demo of S36a2): with a static camera and the default intervals (cascade 3 every second frame)
 // the caster sets of cascades 0-2 alternated with cascade 3's updates and the shadows flickered. Now every frame draws
 // the same instances into cascades 0-2 (cascade 3 the same in each of its frames) and the shadow image is the same
+// S27f (Tier 1): the receiver footprint culls casters but changes no pixel: the same frames with and without it are
+// equal, also after a small turn that keeps the staggered last cascade's fit (the casters around the camera: some are
+// culled, so the comparison covers the culling)
+TEST_F(Shadows, ReceiverFootprintKeepsTheImage)
+{
+    Box(321, vec3(300, 0.5f, 300));
+    Box(322, vec3(1, 6, 1));
+    std::vector<StaticInstance> set = {instanceAt(vec3(0, -0.5f, 0), 321)};
+    for (int i = -8; i <= 8; ++i)
+        for (int j = -8; j <= 8; ++j) set.push_back(instanceAt(vec3(float(i) * 17, 6, float(j) * 17), 322));
+    AddSet(set);
+    Sun(Vec3(0.4, 0.5, -0.6));
+    const Vec3 eye(0.01, 14, 6);
+    auto run = [&](bool footprint, uint32_t& casters)
+    {
+        scene->setShadowReceiverFootprint(footprint);
+        Camera(eye, Vec3(0, -0.35, -1));
+        Capture(3);
+        // A small turn (inside the staggered cascade's rotation margin)
+        Camera(eye, Vec3(0.06, -0.35, -1));
+        const TemplatedImage<ucvec4> img = Capture(1);
+        casters                          = 0;
+        for (uint32_t c : scene->statistics().cascadeInstances) casters += c;
+        return img;
+    };
+    uint32_t on = 0, off = 0;
+    const TemplatedImage<ucvec4> a = run(true, on);
+    const TemplatedImage<ucvec4> b = run(false, off);
+    ASSERT_EQ(a.w, b.w);
+    ASSERT_EQ(a.h, b.h);
+    int differ = 0;
+    for (int y = 0; y < a.h; ++y)
+        for (int x = 0; x < a.w; ++x) differ += !(a(y, x) == b(y, x));
+    EXPECT_EQ(differ, 0);
+    EXPECT_LT(on, off) << "casters behind the camera are culled";
+}
+
 TEST_F(Shadows, StaticViewSameCastersEveryFrame)
 {
     Box(311, vec3(300, 0.5f, 300));

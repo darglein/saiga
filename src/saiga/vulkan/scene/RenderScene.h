@@ -291,6 +291,8 @@ class SAIGA_VULKAN_API RenderScene
     // The debug tint of the impostors by the frame of the largest weight (set_far_render's impostor_debug)
     void setImpostorDebug(bool on);
     bool impostorDebug() const;
+    // S27f: the cascades' casters culled to the visible receivers' footprint (default on; tests compare the images)
+    void setShadowReceiverFootprint(bool on);
     // S36a2 (tests): the shadow views the culling uses instead of the cascades' (culled and counted in the statistics,
     // RenderStatistics::cascadeInstances, but not drawn); nullopt: the cascades'
     void setShadowViewsOverride(std::optional<std::vector<ShadowView>> views)

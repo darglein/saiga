@@ -202,6 +202,26 @@ own and dropped if it does not pay off.
   nearly 180 degrees around the light direction, so little is culled (cascades 0-2 there draw trees seen from the side,
   overlapping along the low light: fill rate; Tier 2's coarser casters target it).
 
+- **The sphere-miss early-out is not bit-exact in one place.**
+  - A lane whose ray misses the sphere now returns coverage 0 before the frame fetches. Before, it carried the blended
+    coverage of the frames.
+  - That value feeds `fwidth(s.coverage)` of its quad neighbours, which sharpens the alpha-to-coverage edge.
+  - At mip 0 the old value was about 0, since a missing ray lies outside the baked disc. At the coarse mips of
+    few-pixel cards it was not.
+  - So the alpha-to-coverage mask can differ at the silhouette quads of small MSAA impostors: a sub-pixel difference,
+    Tier 2 in kind (local review).
+- **Local review fixes:**
+  - The footprint test now makes only the turn able to refit (interval 8) and checks a kept caster after a small turn.
+  - New A/B image test `Shadows.ReceiverFootprintKeepsTheImage`: equal frames with the footprint on and off, also after
+    a turn inside the staggered cascade's margin. It uses `RenderScene::setShadowReceiverFootprint`.
+  - The GPU-vs-CPU culling reference covers a view with cone planes.
+  - `frustumCone` gives up above 80-degree half angles instead of clamping.
+  - The impostor casters' pipelines have no rasterizer depth bias (their `depth_greater` compares with the unbiased
+    card).
+  - The count pass reads the cull view in place.
+  - A `static_assert` on the cascade sections, and a sampler comment that keeps the helper early-out's premise
+    visible.
+
 ## Results
 
 The crossing (RTX 5080 Laptop, 1920 x 1080, MSAA 4x, Release; means). The new baselines are `crossing` (noon) and

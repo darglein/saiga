@@ -96,9 +96,10 @@ void ShadowPipelineTable::createVariant(int klass, bool atlas)
     info.depthStencilState.depthCompareOp   = vk::CompareOp::eLessOrEqual;
     info.depthStencilState.depthWriteEnable = VK_TRUE;
     info.rasterizationState.cullMode        = e.twoSided ? vk::CullModeFlagBits::eNone : vk::CullModeFlagBits::eBack;
-    if (!atlas)
+    if (!atlas && !e.impostorSet)
     {
-        // The slope bias (constant factor 0: the receivers' bias is in texels, shadows.glsl)
+        // The slope bias (constant factor 0: the receivers' bias is in texels, shadows.glsl); S27f: not for the
+        // impostor casters (they write their depth; their depth_greater promise compares with the unbiased card)
         info.rasterizationState.depthBiasEnable = VK_TRUE;
         info.dynamicStateEnables.push_back(vk::DynamicState::eDepthBias);
     }
@@ -153,7 +154,7 @@ bool ShadowPipelineTable::bind(vk::CommandBuffer cmd, int klass, vk::DescriptorS
     p->bindRawDescriptorSet(cmd, shadowSet, 1);
     if (entries[size_t(klass)]->impostorSet) p->bindRawDescriptorSet(cmd, impostorSet, 2);
     p->pushConstant(cmd, vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, sizeof(push), &push);
-    cmd.setDepthBias(0.0f, 0.0f, slopeBias);
+    if (!entries[size_t(klass)]->impostorSet) cmd.setDepthBias(0.0f, 0.0f, slopeBias);
     return true;
 }
 

@@ -69,8 +69,9 @@ void main()
 #ifdef ATLAS_DEPTH
     gl_Position = pc.viewProj * vec4(p, 1.0);
 #else
-    // S27f: the card moved towards the light by the fragment shader's bias, so the reconstructed depth (never in front
-    // of the card) is >= the card's: the fragment shader declares depth_greater and keeps early depth
+    // S27f: the card moved by the fragment shader's bias (away from the light, as the surface), so the reconstructed
+    // depth (never in front of the card) is >= the card's: the fragment shader declares depth_greater and keeps early
+    // depth (the impostor casters' pipelines have no rasterizer depth bias)
     gl_Position   = pc.viewProj * vec4(p - normalize(lighting.shadowFitLight.xyz) * pc.bias, 1.0);
     gl_Position.z = max(gl_Position.z, 0.0);
 #endif

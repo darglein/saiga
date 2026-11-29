@@ -663,6 +663,7 @@ void SceneFrameRenderer::render(const FrameInfo& frame)
     timings.enterSection("shadow", cmd);
     subBegin("shadow.cascades", cmd);
     // S27f: each cascade's section and its terrain casters' (every section is written in every frame)
+    static_assert(kMaxCascades == 4, "the cascades' section names below and in sectionNames");
     static const char* cascadeSections[4][2] = {{"shadow.cascades.c0", "shadow.cascades.c0.terrain"},
                                                 {"shadow.cascades.c1", "shadow.cascades.c1.terrain"},
                                                 {"shadow.cascades.c2", "shadow.cascades.c2.terrain"},
@@ -1705,6 +1706,11 @@ const TerrainPass::Stats& RenderScene::terrainPassStats() const
 std::vector<float> RenderScene::readDepthForTests(int& w, int& h)
 {
     return renderer->readDepth(w, h);
+}
+
+void RenderScene::setShadowReceiverFootprint(bool on)
+{
+    cascades->receiverFootprint = on;
 }
 
 void RenderScene::setFoliageTexture(uint32_t foliageSeed)
