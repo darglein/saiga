@@ -38,6 +38,8 @@ struct SceneCamera
     float alpha                = 1;
     float preExposure          = 1;
     bool linear                = false;
+    // S27a: the main camera's pixels per radian, height / (2 tan(fovy / 2)) (the far rules' projected size)
+    float pixelsPerRadian = 1;
 };
 
 /**
@@ -122,11 +124,14 @@ class SAIGA_VULKAN_API SceneCulling
     bool multiDrawIndirect() const { return multiDraw; }
     // The tracked meshes of the statistics (RenderScene::trackMeshStatistics), from the next recordTransfer
     void setTrackedMeshes(const std::vector<MeshId>& meshes);
+    // S27a: the far rules (FarFrame, binding 15), from the next recordTransfer
+    void setFarParameters(const FarRenderParameters& p) { farRules = p; }
+    const FarRenderParameters& farParameters() const { return farRules; }
 
    private:
     struct Frame
     {
-        Buffer offsets, chunks, dynamics, stats, staging, views, scratchBases;
+        Buffer offsets, chunks, dynamics, stats, staging, views, scratchBases, farFrame;
         vk::DescriptorSet set;
         uint32_t chunkCount = 0;
         bool culled         = false;
@@ -190,6 +195,7 @@ class SAIGA_VULKAN_API SceneCulling
     UploadBatch batch;
     std::vector<WorkChunk> chunkList;
     std::vector<MeshId> trackedMeshes;
+    FarRenderParameters farRules;
 
     // The new size of a storage buffer: max(2x, required) within the limit; more than the limit is a fatal error
     size_t storageSize(const Buffer& b, size_t bytes, const char* what) const;

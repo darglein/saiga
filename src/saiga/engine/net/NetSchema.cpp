@@ -109,7 +109,8 @@ NetSchema NetSchema::fromWorld(const World& world)
     for (const ActionList::Held& h : world.actionList().held) s.held.push_back({h.bit, h.name});
     std::sort(s.held.begin(), s.held.end());
     for (const SpaceTemplate& t : world.worldConfig().spaceTemplates)
-        s.templates.push_back(Template{t.name, uint8_t(t.kind), t.baseSpacing, t.sizeChunks, uint16_t(t.generator)});
+        s.templates.push_back(Template{t.name, uint8_t(t.kind), t.baseSpacing, t.sizeChunks, uint16_t(t.generator),
+                                       uint8_t(t.farLevels)});
     s.worldFlags       = world.streaming() ? 1u : 0u;
     s.maxChunksPerPeer = uint32_t(world.worldConfig().network.maxChunksPerPeer);
     return s;
@@ -193,6 +194,7 @@ void NetSchema::encodeSection(NetSchemaSection section, std::vector<uint8_t>& ou
                 putI32(out, t.baseSpacing);
                 putI32(out, t.sizeChunks);
                 putU16(out, t.generator);
+                putU8(out, t.farLevels);
             }
             break;
         case NetSchemaSection::Flags:

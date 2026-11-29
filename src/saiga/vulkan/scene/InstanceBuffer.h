@@ -45,6 +45,8 @@ class SAIGA_VULKAN_API InstanceBuffer
         // (RenderScene::setMeshLodDistances) without visiting the instances
         Vec3 spheresMin = Vec3::Zero(), spheresMax = Vec3::Zero();
         double maxScale = 0;
+        // S27a: an instance of the set may grow by the far size compensation (the padding grows with it)
+        bool compensated = false;
         std::vector<MeshId> meshes;
         // Region-relative AABB of the padded bounding spheres: the unpadded AABB grown by the largest padding of its
         // meshes times maxScale (empty: hasBounds false)
@@ -104,6 +106,13 @@ class SAIGA_VULKAN_API InstanceBuffer
     void removeSet(InstanceSetHandle set);
     // The padded bounds and end distances of the sets with instances of the mesh (after setMeshLodDistances)
     void refreshBounds(MeshId mesh, const MeshPool& meshes);
+    // S27a: the largest size compensation of the far rules (1: off); the bounds of far-managed instances of compensated
+    // meshes grow by it, so the CPU tests never drop an enlarged instance before the count pass (every set's bounds
+    // are recomputed on a change)
+    void setCompensationMax(double maxScale, const MeshPool& meshes);
+    double compensationMax() const { return farCompensationMax; }
+    // S27a: the capacity of the static instance buffer up front (in instances; clamped to the limit)
+    void reserve(uint64_t instances) { buffer.reserve(instances); }
 
     InstanceHandle addDynamic(MeshId mesh);
     void setDynamic(InstanceHandle h, const ChunkId& chunk, const DynamicPose& prev, const DynamicPose& curr,
@@ -138,6 +147,7 @@ class SAIGA_VULKAN_API InstanceBuffer
     std::vector<Slot> slotList;
     std::vector<uint32_t> freeSlots;
     std::map<ChunkId, std::pair<uint32_t, uint32_t>> chunkSlots;  // slot, references
+    double farCompensationMax = 1;
 
     uint32_t allocateSlot(const Slot& s);
     void freeSlot(uint32_t slot);

@@ -74,8 +74,9 @@ void InstanceBuffer::freeSlot(uint32_t slot)
 
 void InstanceBuffer::computeBounds(Set& s, const MeshPool& meshes)
 {
-    s.hasBounds = false;
-    s.maxScale  = 0;
+    s.hasBounds   = false;
+    s.maxScale    = 0;
+    s.compensated = false;
     s.meshes.clear();
     Vec3 lo = Vec3::Zero();
     Vec3 hi = Vec3::Zero();
@@ -86,10 +87,18 @@ void InstanceBuffer::computeBounds(Set& s, const MeshPool& meshes)
         if (inst.scale == 0) continue;
         const MeshPool::Mesh* m = meshes.mesh(inst.mesh);
         SAIGA_ASSERT(m, "RenderScene: an instance of an unregistered mesh (register the mesh before the set)");
-        const quat q        = inst.getRotation();
-        const double scale  = double(inst.scale);
-        const Vec3 center   = inst.getPosition().cast<double>() + rotate(q, m->sphereCenter.cast<double>() * scale);
-        const double radius = double(m->sphereRadius) * scale;
+        const quat q       = inst.getRotation();
+        const double scale = double(inst.scale);
+        const Vec3 center  = inst.getPosition().cast<double>() + rotate(q, m->sphereCenter.cast<double>() * scale);
+        double radius      = double(m->sphereRadius) * scale;
+        // S27a: a far-managed instance of a compensated mesh may grow by up to compensationMax about its origin
+        if ((inst.flags & kFarManagedFlag) && (inst.flags & 15) != kFarAlwaysLevel && m->farCompensate &&
+            farCompensationMax > 1)
+        {
+            radius = radius * farCompensationMax +
+                     double(m->sphereCenter.cast<double>().norm()) * scale * (farCompensationMax - 1);
+            s.compensated = true;
+        }
         const Vec3 r(radius, radius, radius);
         if (!s.hasBounds)
         {
@@ -122,9 +131,19 @@ void InstanceBuffer::padBounds(Set& s, const MeshPool& meshes)
         padding                 = std::max(padding, double(m->boundsPadding));
         s.maxEndDistance        = std::max(s.maxEndDistance, double(m->lastEndDistance()));
     }
-    const double p = padding * s.maxScale;
+    // The GPU grows the padded sphere of a compensated instance by up to farCompensationMax (CodeRabbit #97: the
+    // padding was not scaled, and a set could be rejected while a grown instance reached the frustum)
+    const double p = padding * s.maxScale * (s.compensated ? farCompensationMax : 1.0);
     s.boundsMin    = s.spheresMin - Vec3(p, p, p);
     s.boundsMax    = s.spheresMax + Vec3(p, p, p);
+}
+
+void InstanceBuffer::setCompensationMax(double maxScale, const MeshPool& meshes)
+{
+    maxScale = std::max(maxScale, 1.0);
+    if (maxScale == farCompensationMax) return;
+    farCompensationMax = maxScale;
+    for (auto& [id, s] : setMap) computeBounds(s, meshes);
 }
 
 void InstanceBuffer::refreshBounds(MeshId mesh, const MeshPool& meshes)

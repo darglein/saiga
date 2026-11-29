@@ -37,6 +37,9 @@ class SAIGA_ENGINE_API GeneratorList
         std::shared_ptr<const Generator> generator;
         // The slot table at registration (slots() is called once)
         std::vector<GeneratorSlot> slots;
+        // S27a (H4): FNV-1a 64 seeded "saiga.far.thinning.v1" over the name and every keptCount(v, s, L) of the
+        // versions 1..version(), the slots and the levels 0..kMaxFarLevels - 1 (the far cache key; S27b's handshake)
+        uint64_t farHash = 0;
     };
     // Null if not registered
     const Entry* find(GeneratorId id) const;
@@ -47,14 +50,19 @@ class SAIGA_ENGINE_API GeneratorList
     std::vector<const Entry*> byName() const;
 
     // The registration checks (every build, SAIGA_EXIT_ERROR): at most 200 slots, candidatesPerChunk <= 2^24, unique
-    // slot names, exactly one of ReSnapOnEdit / TombstoneOnEdit per slot, keptCount(slot, 0) == candidatesPerChunk and
-    // non-increasing in the level, unique names and IDs (add), a legacyTerrain generator without slots, every
-    // template's generator registered
+    // slot names, exactly one of ReSnapOnEdit / TombstoneOnEdit per slot, per version 1..version() keptCount(v, slot,
+    // 0) == candidatesPerChunk and non-increasing over the levels 0..kMaxFarLevels - 1 (S27a), unique names and IDs
+    // (add), a legacyTerrain generator without slots, every template's generator registered
     void validate(const std::vector<SpaceTemplate>& templates) const;
 
    private:
     std::map<GeneratorId, Entry> byId;
 };
+
+// The far hash of a generator with its slot table (GeneratorList::Entry::farHash): the thinning of the versions 1 ..
+// upTo (0: the generator's version). A committed hash entry bounds it by its placement version, so a new version does
+// not change the hashes of the released ones
+SAIGA_ENGINE_API uint64_t farThinningHash(const Generator& generator, uint32_t slotCount, uint32_t upTo = 0);
 
 // FlatGenerator as 0, then the game's generators (null: none); validated against the templates
 SAIGA_ENGINE_API GeneratorList makeGeneratorList(void (*games)(GeneratorList&),

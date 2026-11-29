@@ -14,6 +14,7 @@
 #include "saiga/engine/streaming/ChunkResidency.h"
 #include "saiga/engine/streaming/SimulationSet.h"
 #include "saiga/engine/terrain/TerrainSystem.h"
+#include "saiga/vulkan/scene/DebugLines.h"
 #include "saiga/vulkan/scene/RenderScene.h"
 #include "saiga/vulkan/window/Window.h"
 
@@ -841,6 +842,131 @@ void EngineApp::streamingSection()
     }
 }
 
+void EngineApp::farContentSection()
+{
+    World& w                        = *gameWorld;
+    const FarContentSystem& f       = w.farContent();
+    const FarContentSystem::Stats s = f.stats();
+    const bool served               = view.space < w.spaceCount() && f.servesSpace(view.space);
+    if (!served) ImGui::TextDisabled("not drawn in the camera's space (farLevels 0, a streaming client or disabled)");
+    if (DebugUiStyle::beginProperties("##far"))
+    {
+        DebugUiStyle::property("nodes");
+        std::string levels;
+        for (int l = 0; l < kMaxFarLevels; ++l)
+            if (s.nodesPerLevel[size_t(l)] > 0)
+                levels += (levels.empty() ? "" : ", ") + std::string("L") + std::to_string(l) + " " +
+                          std::to_string(s.nodesPerLevel[size_t(l)]);
+        ImGui::Text("%s", levels.empty() ? "none" : levels.c_str());
+        DebugUiStyle::property("resident instances");
+        ImGui::Text("%.2f M (cap %.2f M)", double(s.residentInstances) / 1e6, double(f.effectiveCap()) / 1e6);
+        DebugUiStyle::property("desired / pending");
+        ImGui::Text("%llu desired, %d pending (max %d)", (unsigned long long)s.desiredNodes, f.pendingRequests(),
+                    s.maxPending);
+        DebugUiStyle::property("builds");
+        ImGui::Text("%llu (%.0f ms of pool time), %llu memory hits, %llu disk hits", (unsigned long long)s.builds,
+                    s.buildMs, (unsigned long long)s.memoryHits, (unsigned long long)s.diskHits);
+        DebugUiStyle::property("swaps");
+        ImGui::Text("%llu (%llu late), %llu rebuilds, %llu dropped", (unsigned long long)s.swaps,
+                    (unsigned long long)s.lateSwaps, (unsigned long long)s.rebuilds,
+                    (unsigned long long)s.resultsDropped);
+        if (renderScene)
+        {
+            const Vulkan::RenderStatistics& r = renderScene->statistics();
+            DebugUiStyle::property("drawn far instances");
+            ImGui::Text("%u (%u in a fade band)", r.farInstances, r.farFaded);
+        }
+        DebugUiStyle::endProperties();
+    }
+    // The settings (runtime, not saved): a change selects every node again
+    const FarContentSettings before = f.settings();
+    FarContentSettings settings     = before;
+    bool changed                    = false;
+    if (DebugUiStyle::beginProperties("##farSettings"))
+    {
+        DebugUiStyle::property("enabled");
+        changed |= ImGui::Checkbox("##far enabled", &settings.enabled);
+        DebugUiStyle::property("full distance D0");
+        float d0 = float(settings.fullDistance);
+        // AlwaysClamp: a value typed with Ctrl+Click stays in range (CodeRabbit #97: a typed level ratio of 1 reached
+        // setSettings, which exits on it)
+        const ImGuiSliderFlags clamp = ImGuiSliderFlags_AlwaysClamp;
+        if (ImGui::DragFloat("##far d0", &d0, 10, 0, 100000, d0 == 0 ? "the template's fullRadius" : "%.0f m", clamp))
+        {
+            settings.fullDistance = std::max(0.0f, d0);
+            changed               = true;
+        }
+        DebugUiStyle::property("level ratio");
+        float ratio = float(settings.levelRatio);
+        if (ImGui::SliderFloat("##far ratio", &ratio, 1.05f, 2.0f, "%.2f", clamp))
+        {
+            settings.levelRatio = ratio;
+            changed             = true;
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("An instance of importance level L is drawn up to D0 * ratio^L (smaller: thinner)");
+        DebugUiStyle::property("view distance");
+        float viewDistance = float(settings.viewDistance);
+        if (ImGui::DragFloat("##far view", &viewDistance, 100, 100, 100000, "%.0f m", clamp))
+        {
+            settings.viewDistance = std::max(100.0f, viewDistance);
+            changed               = true;
+        }
+        DebugUiStyle::property("min pixels");
+        changed |= ImGui::SliderFloat("##far px", &settings.render.minPixels, 0, 8, "%.2f px", clamp);
+        DebugUiStyle::property("size compensation");
+        changed |= ImGui::SliderFloat("##far comp", &settings.render.compensationStrength, 0, 3, "%.2f", clamp);
+        DebugUiStyle::property("node bounds");
+        ImGui::Checkbox("##far bounds", &farNodeBounds);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Draws the installed far nodes' squares, coloured by level");
+        DebugUiStyle::endProperties();
+    }
+    // Applied between steps: only the fields this frame's UI changed, onto the settings current then (CodeRabbit #97:
+    // the whole snapshot reverted a change an MCP call made in the poll before the queue ran)
+    if (changed)
+        queueBetweenSteps(
+            [this, before, settings]()
+            {
+                FarContentSettings now = gameWorld->farContent().settings();
+                if (settings.enabled != before.enabled) now.enabled = settings.enabled;
+                if (settings.fullDistance != before.fullDistance) now.fullDistance = settings.fullDistance;
+                if (settings.levelRatio != before.levelRatio) now.levelRatio = settings.levelRatio;
+                if (settings.viewDistance != before.viewDistance) now.viewDistance = settings.viewDistance;
+                if (settings.render.minPixels != before.render.minPixels)
+                    now.render.minPixels = settings.render.minPixels;
+                if (settings.render.compensationStrength != before.render.compensationStrength)
+                    now.render.compensationStrength = settings.render.compensationStrength;
+                gameWorld->setFarContentSettings(now);
+            });
+}
+
+void EngineApp::drawFarNodeBounds()
+{
+    if (!renderScene || !gameWorld) return;
+    const World& w = *gameWorld;
+    // One colour per level (sRGB display colours)
+    static const vec3 colors[] = {vec3(1, 1, 1),       vec3(1, 0.3f, 0.3f),   vec3(1, 0.7f, 0.2f), vec3(1, 1, 0.2f),
+                                  vec3(0.3f, 1, 0.3f), vec3(0.2f, 1, 1),      vec3(0.3f, 0.5f, 1), vec3(0.7f, 0.3f, 1),
+                                  vec3(1, 0.3f, 1),    vec3(0.6f, 0.6f, 0.6f)};
+    for (const RegionId& n : w.farContent().installedNodes())
+    {
+        if (n.space != view.space) continue;
+        const double size = std::ldexp(chunkSize, n.level);
+        const double x0 = n.x * size, z0 = n.z * size;
+        // Slightly inside the square (neighbours' outlines stay apart), on the terrain at the corners plus 2 m
+        const double inset          = std::min(4.0, size * 0.02);
+        const std::array<Vec3, 4> c = {Vec3(x0 + inset, 0, z0 + inset), Vec3(x0 + size - inset, 0, z0 + inset),
+                                       Vec3(x0 + size - inset, 0, z0 + size - inset),
+                                       Vec3(x0 + inset, 0, z0 + size - inset)};
+        std::array<Vec3, 4> p;
+        for (int i = 0; i < 4; ++i)
+            p[size_t(i)] = Vec3(c[size_t(i)].x(), w.terrainHeight(n.space, c[size_t(i)].x(), c[size_t(i)].z()) + 2,
+                                c[size_t(i)].z());
+        const vec3 color = colors[std::min<int>(n.level, 9)];
+        for (int i = 0; i < 4; ++i) renderScene->debugLines().addLine(p[size_t(i)], p[size_t(i + 1) % 4], color);
+    }
+}
+
 void EngineApp::engineTab()
 {
     World& w = *gameWorld;
@@ -966,6 +1092,8 @@ void EngineApp::engineTab()
     }
     // S24: the resident chunk set of this world (its streaming centres), stalls, islands, Simulated
     if (ui->section("engine/Streaming", "Streaming", false)) streamingSection();
+    // S27a: the far nodes of the view
+    if (ui->section("engine/Far", "Far content", false)) farContentSection();
     // S25: the save directory in one line (commit, in flight, last error)
     {
         const World& sw = startWorld();

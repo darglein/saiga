@@ -6,6 +6,8 @@
 
 #include "saiga/engine/content/ContentHashFile.h"
 
+#include "saiga/engine/content/FarBaseBuilder.h"
+#include "saiga/engine/content/FarSummary.h"
 #include "saiga/engine/content/GenerationPipeline.h"
 #include "saiga/engine/content/gen/FixedMath.h"
 #include "saiga/engine/content/gen/IntNoise.h"
@@ -22,6 +24,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <set>
 
 namespace Saiga
@@ -369,6 +372,37 @@ Json checkEntry(const WorldSetup& base, const Json& entry, int index, Checker& c
 }
 }  // namespace
 
+namespace
+{
+// An update run's write: the file through a sibling ".tmp" that replaces it (a failed write keeps the file); the
+// report fails either way
+void writeUpdated(const std::string& file, const Json& out, Checker& c, ContentHashReport& report)
+{
+    std::string text;
+    pretty(out, 0, text);
+    // Into a sibling file that replaces the file only when written completely (PR review: a failed write of the
+    // truncated file lost it and still reported "updated")
+    const std::string tmp = file + ".tmp";
+    std::error_code ec;
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        f << text << "\n";
+        f.close();
+        if (f) std::filesystem::rename(tmp, file, ec);
+        if (!f || ec)
+        {
+            std::filesystem::remove(tmp, ec);
+            c.problem(file + ": cannot be written");
+            report.ok = false;
+            return;
+        }
+    }
+    report.updated = true;
+    c.problem(file + ": updated (an update run fails; commit the file in a dedicated commit with the reason)");
+    report.ok = false;
+}
+}  // namespace
+
 ContentHashReport checkContentHashes(const WorldSetup& setup, const std::string& file, bool update,
                                      std::shared_ptr<ContentCache> cache)
 {
@@ -424,28 +458,200 @@ ContentHashReport checkContentHashes(const WorldSetup& setup, const std::string&
     }
     if (update)
     {
-        std::string text;
-        pretty(Json(out), 0, text);
-        // Into a sibling file that replaces the file only when written completely (PR review: a failed write of the
-        // truncated file lost it and still reported "updated")
-        const std::string tmp = file + ".tmp";
+        writeUpdated(file, Json(out), c, report);
+        return finish();
+    }
+    report.ok = report.problems.empty();
+    return finish();
+}
+
+ContentHashReport checkFarHashes(const WorldSetup& setup, const std::string& file, bool update,
+                                 std::shared_ptr<ContentCache> cache)
+{
+    const auto start = std::chrono::steady_clock::now();
+    ContentHashReport report;
+    Checker c{report, update};
+    auto finish = [&]()
+    {
+        report.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        return report;
+    };
+    Json root;
+    std::string error;
+    if (!readJsonFile(file, root, error))
+    {
+        c.problem(error);
+        return finish();
+    }
+    if (root["format"].number_value() != 1 || !root["setups"].is_array())
+    {
+        c.problem(file + ": expected {\"format\": 1, \"setups\": [...]}");
+        return finish();
+    }
+    Json::object out = root.object_items();
+    Json::array setups;
+    for (size_t i = 0; i < root["setups"].array_items().size(); ++i)
+    {
+        const Json& entry = root["setups"][i];
+        if (entry["far"].is_null())
         {
-            std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-            f << text << "\n";
-            f.close();
-            ec.clear();
-            if (f) std::filesystem::rename(tmp, file, ec);
-            if (!f || ec)
-            {
-                std::filesystem::remove(tmp, ec);
-                c.problem(file + ": cannot be written");
-                report.ok = false;
-                return finish();
-            }
+            setups.push_back(entry);
+            continue;
         }
-        report.updated = true;
-        c.problem(file + ": updated (an update run fails; commit the file in a dedicated commit with the reason)");
+        report.entries++;
+        const std::string w  = "setups[" + std::to_string(i) + "] (" + entry["name"].string_value() + ").far";
+        Json::object e       = entry.object_items();
+        uint64_t seed        = 0;
+        const Json& farBlock = entry["far"];
+        if (!farBlock.is_object() || !farBlock["nodes"].is_object() || !farBlock["thinning"].is_object() ||
+            !entry["seed"].is_string() || !parseU64(entry["seed"].string_value(), false, seed))
+        {
+            c.problem(w +
+                      ": expected {\"thinning\": {...}, \"nodes\": {...}, \"digest\": \"0x..\"} and the "
+                      "entry's seed");
+            setups.push_back(entry);
+            continue;
+        }
+        WorldSetup s    = setup;
+        s.seed          = seed;
+        s.sharedContent = nullptr;
+        GenerationPins pins;
+        // CodeRabbit #97: a generators value that is not an object gave no pins and the build's versions
+        bool pinsOk = entry["generators"].is_object();
+        if (!pinsOk)
+            c.problem(w + ".generators: expected an object of {plan_version, placement_version} per generator");
+        for (const auto& [name, g] : entry["generators"].object_items())
+        {
+            int64_t plan = 0, place = 0;
+            pinsOk = pinsOk && c.integer(g["plan_version"], 1, 65535, w + ": " + name + ".plan_version", plan) &&
+                     c.integer(g["placement_version"], 1, 65535, w + ": " + name + ".placement_version", place);
+            pins.pinned[name]  = uint16_t(plan);
+            pins.current[name] = uint16_t(place);
+        }
+        ContentCache localCache;
+        ContentCache& cc            = cache ? *cache : localCache;
+        const GenerationPlans plans = pinsOk ? GenerationPipeline::build(s, pins, cc) : GenerationPlans();
+        if (!pinsOk || !plans.ok())
+        {
+            if (pinsOk) c.problem(w + ": phase A: " + plans.error);
+            setups.push_back(entry);
+            continue;
+        }
+        Json::object farOut;
+        // The thinning hashes (name order: the JSON object's order)
+        Json::object thinning;
+        Hasher digest(fnv1a64("saiga.far.digest.v1"));
+        for (const auto& kv : farBlock["thinning"].object_items())
+        {
+            const GeneratorList::Entry* g = plans.generators->findByName(kv.first);
+            if (!g)
+            {
+                c.problem(w + ".thinning." + kv.first + ": the generator is not registered");
+                continue;
+            }
+            // Bounded by the entry's placement version (CodeRabbit #97: a new version changed a released entry)
+            auto pc            = pins.current.find(kv.first);
+            const uint64_t fh  = farThinningHash(*g->generator, uint32_t(g->slots.size()),
+                                                pc == pins.current.end() ? 0u : uint32_t(pc->second));
+            thinning[kv.first] = c.compare(kv.second, fh, w + ".thinning." + kv.first);
+            digest.addU64(fh);
+        }
+        farOut["thinning"] = thinning;
+        // The nodes, the coarsest first (each from its parent's base where it is built)
+        struct NodeEntry
+        {
+            std::string key;
+            RegionId node;
+        };
+        std::vector<NodeEntry> nodes;
+        std::set<RegionId> seenNodes;
+        for (const auto& kv : farBlock["nodes"].object_items())
+        {
+            int64_t v[4] = {0, 0, 0, 0};
+            size_t pos   = 0;
+            bool ok      = true;
+            for (int k = 0; k < 4 && ok; ++k)
+            {
+                const size_t end = k < 3 ? kv.first.find(':', pos) : kv.first.size();
+                ok               = end != std::string::npos;
+                if (!ok) break;
+                const std::string part = kv.first.substr(pos, end - pos);
+                auto r                 = std::from_chars(part.data(), part.data() + part.size(), v[k]);
+                // Canonical decimals (CodeRabbit #97: "00:1:2:3" and "0:1:2:3" named the same node)
+                ok = !part.empty() && r.ec == std::errc() && r.ptr == part.data() + part.size() &&
+                     std::to_string(v[k]) == part;
+                pos = end + 1;
+            }
+            RegionId n;
+            ok = ok && v[0] >= 0 && size_t(v[0]) < plans.spaces.size() && v[1] >= 0 && v[1] < 10 && v[2] >= 0 &&
+                 v[3] >= 0 && v[2] < 512 && v[3] < 512;
+            if (ok)
+            {
+                n.space = SpaceId(v[0]);
+                n.level = uint8_t(v[1]);
+                n.x     = int32_t(v[2]);
+                n.z     = int32_t(v[3]);
+                ok      = farNodeChunks(n, plans.spaces[n.space]->settings.sizeChunks).count() > 0 &&
+                     plans.spaces[n.space]->openWorld;
+                // The space's generator needs its explicit pins (not the build's versions)
+                if (ok && !pins.current.count(plans.spaces[n.space]->generatorName))
+                {
+                    c.problem(w + ".nodes." + kv.first + ": the entry has no pins of generator '" +
+                              plans.spaces[n.space]->generatorName + "'");
+                    continue;
+                }
+                if (ok && !seenNodes.insert(n).second)
+                {
+                    c.problem(w + ".nodes." + kv.first + ": a second key of the same node");
+                    continue;
+                }
+            }
+            if (!ok)
+            {
+                c.problem(w + ".nodes." + kv.first + ": not a node of an open-world space (\"space:level:x:z\")");
+                continue;
+            }
+            nodes.push_back({kv.first, n});
+        }
+        std::vector<NodeEntry> order = nodes;
+        std::sort(order.begin(), order.end(),
+                  [](const NodeEntry& a, const NodeEntry& b) { return a.node.level > b.node.level; });
+        std::map<RegionId, FarBase> built;
+        Json::object nodeOut;
+        for (const NodeEntry& ne : order)
+        {
+            const SpaceGeneration& sp          = *plans.spaces[ne.node.space];
+            const uint64_t farHash             = plans.generators->find(sp.generatorId)->farHash;
+            const FarNodeChunks chunks         = farNodeChunks(ne.node, sp.settings.sizeChunks);
+            const std::vector<VersionRun> runs = {{sp.current, uint32_t(chunks.count())}};
+            RegionId parent                    = ne.node;
+            parent.level                       = uint8_t(ne.node.level + 1);
+            parent.x                           = ne.node.x >> 1;
+            parent.z                           = ne.node.z >> 1;
+            auto p                             = built.find(parent);
+            built[ne.node] = FarBaseBuilder::build(sp, ne.node, runs, farHash, p == built.end() ? nullptr : &p->second);
+        }
+        for (const NodeEntry& ne : nodes)
+        {
+            const uint64_t h = FarBaseBuilder::contentHash(built.at(ne.node));
+            nodeOut[ne.key]  = c.compare(farBlock["nodes"][ne.key], h, w + ".nodes." + ne.key);
+            digest.addU32(ne.node.space).addU32(ne.node.level).addI32(ne.node.x).addI32(ne.node.z).addU64(h);
+        }
+        farOut["nodes"]  = nodeOut;
+        farOut["digest"] = c.compare(farBlock["digest"], digest.value(), w + ".digest");
+        e["far"]         = farOut;
+        setups.push_back(Json(e));
+    }
+    out["setups"] = setups;
+    if (update && c.structural > 0)
+    {
+        c.problem(file + ": not updated (fix the problems of the file's structure first)");
         report.ok = false;
+        return finish();
+    }
+    if (update)
+    {
+        writeUpdated(file, Json(out), c, report);
         return finish();
     }
     report.ok = report.problems.empty();

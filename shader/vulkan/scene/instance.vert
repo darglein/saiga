@@ -48,6 +48,7 @@ void main()
     uvec2 e = compacted[gl_InstanceIndex];
     Pose pose;
     uint mesh;
+    OffsetEntry o = offsets[e.y & 0xFFFFFFu];
     if ((e.x & dynamicBit) != 0u)
     {
         DynamicInstance d = dynamics[e.x & ~dynamicBit];
@@ -59,8 +60,9 @@ void main()
         StaticInstance s = instances[e.x];
         pose             = staticPose(s);
         mesh             = s.meshFlags & 0xFFFFu;
+        // S27a: the far rules (fade, size compensation)
+        if ((s.meshFlags & (farManagedFlag << 16)) != 0u) pose.scale *= farInstanceScale(s, pose, o);
     }
-    OffsetEntry o = offsets[e.y & 0xFFFFFFu];
     vec3 p        = placePoint(pose.position, o, rotateQuat(pose.rotation, inPosition * pose.scale));
 
     outMaterial = meshes[mesh].material;

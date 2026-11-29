@@ -72,6 +72,7 @@ struct SAIGA_ENGINE_API NetSchema
         uint8_t kind        = 0;
         int32_t baseSpacing = 0, sizeChunks = 0;
         uint16_t generator = 0;
+        uint8_t farLevels  = 0;  // S27a
     };
     std::vector<Type> types;                                // components by ID, events by ID, nested structs by name
     std::vector<std::pair<uint32_t, std::string>> classes;  // game object classes (ID, name)

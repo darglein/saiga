@@ -81,7 +81,8 @@ src/
                         weighted resolve), pre-exposure (sceneWritesLinear/preExposure), post + ImGui in one pass;
                         scene content (S18): MeshPool (meshes, materials, palette; vertex/index buffers sub-allocated
                         with VMA virtual blocks, SubAllocatedBuffer), InstanceBuffer (static instance sets per region,
-                        dynamic instances), SceneCulling (offset table, GPU culling count/scan/write passes, indexed
+                        dynamic instances; S27a: the far rules of far-managed instances, StaticInstance flags,
+                        FarRenderParameters, the FarFrame block), SceneCulling (offset table, GPU culling count/scan/write passes, indexed
                         indirect draws per pipeline class, flat shading), MeshImport (glTF via assimp, flat colors);
                         terrain (S20): TerrainAtlas (the GPU terrain set: int32 storage buffers of tiles, pyramid, page
                         table and grass masks, the upload queue with a per-frame byte cap), TerrainPass (CDLOD in
@@ -137,12 +138,17 @@ src/
                         (World::tombstone's checks and apply, tombstone-on-edit inside applyTerrainEdit,
                         tierOneSurface), ContentMessages (TombstoneModification),
                         ContentRenderSystem (the content render sets: one instance set per chunk, centres None / View
-                        (EngineApp) / Players (ScenarioWorld), the re-snap queue); content/gen/ (integer only, linted): FixedMath.h, TrigTable,
+                        (EngineApp) / Players (ScenarioWorld), the re-snap queue); S27a far content (§10.4):
+                        FarContentSystem (World::farContent: the far nodes of the view, selection by V(λ), swaps,
+                        overlays), FarBaseBuilder, FarSummary (derived), FarCache (the far disk cache,
+                        WorldSetup::farCache), ContentMeshes (the slots' meshes, shared); content/gen/ (integer only,
+                        linted): FixedMath.h, TrigTable,
                         IntNoise, SitePatch, ChunkGeneration, SectionHash, FlatGenerator (GeneratorId 0),
-                        AuthoredSpaceGenerator; api/ComponentJson (the component-JSON path of spawn and stamping);
+                        AuthoredSpaceGenerator, S27a HierarchicalOrder, FarThinning.h, FarGeneration; api/ComponentJson (the component-JSON path of spawn and stamping);
                         net/GenerationInfo (S26: the generation info of JoinAccept and Resync); tests/test_engine_content.cpp (+ content_lint.h, the fixture in
                         tests/content_lint_fixture/, content_test_generator.h, content_test_setup.h),
-                        _content_benchmark.cpp; streaming/ (S24, §12.3; worlds with WorldConfig::streaming):
+                        _content_benchmark.cpp; tests/test_engine_far_content.cpp (+ far_test_setup.h),
+                        _far_benchmark.cpp, tests/test_vulkan_far_content.cpp (S27a); streaming/ (S24, §12.3; worlds with WorldConfig::streaming):
                         ChunkResidency (the resident chunk set around the streaming centres: pinned level-0 base tiles,
                         held placements, residency jobs on the streaming pool applied in phase 7, the step-start
                         refresh, synchronous mode for ScenarioWorld, completeResidency, dropAll), SimulationSet (the
@@ -424,7 +430,10 @@ ctest -R test_core_ini --output-on-failure             # one test
     `test_vulkan_lighting` 2.5 s (38 tests: the atmosphere and environment-map tests), S25's `test_engine_save_crash` 1 s
     (the crash enumeration: every operation of a commit in four image kinds), `test_engine_save_directory` 1 s and
     `test_engine_unload` 0.5 s (memory file system, flat worlds), S26's `test_engine_world_net` 1.5 s (a host and up
-    to 8 clients per test over loopback; the join data of 50 edited 1 m chunks), every other binary <= 2 s. These
+    to 8 clients per test over loopback; the join data of 50 edited 1 m chunks), S27a's `test_engine_far_content` 1.5 s
+    (the test generator v3's 16 384 tree candidates per chunk, a level-4 node of 256 chunks for the tombstone test, the
+    far block's nodes; one ContentCache per version, the full chunks of a check generated on a JobPool(3)),
+    `test_vulkan_far_content` 0.5 s and `test_engine_far_benchmark` 0.3 s (the quick form), every other binary <= 2 s. These
     are ceilings: a change that makes a binary slower than its budget makes it
     faster again or explains why. `ctest --parallel 4` on lavapipe: 14 s (before: 60 s, 30 s after the first pass); the
     10 compile-fail cases run one at a time (one build directory) and cost ~0.75 s each with Makefiles (most of it the
@@ -504,6 +513,11 @@ ctest -R test_core_ini --output-on-failure             # one test
   update (with `SAIGA_WRITE_PROJECT_DIR_TO_HEADER=ON`, it writes only the source tree's file) is
   `SAIGA_UPDATE_CONTENT_HASHES=1 ./build/samples/games/game_flight --scenarios flight_content_hashes`, again in a
   dedicated commit with the reason.
+  S27a: an entry may carry a far block (the far hash and the far bases of a few nodes; the v3 entry of the engine file),
+  checked by `FarHash.CommittedFarBlockReproduces` in `test_engine_far_content` and rewritten by the same variable with
+  `./build/tests/test_engine_far_content --gtest_filter='FarHash.*'` (the same rules). The far disk cache
+  (`WorldSetup::farCache`) is memory only in the tests; a development cache directory must be deleted after a change of
+  an unreleased version's `candidate()` (its key holds the far hash and the plan hash, not the candidate code).
 - **Benchmarks** (local, GPU and display; `docs/engine_design.md` §17.7). Baselines are measured in a separate release
   build without asserts (§17.10) and without `-march=native` (§17.7):
   ```shell
@@ -517,6 +531,9 @@ ctest -R test_core_ini --output-on-failure             # one test
   # S24: the streaming benchmark (headless, no window; configure build-bench with -DSAIGA_BUILD_TESTS=ON for it):
   cmake --build build-bench --target test_engine_streaming_benchmark --parallel
   SAIGA_STREAMING_BENCHMARK=full ./build-bench/tests/test_engine_streaming_benchmark      # full-off: without streaming
+  # S27a: the far content benchmark (bands, node builds, the far lag of a 30 km path), reported only:
+  cmake --build build-bench --target test_engine_far_benchmark --parallel
+  SAIGA_FAR_BENCHMARK=full ./build-bench/tests/test_engine_far_benchmark
   # S25: the save benchmark (memory file system; freeze, unload / reload, save(), open), reported only:
   cmake --build build-bench --target test_engine_save_benchmark --parallel
   SAIGA_SAVE_BENCHMARK=full ./build-bench/tests/test_engine_save_benchmark

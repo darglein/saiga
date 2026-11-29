@@ -122,8 +122,27 @@ World::World(const WorldSetup& setup)
         terrainSys->setPlacementVersions([this](const ChunkId& c) { return effectivePlacementVersion(c); });
         // S23b: the content render sets and their part of the view updates
         contentRenderSys = std::make_unique<ContentRenderSystem>(*this);
-        terrainSys->setContentView([this](SpaceId space, const Vec3& camera, bool complete, double deadline)
-                                   { return contentRenderSys->viewUpdate(space, camera, complete, deadline); });
+        // S27a: the far nodes after the content sets (both run)
+        farContentSys = std::make_unique<FarContentSystem>(*this);
+        terrainSys->setContentView(
+            [this](SpaceId space, const Vec3& camera, bool complete, double deadline)
+            {
+                const bool content  = contentRenderSys->viewUpdate(space, camera, complete, deadline);
+                const bool farNodes = farContentSys->viewUpdate(space, camera, complete, deadline);
+                return content && farNodes;
+            });
+        // The far disk cache: the world's far spaces' plan directories are stamped and the cache bounded
+        pipeline->cache().setFarBudget(size_t(setup.farCache.memoryBytes));
+        farDiskCache = std::make_shared<FarCache>(setup.farCache);
+        if (farDiskCache->enabled())
+        {
+            std::vector<std::string> plans;
+            for (size_t i = 0; i < pipeline->spaceCount(); ++i)
+                if (pipeline->space(SpaceId(i)).settings.farLevels > 0)
+                    plans.push_back(FarCache::planDirectory(pipeline->space(SpaceId(i))));
+            farDiskCache->openWorld(plans);
+        }
+        farContentSys->setDiskCache(farDiskCache);
     }
     extractor = std::make_unique<ExtractSystem>(*this);
     // Before any entity exists: every create reaches the grid through the log
@@ -249,6 +268,7 @@ void World::replaceGeneration(GenerationPlans&& plans)
     // S23b: the content sets of the old plans; S24 (interface 5): the residency's held placements and pinned tiles
     // belong to the old plans, the next update requests every chunk again
     contentRenderSys->dropAll();
+    farContentSys->dropAll();
     residencyPtr->dropAll();
 }
 
@@ -1086,7 +1106,16 @@ const ChunkRecord* World::chunkRecord(ChunkId chunk) const
 void World::setContentRenderSettings(const ContentRenderSettings& settings)
 {
     SAIGA_ASSERT(!inStep(), "World::setContentRenderSettings inside a step");
+    const bool changed = settings.centres != contentRenderSys->settings().centres;
     contentRenderSys->setSettings(settings);
+    // S27a: the far nodes follow the View centres
+    if (changed) farContentSys->dropAll();
+}
+
+void World::setFarContentSettings(const FarContentSettings& settings)
+{
+    SAIGA_ASSERT(!inStep(), "World::setFarContentSettings inside a step");
+    farContentSys->setSettings(settings);
 }
 
 void World::onRecordChanged(const ChunkId& chunk)
@@ -1095,6 +1124,7 @@ void World::onRecordChanged(const ChunkId& chunk)
     // (not inside a load: a blob load marks its chunks itself, a directory open starts clean)
     if (isHost() && !loadInProgress) store->markDirty(chunk);
     contentRenderSys->recordChanged(chunk);
+    farContentSys->recordChanged(chunk);
     // The chunk's generator grass mask (a placement-version change)
     terrainSys->recordChanged(chunk);
     for (const auto& l : recordListeners) l.second(chunk);
@@ -1209,6 +1239,7 @@ void World::onTerrainChanged(SpaceId space, const SampleRect& box, bool load)
     terrainSys->terrainChanged(space, box);
     // S23b: the re-snap queue of the content sets (only while sets exist)
     contentRenderSys->terrainChanged(space, box);
+    farContentSys->terrainChanged(space, box);
 }
 
 void World::emitTerrainEvent(const TerrainChange& c)
@@ -1232,9 +1263,10 @@ void World::emitTerrainChanges()
 double World::spaceReadiness(SpaceId space, const Vec3& camera, double radius) const
 {
     SAIGA_ASSERT(space < spaceCount(), "World::spaceReadiness: unknown space");
-    // S21: the terrain's (S20, D6); S23b: and the content sets; S27 far content
+    // S21: the terrain's (S20, D6); S23b: and the content sets; S27a: and the far nodes
     double r =
-        std::min(terrainSys->readiness(space, camera, radius), contentRenderSys->readiness(space, camera, radius));
+        std::min({terrainSys->readiness(space, camera, radius), contentRenderSys->readiness(space, camera, radius),
+                  farContentSys->readiness(space, camera, radius)});
     // S26 (D18): on a client the synced fraction of the subscribed chunks inside the radius (unsubscribed chunks count
     // as ready: a free camera far from the players does not block)
     if (!isHost())
@@ -2521,6 +2553,7 @@ void World::setRenderSink(RenderSink* sink)
     terrainSys->setSink(sink);
     // S23b: the content sets are built again on the new sink
     contentRenderSys->setSink(sink);
+    farContentSys->setSink(sink);
 }
 
 RenderSink* World::renderSink() const

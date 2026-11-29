@@ -981,7 +981,9 @@ void EngineApp::renderFrame()
     // camera's space)
     if (sendsEnvironment())
         sink->setEnvironment(environmentState(w, view.space, w.alpha(), envSettings, w.environmentSetup()));
-    view.snap     = false;
+    view.snap = false;
+    // S27a: the far nodes' overlay of the Engine tab
+    if (farNodeBounds) drawFarNodeBounds();
     auto noRecord = [](vk::CommandBuffer) {};
     auto gui      = [&]()
     {

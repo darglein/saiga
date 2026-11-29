@@ -9,6 +9,8 @@
 #include "saiga/engine/api/ComponentJson.h"
 #include "saiga/engine/components/SpaceLink.h"
 #include "saiga/engine/content/ContentHash.h"
+#include "saiga/engine/content/FarCache.h"
+#include "saiga/engine/content/FarSummary.h"
 #include "saiga/engine/content/gen/ChunkGeneration.h"
 #include "saiga/engine/core/Hash.h"
 #include "saiga/engine/core/StreamingPool.h"
@@ -16,6 +18,7 @@
 #include "saiga/engine/world/World.h"
 
 #include <algorithm>
+#include <chrono>
 #include <set>
 
 namespace Saiga
@@ -105,18 +108,6 @@ std::shared_ptr<const SiteContent> siteContentOf(const Prefab& p)
     }
     for (const PrefabRect& r : p.exclusion) c->exclusion.insert(c->exclusion.end(), {r.x0, r.z0, r.x1, r.z1});
     return c;
-}
-
-ChunkInputs inputsOf(const SpaceGeneration& s)
-{
-    ChunkInputs in;
-    in.generator     = s.generator.get();
-    in.pinnedVersion = s.pinned;
-    in.plan          = s.plan.get();
-    in.space         = s.id;
-    in.sites         = &s.siteContent;
-    in.openWorld     = s.openWorld;
-    return in;
 }
 
 struct Builder
@@ -472,7 +463,7 @@ std::shared_ptr<const ChunkBase> generateBase(ContentCache& cache, const SpaceGe
                                               bool inJob)
 {
     const ContentCache::ChunkKey key{space.generatorName, space.pinned, space.planHash, chunk};
-    auto make = [&]() { return generateChunkBase(inputsOf(space), chunk); };
+    auto make = [&]() { return generateChunkBase(chunkInputsOf(space), chunk); };
     return inJob ? cache.baseInJob(key, make) : cache.base(key, make);
 }
 
@@ -484,7 +475,7 @@ std::shared_ptr<const ChunkPlacement> generatePlacement(ContentCache& cache, con
     {
         // In a job the base of a running generation of the same chunk is waited for (S24: the residency's job)
         std::shared_ptr<const ChunkBase> base = generateBase(cache, space, chunk, inJob);
-        return generateChunkPlacement(inputsOf(space), *base, placementVersion,
+        return generateChunkPlacement(chunkInputsOf(space), *base, placementVersion,
                                       hashStamps(computeStampList(space, chunk)),
                                       hashStatics(computeStaticList(space, chunk)));
     };
@@ -504,6 +495,18 @@ std::shared_ptr<const ChunkPlacement> GenerationPipeline::chunkPlacement(ChunkId
 ContentSource GenerationPipeline::contentSource(SpaceId space) const
 {
     return ContentSource(spacePtr(space), contentCache);
+}
+
+ChunkInputs chunkInputsOf(const SpaceGeneration& s)
+{
+    ChunkInputs in;
+    in.generator     = s.generator.get();
+    in.pinnedVersion = s.pinned;
+    in.plan          = s.plan.get();
+    in.space         = s.id;
+    in.sites         = &s.siteContent;
+    in.openWorld     = s.openWorld;
+    return in;
 }
 
 std::vector<StampRecord> computeStampList(const SpaceGeneration& space, ChunkId chunk)
@@ -618,6 +621,136 @@ uint64_t ContentSource::requestPlacement(StreamingPool& pool, ChunkId chunk, uin
                        {
                            if (!cancelled && onMainThread) onMainThread(*result);
                        });
+}
+
+// ---- far bases (S27a)
+
+void FarBuildRequest::cancel(StreamingPool& pool)
+{
+    cancelled = true;
+    std::vector<uint64_t> ids;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        ids = jobs;
+    }
+    for (uint64_t id : ids) pool.cancel(id);
+}
+
+namespace
+{
+// Submits the block jobs of a far base request (the last one assembles the base)
+void submitFarBlocks(StreamingPool& pool, std::shared_ptr<const SpaceGeneration> space,
+                     std::shared_ptr<ContentCache> cache, std::shared_ptr<FarCache> disk, const RegionId& node,
+                     std::shared_ptr<const std::vector<uint16_t>> versions, uint64_t key,
+                     std::shared_ptr<const FarBase> parent, int priority, std::shared_ptr<FarBuildRequest> request,
+                     std::function<void(std::shared_ptr<const FarBase>)> done, std::function<void()> hook)
+{
+    const int32_t size = space->settings.sizeChunks;
+    if (parent && !FarBaseBuilder::parentUsable(*parent, node, *versions, size)) parent = nullptr;
+    const int32_t bx = FarBaseBuilder::blocksX(node, size), bz = FarBaseBuilder::blocksZ(node, size);
+    {
+        std::lock_guard<std::mutex> lock(request->mutex);
+        request->blocks.assign(size_t(bx) * size_t(bz), {});
+        request->remaining = bx * bz;
+    }
+    for (int32_t z = 0; z < bz; ++z)
+        for (int32_t x = 0; x < bx; ++x)
+        {
+            const uint64_t id = pool.submit(
+                [=](const std::atomic<bool>& cancelled)
+                {
+                    if (hook) hook();
+                    if (cancelled || request->cancelled) return;
+                    const auto start = std::chrono::steady_clock::now();
+                    FarBaseBuilder::Block block =
+                        FarBaseBuilder::buildBlock(*space, node, *versions, parent.get(), x, z);
+                    const double ms =
+                        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+                    bool last = false;
+                    {
+                        std::lock_guard<std::mutex> lock(request->mutex);
+                        request->blocks[size_t(z) * size_t(bx) + size_t(x)] = std::move(block);
+                        request->buildMs += ms;
+                        last = --request->remaining == 0;
+                    }
+                    if (!last || request->cancelled) return;
+                    // The light assembly step (the last block's job)
+                    std::vector<FarBaseBuilder::Block> blocks;
+                    {
+                        std::lock_guard<std::mutex> lock(request->mutex);
+                        blocks = std::move(request->blocks);
+                    }
+                    auto base = std::make_shared<const FarBase>(
+                        FarBaseBuilder::assemble(*space, node, *versions, key, std::move(blocks)));
+                    base = cache->insertFar(base);
+                    {
+                        std::lock_guard<std::mutex> lock(request->mutex);
+                        request->result = base;
+                    }
+                    if (disk) disk->write(*space, *base);
+                },
+                priority,
+                [request, done](bool cancelled)
+                {
+                    if (cancelled || request->cancelled) return;
+                    // The first completion after the assembly delivers (once)
+                    std::shared_ptr<const FarBase> r = request->take();
+                    if (r && done) done(r);
+                });
+            std::lock_guard<std::mutex> lock(request->mutex);
+            request->jobs.push_back(id);
+        }
+}
+}  // namespace
+
+std::shared_ptr<FarBuildRequest> ContentSource::requestFarBase(StreamingPool& pool, const RegionId& node,
+                                                               const std::vector<VersionRun>& runs, uint64_t farHash,
+                                                               std::shared_ptr<const FarBase> parent,
+                                                               std::shared_ptr<FarCache> disk, int priority,
+                                                               std::function<void(std::shared_ptr<const FarBase>)> done,
+                                                               std::function<void()> hook) const
+{
+    auto request                                 = std::make_shared<FarBuildRequest>();
+    std::shared_ptr<const SpaceGeneration> space = sp;
+    std::shared_ptr<ContentCache> c              = cache;
+    auto versions      = std::make_shared<const std::vector<uint16_t>>(expandVersionRuns(runs));
+    const uint64_t key = FarBaseBuilder::key(*space, node, runs, farHash);
+    if (!disk || !disk->enabled())
+    {
+        submitFarBlocks(pool, space, c, nullptr, node, versions, key, std::move(parent), priority, request,
+                        std::move(done), std::move(hook));
+        return request;
+    }
+    // The disk first: a hit delivers, a miss submits the blocks from the completion (main thread)
+    StreamingPool* poolPtr = &pool;
+    const uint64_t id      = pool.submit(
+        [=](const std::atomic<bool>& cancelled)
+        {
+            if (hook) hook();
+            if (cancelled || request->cancelled) return;
+            FarBase b;
+            if (disk->read(*space, node, key, *versions, b))
+            {
+                std::shared_ptr<const FarBase> base = c->insertFar(std::make_shared<const FarBase>(std::move(b)));
+                std::lock_guard<std::mutex> lock(request->mutex);
+                request->result   = base;
+                request->fromDisk = true;
+            }
+        },
+        priority,
+        [=](bool cancelled)
+        {
+            if (cancelled || request->cancelled) return;
+            if (std::shared_ptr<const FarBase> r = request->take())
+            {
+                if (done) done(r);
+                return;
+            }
+            submitFarBlocks(*poolPtr, space, c, disk, node, versions, key, parent, priority, request, done, hook);
+        });
+    std::lock_guard<std::mutex> lock(request->mutex);
+    request->jobs.push_back(id);
+    return request;
 }
 
 }  // namespace Engine

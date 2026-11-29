@@ -905,6 +905,9 @@ TEST(WorldTools, EveryToolAnswers)
     called.insert("tombstone");
     // S24 (a world without streaming: enabled false; an arrival completes in the next step)
     track("streaming_status", Json::object{});
+    // S27a: far_content (a world without far spaces: no space; a settings change)
+    track("far_content", Json::object{});
+    track("far_content", obj(R"({"level_ratio": 1.5})"));
     track("request_arrival", Json::object{{"entity", WorldApi::entityJson(p)}, {"position", Json::array{5, 0, 5}}});
     track("get_global", obj(R"({"component": "TestWeather"})"));
     track("set_global", obj(R"({"component": "TestWeather", "values": {"rain": 1}})"));

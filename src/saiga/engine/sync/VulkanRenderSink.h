@@ -46,6 +46,9 @@ class SAIGA_ENGINE_API VulkanRenderSink : public RenderSink
     LightHandle addLight(const ChunkId& chunk, const LightData& light) override;
     void setLight(LightHandle h, const ChunkId& chunk, const LightData& light) override;
     void removeLight(LightHandle h) override;
+    void setFarParameters(const Vulkan::FarRenderParameters& parameters) override;
+    uint64_t staticInstanceLimit() const override;
+    void reserveStaticInstances(uint64_t count) override;
     void setTerrainPyramid(SpaceId space, const TerrainPyramidData& pyramid) override;
     void setTerrainTile(const RegionId& region, const TerrainTileData& tile) override;
     void removeTerrainTile(const RegionId& region) override;

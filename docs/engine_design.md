@@ -188,6 +188,7 @@ The engine serves several games of the same genre. It offers capabilities; each 
 | Spaces and transitions (S21): several space templates (open world, flat, `SpaceTemplate::enclosed` with its site origin and background), `World::moveToSpace` (the space primitive `setSubtreeSpace` / `teleportTo`, children follow at once and on attach), one space-state entity per space, `SpaceLink`, `PendingTransition`, `requestTransition` (S24: an arrival, returns `bool`), `spaceTransitionSystem` (phase 1) and the optional `spaceLinkSystem`, `SpaceTransitionEvent`; the root's space in spawns, snapshots and `OwnerCommand` v2, `RenderPose::space`; optional save sections (`SPCE`); `RenderSink::setSpaceSettings` and the enclosed frame of `RenderScene`; `World::spaceReadiness` and the app's loading screen (`LoadingScreen`); `move_to_space`, `set_camera(space)` (§7.4, §7.8, §10.1, §12.4, §13.3, §15.1, §16.2) | `src/saiga/engine/world/`, `src/saiga/engine/components/`, `src/saiga/engine/save/`, `src/saiga/engine/net/`, `src/saiga/engine/app/LoadingScreen.*`, `src/saiga/vulkan/scene/RenderScene.*`, `tests/test_engine_spaces.cpp` | [exists] |
 | Terraforming (S22): `TerrainBrush`, `validateBrush`, the integer `BrushKernel`, `World::editTerrain` / `checkTerrainEdit` / `terrainSample` / `terrainEdits` / `pendingTerrainChanges`, `applyTerrainEdit`, the modification state `TerrainEditStore` (delta blocks, per-chunk sequence, revision, content hash), `TerrainEditedEvent`, the delta codec, the `TERR` save section, `hash()` and `diffSaves` of the state, the message `TerrainModification` (S26: the chunk state is in `ChunkSnapshot`), the host state list, the visual path (merge at the send point, `TerrainDirtyQueue`, the patch step, edited grass masks in `TerrainVisualPatch`), `EngineApp::setFixedFrameTime`, the tools `edit_terrain` / `terrain_height` / `terrain_edits`, `game_world --benchmark terraform` and the terraform mode (§12.1, §12.2, §13.2, §15.1, §16.2, §17.7) | `src/saiga/engine/terrain/`, `src/saiga/engine/save/`, `src/saiga/engine/net/Replication.*`, `samples/games/world/TerraformBenchmark.*`, `tests/test_engine_terrain_edit.cpp`, `tests/test_engine_terrain_net.cpp`, `tests/test_engine_terrain_benchmark.cpp` | [exists: S22] |
 | Tombstones and content rendering (S23b): `ChunkRecord {placementVersion, tombstones}` on every peer, effective records, `World::onRecordChanged`, `CREC` format 2; `World::tombstone` / `checkTombstone` / `isTombstoned` / `chunkRecord` / `tierOnePosition` (`content/Tombstones`), the message `TombstoneModification` (`content/ContentMessages`; S26: the records are in `ChunkSnapshot`), the host send-list entries, `clearReplicatedChunkState`; the content render sets (`ContentRenderSystem`, centres `None \| View \| Players`, one set per chunk with tier 1 and static parts, the re-snap queue), `RecordingRenderSink`'s set arrays; grass masks from the generator (`Generator::grassEditRule`); tombstone-on-edit in `applyTerrainEdit`; the tools `chunk_info`, `list_sites`, `tombstone`; the `generated_site` golden (§10.1, §12.1, §12.2, §12.5, §13.2, §16.2, §17.6) | `src/saiga/engine/content/`, `src/saiga/engine/net/Replication.*`, `src/saiga/engine/terrain/`, `src/saiga/engine/sync/RecordingRenderSink.*`, `tests/test_engine_content.cpp`, `tests/test_engine_terrain_render.cpp` | [exists: S23b] |
+| Far content, local (S27a): the content toolkit's hierarchical counter order (`gen/HierarchicalOrder`) and thinning curves (`gen/FarThinning`), `Generator::keptCount(version, slot, level)` with the registration checks and the far hash (`GeneratorList::Entry::farHash`), far bands without chunk bases (`gen/FarGeneration`: `evaluateCandidate`, `generateFarBand`), `FarBase` (`ChunkContent.h`), `FarSummary` (derived, not saved), `FarBaseBuilder` (per 4 x 4-chunk block, from the parent's base), the `ContentCache`'s far LRU, `ContentSource::requestFarBase`, the far disk cache (`FarCache`, `WorldSetup::farCache`, `SaveFileSystem::removeTree`), `FarContentSystem` (`World::farContent`: selection with the importance level λ and V(λ), atomic swaps, level-0 far nodes in far spaces, sub-sets of level >= 3 nodes, overlays, live tombstones, rebuilds and re-snaps, readiness), `SpaceTemplate::farLevels`, `ContentMeshes`; the GPU far rules (`StaticInstance` flags, `FarRenderParameters`, the `FarFrame` block, `MeshLods::farCompensate`, `RenderScene::setFarParameters` / `reserveInstances`, `RenderSink::setFarParameters`, `farInstances` / `farFaded`); the tool `far_content`, the Engine tab's Far content section; the test generator v3 and the hash file's far block (§10.1, §10.2, §10.4, §12.1, §12.2, §17.5) | `src/saiga/engine/content/`, `src/saiga/vulkan/scene/`, `shader/vulkan/scene/`, `tests/test_engine_far_content.cpp`, `tests/test_vulkan_far_content.cpp`, `tests/test_engine_far_benchmark.cpp`, `tests/far_test_setup.h` | [exists: S27a] |
 | World save directory (S25): `SaveFileSystem` (disk, `MemorySaveFileSystem` with the crash model), the formats (`SaveDirectoryFormat.h`, `ChunkRecordCodec`: records, `CIDX`, header, world-state file), `ChunkStore`, `SaveDirectory` (open, commits on the `SaveIoQueue`, compaction, retention), the entity groups (`EntityGroup`, `GroupLoader` on the `StagingCore` shared with the world loader, `EntityFieldVisitor`), `EntityUnloading` (the step-start hook, `spaceLoadSystem`, `chunkEntitySystem`, `spaceUnloadSystem`), `Despawn`, `EGRP`, the records of every resident chunk, `save_status` / `commit_save`, `--save` (§9.6, §12.3, §12.4, §15.1-§15.3) | `src/saiga/engine/save/`, `tests/test_engine_unload.cpp`, `test_engine_save_directory.cpp`, `test_engine_save_crash.cpp`, `test_engine_save_benchmark.cpp`, `tests/unload_test_setup.h` | [exists: S25] |
 | World over the network (S26): the handshake (`JoinRequest` / `JoinReject` / `JoinAccept`, `Resync` v2; `JoinMessages`, `JoinCheck`, `kProtocolVersion`), the network schema (`NetSchema`, `World::netSchema` / `netSchemaHash`), admission in the peer lists, `World::joinState` / `joinRejection`, the generation info and the adoption of the host's pins (`GenerationInfo`, `World::replaceGeneration`), chunk interest, index and snapshots (`ChunkMessages`), the client's chunk sync (`ClientChunkSync`: queue, re-requests, unload drops, the `all` subscription of worlds without streaming, holds), the host's subscriptions and snapshot budget (`HostChunkSubscriptions`, `WorldConfig::network`), per-peer filtering of the live modifications, the residency's modification gate and `forEachChunk`, `World::chunkSynced`, the tombstone cap, `world_status.net` / `chunk_info.sync` (§13.2, §13.6, §12.3, §15.3) | `src/saiga/engine/net/`, `src/saiga/engine/tools/ScenarioWorld.*`, `tests/test_engine_world_net.cpp`, `tests/world_net_test_setup.h` | [exists: S26] |
 | Streaming (S24): `WorldConfig::streaming` / `maxSimulationIslands` / `hardIslandLimit`, the `SpaceTemplate` radii (`residencyRadius`, `simulationRadius`, `prefetchMargin`, `unloadMargin`), `ChunkResidency` (the resident chunk set: pinned level-0 base tiles in `TerrainStore`, held placements, residency jobs on the streaming pool, phase 7 and the step-start refresh, synchronous mode, `completeResidency`), `SimulationSet` (the `Simulated` tag by 32 m cells), `StreamingAnchor`, the mover hold and the stall counters, arrivals (`requestArrival`, `checkArrival`, `arrivalProgress`; `requestTransition` returns `bool`; `PendingTransition` `Replicate::Host`; held roots hidden by the extract), islands (`Islands`, `IslandLimitEvent`, `IslandState`), stamping on ready chunks, the load's rebuild; the tools `streaming_status` / `request_arrival`, the Engine tab's Streaming section, the arrival's loading screen; `game_flight` streams (§7.9, §7.10, §8.1, §12.3, §12.4, §16.2) | `src/saiga/engine/streaming/`, `src/saiga/engine/components/StreamingAnchor.h`, `IslandState.h`, `tests/test_engine_streaming*.cpp`, `tests/streaming_test_setup.h` | [exists: S24] |
@@ -224,11 +225,11 @@ rule, stage that removes it):
 
 - `#pragma omp` per-cell loops in `ForestRenderer.cpp` (the hook samples of `placeTrees`; deterministic, the sum is
   serial): R-PAR-1, accepted inside `vulkan/world/`, narrowed to the prototype fixture (`placeTrees` of `game_world`
-  and racing) until S27.
+  and racing) until S48 (moved from S27, H18 of `docs/stages/S27_far_content.plan.md`).
 - Float noise in the prototype height hook (`prototypeHeight`; the surface rule and the tile and pyramid formats are
   integer already): R-CONTENT-1, narrowed in S23a to the prototype fixture: the `HookGenerator` "prototype"
   (`integerOnly()` false, the host warns a networked session) registered by `samples/games/common/`, used by
-  `game_world`, racing, the goldens and the benchmarks until S27; the flight demo is on the integer
+  `game_world`, racing, the goldens and the benchmarks until S48 (moved from S27, H18); the flight demo is on the integer
   `OverworldGenerator` since S23c. Every other generator is integer only (the content toolkit, the lint, the committed hashes; §12.1).
 
 ## 4. Terms
@@ -243,6 +244,8 @@ rule, stage that removes it):
 | space | an independent world with its own chunk grid, terrain, physics system and spatial grid (overworld, a dungeon); `SpaceId` (`uint16_t`, also used in `ChunkId`/`RegionId`), 0 = overworld; instances defined by the world plan (§12.1); every entity is in exactly one space (`Transform::space`) |
 | chunk | 256 m x 256 m square of a space, `ChunkId {uint16 space; int32 x, z}`, origin `(x * 256, 0, z * 256)` in its space (`chunkOrigin`, double, S18); defined in `src/saiga/core/math/ChunkId.h` (namespace `Saiga`, usable by `saiga_vulkan`) |
 | region | a square of 2^L x 2^L chunks for far content and terrain levels, `RegionId {uint16 space; uint8 level; int32 x, z}`, x and z in region units of 2^L chunks: origin `(x, 0, z) * 256 m * 2^L` (`regionOrigin`, double, S18) (also in `ChunkId.h`, created in S07 with visitor support; `SpaceId` and `InstanceKey` are defined there too) |
+| far node | a region of level L (0..`SpaceTemplate::farLevels`) with its far set: the tier-1 instances of its chunks with `counter < keptCount(v, slot, L)` and the plan's static parts (§10.4; S27a) |
+| importance level λ | of a tier-1 instance: the highest far level that keeps it, `max {L <= farLevels: counter < keptCount(v, slot, L)}`; drawn up to `V(λ) = D0 * levelRatio^λ` (§10.4; S27a) |
 | host / client / peer | the process that simulates the world / the other players' processes / either (§13) |
 | local-only | a feature without network effect (debug views, UI) |
 
@@ -707,6 +710,8 @@ struct SpaceTemplate                              // S20
     FogSettings fog;                              // §10.5: Vec3 color; double density, heightFalloff, baseHeight
                                                   // (both in saiga/vulkan/scene/RenderSceneTypes.h, prototype values)
     GeneratorId generator = 0;                    // §12.1 (S23a): WorldSetup::generators; 0 = FlatGenerator
+    int farLevels = 0;                            // [exists: S27a] §10.4: far content (0: none; 1..9 and at most
+                                                  // ceil(log2(sizeChunks)); open world only); in the network schema
     Vec3 background = Vec3(0.02, 0.02, 0.025);    // S21: the clear color of an enclosed space (linear RGB) until S36
 };
 
@@ -734,6 +739,9 @@ struct WorldSetup
     void (*generators)(GeneratorList&) = nullptr; // [exists: S23a] content generators (FlatGenerator is 0)
     std::shared_ptr<ContentCache> sharedContent;  // [exists: S23a] the cache of plans, prefabs and chunks shared by
                                                   // the worlds of a setup (null: the world's own)
+    FarCacheSetup farCache;                       // [exists: S27a] §10.4: the far disk cache {directory, fileSystem,
+                                                  // memoryBytes = 256 MiB (the in-memory far bases), maxBytes = 1 GiB};
+                                                  // an empty directory and no file system: memory only
     void (*pieceTypes)(PieceTypeList&) = nullptr; // [planned: S30]
     void (*migrations)(MigrationList&) = nullptr; // S11 §15.2
     void (*renderAssets)(World&) = nullptr;       // [exists: S19b] registers meshes and materials by name into the
@@ -795,7 +803,10 @@ class World
                                                                     // the plans (§12.1; S23a: one template can have several)
     double spaceReadiness(SpaceId space, const Vec3& camera, double radius) const;
         // §12.4 [exists: S21, E8]: the one readiness the app reads; S21 the terrain's (TerrainSystem::readiness),
-        // S23b: the minimum with the content sets' (ContentRenderSystem::readiness), S27 far content
+        // S23b: the minimum with the content sets' (ContentRenderSystem::readiness), S27a: and the far nodes'
+        // (FarContentSystem::readiness: the installed fraction of the desired nodes within the radius)
+    void setFarContentSettings(const FarContentSettings& settings);   // [exists: S27a] §10.4, between steps
+    const FarContentSystem& farContent() const;     // [exists: S27a] the far nodes of the view camera's space
     void destroy(Entity e);
     bool alive(Entity e) const;
     template <class T, class... A> void add(Entity e, A&&... args);
@@ -1503,7 +1514,8 @@ void setMaterial(MaterialId id, const MaterialData& data);  // a class change (a
                                                             // rebuilds the bucket layout
 void addMesh(MeshId id, const std::string& name, const MeshLods& lods, MaterialId material);
                             // 1..4 LODs, non-decreasing endDistance (asserted; equal: an empty LOD, never
-                            // selected); one material; impostor, skin: S27, S34
+                            // selected); one material; MeshLods::farCompensate (S27a: the far size compensation
+                            // of far-managed instances, a bit of the mesh record); impostor, skin: S27c, S34
 void setMeshLodDistances(MeshId id, const std::vector<float>& endDistances, float boundsPadding);
                             // S19a: rewrites only the mesh record (same LOD count; no geometry upload, no bucket
                             // rebuild); the sets keep their unpadded AABB and largest scale, so their bounds follow
@@ -1583,7 +1595,9 @@ void removeEmitter(EmitterHandle);                                  // fixed pos
   by the count pass. The material buffer (std430 by `MaterialId`) and the palette (§10.8).
 - **Storage** [exists: S18] (`InstanceBuffer`): one device buffer of `StaticInstance`s (32 bytes, `static_assert`ed:
   region-relative position (3 x float), rotation (x, y, z, w as two snorm16 pairs, decoded with `unpackSnorm2x16` +
-  normalize), uniform scale (float), mesh (uint16), flags (uint16, reserved), `InstanceKey` (uint32: generator slot in the
+  normalize), uniform scale (float), mesh (uint16), flags (uint16; S27a: bits 0-3 the importance level λ (14 the top
+  level: up to the view distance, 15 always: static parts), bit 4 far-managed (`kFarManagedFlag`), the rest 0; flags 0:
+  no far rule), `InstanceKey` (uint32: generator slot in the
   upper 8 bits, counter in the lower 24)), sub-allocated like the mesh pool; a set is a contiguous range of `capacity`
   instances with its region, a CPU copy (the source of its uploads), the used size (the highest written index + 1; the
   culling never visits the tail), its bounds (an AABB around its instances' bounding spheres, radius `(sphereRadius +
@@ -1747,6 +1761,10 @@ class RenderSink   // engine/sync/RenderSink.h [exists: S19b]; types from saiga/
     virtual size_t terrainUploadsPending() const { return 0; }   // E8: bytes sent but not yet recorded
     // [exists: S36a1a] setEnvironment; [exists: S36b] addLight(chunk, LightData), setLight, removeLight (the
     // extract's LightSource lights; RecordingRenderSink keeps the live lights)
+    // [exists: S27a] setFarParameters(FarRenderParameters) (the World's FarContentSystem sends the far rules;
+    // VulkanRenderSink -> RenderScene::setFarParameters, RecordingRenderSink records the last), staticInstanceLimit()
+    // and reserveStaticInstances(count) (RenderScene::staticInstanceLimit / reserveInstances: the far system's
+    // effective cap and its reservation)
     // [planned: S38 fog volumes, S39 water, S41 emitters, S42 clouds]: add/removeFogVolume, setWater,
     // add/removeEmitter (as in RenderScene)
 };
@@ -1773,6 +1791,21 @@ class RenderSink   // engine/sync/RenderSink.h [exists: S19b]; types from saiga/
   instance, re-snapped). A pool result carries the request counter and version it started with and is dropped when
   either changed; tombstones and re-snaps never drop a result (applied before the upload). `RecordingRenderSink` keeps
   each live set's region and full array (`instanceSet`, `instanceSetAt`, which asserts at most one live set per region).
+  S27a: in a space with far content (`FarContentSystem::servesSpace`: View, `SpaceTemplate::farLevels > 0`, not a
+  streaming client) the View mode builds no sets: the far system's level-0 nodes draw the same instances (flags `16 |
+  λ`); `Players` mode and spaces without far content are unchanged (flags 0). The slots' mesh names and their logging
+  are `ContentMeshes`, shared with the far system.
+- **Far rules** [exists: S27a] (`RenderScene::setFarParameters(FarRenderParameters)`, from the next frame; the
+  `FarFrame` uniform block, set 0 binding 15): a far-managed static instance of the main view and the shadow cascades
+  is culled beyond `min(V(λ), viewDistance)` (`V(λ) = fullDistance * levelRatio^λ`; λ 14 and 15: the view distance) of
+  its origin from the main camera and below `minPixels` of projected diameter, its scale faded over the last
+  `fadeBand` of the limit and over `minPixels .. 2 minPixels`, and a compensated mesh's (`MeshLods::farCompensate`, λ <
+  15) scale multiplied by `clamp((d / fullDistance)^γ, 1, compensationMax)` (`γ = compensationStrength *
+  -log_levelRatio(compensationReferenceKeep) / 2`); the CPU set bounds of such instances grow by `compensationMax`.
+  The shadow atlas's faces apply no far rule (a cached face does not depend on the camera). `fullDistance` 0: off.
+  Statistics: `farInstances` (drawn far-managed instances of the main view), `farFaded` (in a fade band).
+  `reserveInstances(count)`: the static instance buffer's capacity up front (`staticInstanceLimit()`:
+  `maxStorageBufferRange / 32`).
 - **Grass masks from the generator** [exists: S23b, E3]: a generator space's chunk mask is its `ChunkPlacement::grass`
   at the chunk's effective placement version (S20's single send point; a version change re-requests it); a legacy
   space (`HookGenerator`, the prototype fixture) keeps S20's rule over the level-0 tile with the `HookGenerator`'s exact
@@ -1930,22 +1963,55 @@ tracks nothing and costs nothing):
   sampled at the estimated host step - `interpolationDelaySteps` (linear / slerp, the last pose held when dry, a
   teleport counter change snaps and sets `kTeleported`).
 
-### 10.4 Far content [planned: S27]
+### 10.4 Far content [exists: S27a (far sets, local); planned: S27b (region levels over the network), S27c (impostors), S27d (retiring a version), S27e (flight)]
 
-- Far content is a quadtree of regions: level L covers 2^L x 2^L chunks; each node holds an instance set thinned to a
-  fixed budget (impostors and coarse meshes) and is selected by distance.
-- **Hierarchical placement**: candidate counters are ordered by importance (hierarchical jittered grid: coarse cells
-  first), so level L keeps the candidates with `counter < keptCount(slot, L)` under the same `InstanceKey`. Far sets
-  are therefore subsets of the chunk content: tombstones apply at every level and near/far match. Far sets are
-  generated without generating the full chunk (the generator evaluates only counters below `keptCount`), on the
-  streaming pool, and are cached on disk. A far set evaluates each contained chunk with that chunk's stored placement
-  version (the newest version for chunks not generated yet); the region summary holds the run-length list of placement
-  versions of its generated chunks; the disk cache key contains a hash of that list and the generator versions.
-- Each region keeps a **modification summary** (tombstoned keys per level, coarse height patches, piece far-mesh input),
-  updated when a modification applies, so far content, coarse tiles and clients far away reflect edits.
-  Placed pieces (bases) contribute merged far meshes per region, rebuilt after edits.
-- Every mesh has an impostor as its last LOD. **Impostors are relightable** (albedo + normal atlases, no baked
-  lighting), because the time of day changes (§10.7). Octahedral vs billboard is decided in S27.
+- **Far nodes** [exists: S27a] (`FarContentSystem`, owned by the World, `World::farContent()`): a region quadtree per
+  space with `SpaceTemplate::farLevels > 0`, drawn for the view camera's space while the content render centres are
+  `View` (off on streaming clients until S27b). A node `RegionId{space, L, x, z}` (L in 0..farLevels; level 0 is one
+  chunk: in far spaces it replaces the content render set) holds the tier-1 instances of its chunks with `counter <
+  keptCount(v, slot, L)` at each chunk's effective placement version v, plus the plan's static parts (λ 15). The
+  subset property: a node holds exactly the instances whose **importance level** `λ = max {L <= farLevels: counter <
+  keptCount(v, slot, L)}` is at least L, under the same `InstanceKey`, so tombstones apply at every level and near and
+  far content match.
+- **Visibility and selection** (no pops): an instance is drawn while its origin is within `V(λ) = D0 * r^λ` of the main
+  camera (`D0` = `FarContentSettings::fullDistance`, 0: the template's `fullRadius`; `r` = `levelRatio` in (1, 2], the
+  live thinning control; λ = farLevels: up to the view distance), with the far rules of §10.1. A node of level L is
+  refined while its horizontal distance to the camera is below `V(L - 1) * (1 + h)` (`1 + 2h` once refined; `h` =
+  `hysteresis`); nodes beyond the view distance are dropped. Horizontal distance bounds every instance's distance, so
+  an instance that should be visible is always in an installed node. Swaps are atomic per area: the replacement nodes
+  are installed and the replaced ones removed in the same update, only when all replacement nodes are built (never two
+  installed nodes or a hole; `installBytesPerUpdate`, one swap per update always allowed). Installed nodes of level >= 3
+  are sub-sets of 4 x 4 chunks (`RegionId{space, 2, bx, bz}`), so the CPU culling rejects most of a large node per
+  view. The resident instances are capped (`maxResidentInstances`, clamped to 0.8 of the sink's static instance limit;
+  above it nodes are not refined), the instance buffer reserved up front.
+- **Content and render settings**: which instances exist at a level is generator content (`keptCount(version, slot,
+  L)`: a thinning curve per slot, `gen/FarThinning`, keep fractions in Q16 with a minimum; the default very slow, keep
+  0.85, minimum 1/32; a changed curve is a new generator version; the far hash `GeneratorList::Entry::farHash` covers
+  it); where it shows and how large it is drawn are render settings (`FarContentSettings`, runtime, not saved: D0,
+  `levelRatio`, the view distance, the fade band, the size compensation, the pixel cull, the budgets). A version with
+  the **hierarchical counter order** (`gen/HierarchicalOrder`: `hierarchicalCell(seed, counter, bits, i, j)`, every
+  prefix `q * 4^k` holds q cells of every depth-k block) thins evenly; released row-ordered versions keep every
+  candidate at every level.
+- **Far bases and overlays** (H7, H8): `FarBase` (integer, per chunk the instances of the node's counters) depends only
+  on generation (generator, pin, plan hash, node, the version runs, the far hash: its key). It is built without chunk
+  bases (`generateFarBand`: the candidate's surface y from the composed height at its base cell's corners, the same
+  values a chunk base holds; `evaluateCandidate` is the one code path of full and far generation), from the parent's
+  base plus the bands `[kept(L + 1), kept(L))` when the parent is built, else directly; one pool job per 4 x 4-chunk
+  block (`FarBaseBuilder`, `ContentSource::requestFarBase`), the bases in the `ContentCache`'s far LRU. The overlays
+  at install, from the node's `FarSummary` (derived from the chunk records and the terrain edits, not saved; S27b sends
+  it): tombstones (scale 0), re-snaps of `ReSnapOnEdit` instances of edited chunks (level 0: the exact surface rule over
+  the level-0 samples; level >= 1: `y + Δ_L`, the deltas at the node's level-L samples, step `min(baseSpacing * 2^L,
+  32)` m, interpolated with §12.2's triangulation in integers), the static parts. Live changes: a record of another
+  version rebuilds the nodes containing the chunk (the installed one stays until the new one is built), tombstones are
+  diffed, terrain edits queue re-snaps.
+- **Far disk cache** [exists: S27a] (`FarCache`, `WorldSetup::farCache`): one file per far base outside the save
+  directory (`<generator>/<pinned>/<planHash>/<space>/<level>/<x>.<z>.sgfar`, zstd, checksummed; a bad file is
+  regenerated), written as a unique temporary file and renamed; `last_used` stamps per plan directory bound the cache
+  (other plans removed, the least recently used first). Off unless the game sets a directory.
+- **Region summaries over the network** [planned: S27b]: per-node summaries (`RegionSnapshot`) for streaming clients,
+  coarse terrain tiles of far edits. Placed pieces' merged far meshes per region [planned: S30].
+- **Impostors** [planned: S27c]: every far-content mesh (`ImpostorOptions`) gets a relightable impostor as its last LOD
+  (albedo + normal atlases, no baked lighting), billboard or octahedral per mesh.
 
 ### 10.5 Frame structure and post-processing [exists: S17 (HDR frame), S19a (prototype passes, pre-pass, depth resolve); planned: S37 (post chain)]
 
@@ -2294,7 +2360,10 @@ The engine supports two shading models; a game uses either or both (per material
 
 At the High tier terrain and forests are visible to the horizon (20+ km): terrain through the coarse levels and the
 pyramid (§12.2), forests through the region quadtree with impostors at every level (§10.4), water to the horizon.
-Lower tiers reduce the far-content budgets and distance and hide the edge with fog (§17.9).
+Lower tiers reduce the far-content budgets and distance and hide the edge with fog (§17.9). S27a: the far content's
+view distance is `FarContentSettings::viewDistance` (default 30 km; nodes beyond it are dropped, every far-managed
+instance fades out before it), a runtime setting with `levelRatio`, `fullDistance` and `minPixels` (S37 maps the tiers
+to them).
 
 ## 11. Physics (Jolt) [planned: S28, extended in S29]
 
@@ -2406,15 +2475,18 @@ class PhysicsWorld
   patch - natural) * w / 256)`), so `height()`, the tiles, `terrainHeight`, S27's far sets and S30's far meshes give
   the same result; (b) a tier-1 candidate is a pure function of (generator slot, chunk, counter): position and
   acceptance depend only on the world plan and point-evaluated terrain, never on other candidates (spacing from
-  jittered grids; `contentHash64` is the only randomness); counters are ordered by importance (§10.4); (c) **sites**
+  jittered grids; `contentHash64` is the only randomness); counters are ordered by importance (§10.4: a version with
+  the hierarchical order `gen/HierarchicalOrder` and a thinning curve `keptCount(version, slot, L)`; S27a; released
+  row-ordered versions keep every candidate at every far level); (c) **sites**
   (authored places) are part of the world plan with footprint, height patch and exclusion mask: the pipeline applies
   the exclusions to candidates and grass cells (each point inverse-rotated into the site's local frame and tested
   against the local half-open rectangle), and a site's pieces provide a far mesh generated per region from the plan's
   site list without chunk generation. Stamped terrain and stamped pieces are base content, not modifications; only
   later edits are. Piece modifications are: placed pieces (full records), a tombstone set of stamped piece keys, and
   state overrides for stamped pieces by key; the region summary lists the tombstoned stamped keys for the site far
-  meshes. A CI test [S27] generates a far set directly and compares it with the filtered full chunk, including a chunk
-  with a site. Integer generators' heights including the site patches lie in `+-kTerrainHeightLimit` (checked in every
+  meshes. A CI test [exists: S27a] (`FarSet.DirectEqualsFilteredFullChunk`) generates far bands directly (no chunk base)
+  and compares them with the filtered full chunk field by field, at every level, for a hierarchical and a row-ordered
+  version, including the chunks of two sites. Integer generators' heights including the site patches lie in `+-kTerrainHeightLimit` (checked in every
   build); `HookGenerator` clamps its hook results (`clampTerrainHeight`, E7).
 - **Quarter turns and yaws** (fixed; they enter the hashes): a site's rotation is `quarterTurns` (0..3) times 90 degrees
   about +y in the yaw direction (yaw θ maps local `(x, z)` to `(x cos θ + z sin θ, -x sin θ + z cos θ)`): a local
@@ -2459,9 +2531,13 @@ class PhysicsWorld
   `data/flight/content_hashes.json`, checked by the `localOnly` game scenario `flight_content_hashes`; updated with
   `SAIGA_UPDATE_CONTENT_HASHES=1 ./build/samples/games/game_flight --scenarios flight_content_hashes`, which writes only
   the source tree's file and fails; the games are not run by CI, so the game file is checked locally, its toolkit and
-  pipeline by the engine file on all CI compilers).
+  pipeline by the engine file on all CI compilers). S27a: an entry may carry an optional **far block** (`"far":
+  {"thinning": {generator: far hash}, "nodes": {"space:level:x:z": far base content hash}, "digest"}`; the file's
+  format stays 1, `checkContentHashes` skips it), checked by `checkFarHashes` (`FarHash.CommittedFarBlockReproduces` in
+  `test_engine_far_content`, also updated with `SAIGA_UPDATE_CONTENT_HASHES=1`); the engine file's v3 entry (the test
+  generator's hierarchical version) has one over the level-1..3 nodes around site 0 and the shrine.
 - **Integer only, enforced three ways** (R-CONTENT-1): the `ContentLint` test (a tokenizer and token rules over the
-  generator files: `engine/content/gen/`, the interface headers `Generator.h`, `WorldPlan.h`, `ChunkContent.h`,
+  generator files: `engine/content/gen/` (S27a: incl. `HierarchicalOrder`, `FarThinning.h`, `FarGeneration`), the interface headers `Generator.h`, `WorldPlan.h`, `ChunkContent.h`,
   `engine/world/SpaceKind.h`, the test generator and games' `content/` directories) refuses floating literals and
   types, `long`, `size_t`, libm names (qualified or not), unordered containers, distributions, `rand`, `Rng`,
   `std::hash`, `kHeightUnit`, `chunkSize`, `chunkOrigin`, the double math types, `SpaceTemplate` and includes outside an
@@ -2497,7 +2573,8 @@ class Generator   // engine/content/Generator.h [exists: S23a]; implemented by g
     virtual bool candidate(uint16_t version, const WorldPlan& plan, ChunkId chunk, uint32_t slot, uint32_t counter,
                            Candidate& out) const = 0;   // false: rejected
     virtual uint32_t candidatesPerChunk(uint32_t slot) const = 0;   // <= 2^24
-    virtual uint32_t keptCount(uint32_t slot, int level) const = 0; // far level L keeps counter < keptCount [S27]
+    virtual uint32_t keptCount(uint16_t version, uint32_t slot, int level) const = 0;
+                                    // [exists: S27a] far level L keeps counter < keptCount at placement version v
     virtual void grassMask(uint16_t version, const WorldPlan& plan, ChunkId chunk, GrassMask& out) const = 0;
 };
 struct WorldPlan { uint64_t seed; GenerationTemplate space;              // set by the pipeline
@@ -2519,8 +2596,8 @@ struct Candidate { uint16_t meshSlot; int32_t x, z;   // 1/256 m, chunk relative
 enum SlotFlags : uint32_t { ReSnapOnEdit = 1, TombstoneOnEdit = 2, Cosmetic = 4 };   // per slot: one edit flag
 // GeneratorId 0 is the engine's FlatGenerator (flat, no terrain, legacy); a template names its generator
 // (SpaceTemplate::generator). Registration checks (every build): at most 200 slots (200-255 are engine keys),
-// candidatesPerChunk <= 2^24, unique slot names, one edit flag per slot, keptCount(slot, 0) == candidatesPerChunk and
-// non-increasing, unique names and IDs, every template's generator registered, a legacyTerrain generator without slots
+// candidatesPerChunk <= 2^24, unique slot names, one edit flag per slot, per version 1..version() keptCount(v, slot, 0)
+// == candidatesPerChunk and non-increasing over the levels 0..kMaxFarLevels - 1 (S27a), unique names and IDs, every template's generator registered, a legacyTerrain generator without slots
 void GeneratorList::add(GeneratorId id, std::shared_ptr<const Generator> generator);
 // The engine converts exactly to double (ContentConvert: positions by a power-of-two scale, rotations from the trig
 // table's Q30 values scaled by 2^-30, not normalised: within 2^-28 of unit length; scale / 1024) and maps meshSlot to
@@ -2532,7 +2609,7 @@ void GeneratorList::add(GeneratorId id, std::shared_ptr<const Generator> generat
 - `HookGenerator` (`engine/terrain/`, not content, not linted) adapts an S20 height hook (`TerrainHeightHook`, called
   with `plan.seed`) to the interface: clamped heights, no slots or sites, `legacyTerrain`, with terrain, S20's grass
   rule for its masks (S23b: its exact thresholds, `grassRule()`, are the terrain's mask rule of a legacy space, §10.1). The games' prototype fixture is the `HookGenerator` "prototype" (float noise, `integerOnly()`
-  false; `samples/games/common/PrototypeSpace.h`), used by `game_world` and racing until S27 (flight until S23c).
+  false; `samples/games/common/PrototypeSpace.h`), used by `game_world` and racing until S48 (moved from S27, H18 of the S27 plan; flight until S23c).
 - **The first game generator** (S23c): flight's `OverworldGenerator` "flight_overworld" v1
   (`samples/games/flight/content/`, linted): land over the whole 32 km space at base spacing 1 (after the live demo:
   a continent mask of an 8 km fbm with coasts, islands, bays and inland seas, about 66 % land, the space edge falling
@@ -2724,16 +2801,18 @@ has none).
     engine path (events, the visual dirty queue, S23b's re-snap queue of the content sets), `World::pendingTerrainChanges()` lists the
     in-step changes whose events are not emitted yet. The "affected tier-1 instances and pieces" of an edit: S22 reports
     the changed box; S23b adds its tombstones (computed in the edit's reserve step, written in its commit) and re-snaps
-    from `onTerrainChanged`; S30 adds pieces. Collider patches [S28], the region modification summary [S27], nav patches
-    [S45], far meshes [S30] and impostor rebuilds [S27] follow with their stages.
+    from `onTerrainChanged`; S30 adds pieces. S27a: far node re-snaps and tombstones (`FarContentSystem::terrainChanged`
+    queues the boxes per installed node, drained `resnapsPerUpdate` instances per update; tombstone-on-edit reaches the
+    nodes through `onRecordChanged`); region summaries are derived, not stored (`FarSummary`). Collider patches [S28],
+    nav patches [S45], far meshes [S30] and impostor rebuilds [S27c] follow with their stages.
   - **Reads**: `int32_t World::terrainSample(space, i, k)` = `clampTerrainHeight(base + delta)` (never allocates; the
     clamp bounds received or loaded sums, which are not checked against the base); `World::terrainEdits()` (the
     `TerrainEditStore`, read-only).
 - `world.terrainHeight(space, x, z)` (double; A16: x and z clamped to the space) is exact everywhere: the three samples
   of the containing triangle come from `terrainSample` (S22: base + delta; the base from the resident level-0 tile,
   otherwise exactly from the generation pipeline's height (S23a; before S23a the prototype height hook), so edits are visible from the
-  requesting step on. The pyramid is used only for rendering and far content: nothing in the simulation reads it before
-  S27 (S22: it is merged and patched on the visual path; no synchronous CPU pyramid write).
+  requesting step on. The pyramid is used only for rendering: nothing in the simulation reads it (S27a's far content
+  does not use it either; S22: it is merged and patched on the visual path; no synchronous CPU pyramid write).
 - Terrain, grass, water, sky/fog and culling shaders work region/camera relative.
 
 ### 12.3 Streaming [exists: S24 (residency, Simulated, arrivals, islands), S25 entity unloading, S26 clients' snapshots; planned: S28 colliders]
@@ -3997,7 +4076,14 @@ S20: the terrain against the integer rule (`tests/test_vulkan_terrain.cpp` on `R
 per sample at level 0, rendered depth vs the surface, no background pixel at level borders, the camera move at 30 km
 through GPU vertex probes, the atlas's uploads, patches and limits; `tests/test_engine_terrain_render.cpp` through the
 engine's `TerrainSystem` and `VulkanRenderSink`: the origin offset at 28 672 m, the memory of the 32 km layout, the
-goldens).
+goldens). S27a: the far rules (`tests/test_vulkan_far_content.cpp`: per λ and distance the drawn and faded far
+instances against the CPU rule, the size compensation by the projected height and an enlarged box at the frustum edge,
+the pixel cull, flags 0 bit-identical, the top level to the view distance, cascade casters with the main camera's
+distance; `AtlasTest.FarInstancesIgnoreTheCamera` in `tests/test_vulkan_local_lights.cpp`: no far rule in the shadow
+atlas's faces); the far sets and selection against CPU evaluations without a device (`tests/test_engine_far_content.cpp`
+with `RecordingRenderSink`: far bands equal the filtered full chunks, a tombstoned area at every level, mixed placement
+versions, the visible instances installed (H5), no gaps or overlaps along a path; the non-gating
+`tests/test_engine_far_benchmark.cpp`, `SAIGA_FAR_BENCHMARK=full` locally).
 
 ### 17.6 Golden images [exists]
 
@@ -4394,7 +4480,7 @@ sky, water and the foliage texture (`kFlightFoliageSeed`, also the seed of the t
 ruin's chest (`FlightChest`) is stamped around `Player` entities only (flying yourself; `--demo` has no player and shows
 the patch, the static parts, tier 1 and grass). Its scenarios `flight_ruin_is_stamped`, `flight_slot_meshes_resolve` and
 `flight_content_hashes` (the game's hash file and its update recipe, §12.1). `game_world` and racing stay on the
-prototype fixture until S27.
+prototype fixture until S48 (moved from S27, H18 of the S27 plan).
 
 - **Running**: `./build/samples/games/game_<flight|platformer|racing> [--demo]` (the engine app's command line, §8.3:
   `--headless`, `--no-render`, `--screenshot`, `--scenarios`, ...; no `config.ini`). `--demo` spawns the demo's
@@ -4508,7 +4594,7 @@ prototype fixture until S27.
 | `TerrainRenderer`, `HeightField`, `terrain.vert`, `terrain.frag`, `heightmap.glsl` | integer multi-level tiles + pyramid (`TerrainSystem`, `TerrainAtlas`, `TerrainPass`, `scene/terrain*`), double camera through a 64 m frame anchor (A2: the (0,0)-(1,1) diagonal) [exists]; edits | S20 (done), extended in S22 |
 | `GrassRenderer`, `grass.vert` | chunk-relative cells (`GrassPass`, `scene/grass.*`), masks from the transitional prototype rule [exists]; generated masks [exists: S23b; legacy spaces keep the prototype rule with the generator's thresholds]; edited masks (S31) | S20 (done) |
 | `sky.vert`, `sky.frag`, `shading.glsl` (clay lighting, height fog), water plane (a mode of `terrain.vert` / `terrain.frag`) | `scene/sky.*`, `scene/terrain_shading.glsl` on `TerrainFrame`, the water plane at the `SpaceTemplate`'s sea level snapped to 4096 m [exists: S20]; sky and lighting replaced in S36, water in S39 | S20 (done) |
-| `FoliageGenerator`, `HeightField::generate`, `placeTrees` | S20: the hook `prototypeHeight` (the noise per point), `placeTrees` over a `PrototypeArea` [exists]; S23a: the hook is the `HookGenerator` "prototype" of the games (`samples/games/common/PrototypeSpace.h`); generation pipeline with integer math (R-CONTENT-1): the flight demo in S23c [exists], `game_world` and racing in S27 | S23c (flight), S27 (`game_world`, racing) |
+| `FoliageGenerator`, `HeightField::generate`, `placeTrees` | S20: the hook `prototypeHeight` (the noise per point), `placeTrees` over a `PrototypeArea` [exists]; S23a: the hook is the `HookGenerator` "prototype" of the games (`samples/games/common/PrototypeSpace.h`); generation pipeline with integer math (R-CONTENT-1): the flight demo in S23c [exists], `game_world` and racing in S48 (moved from S27) | S23c (flight), S48 (`game_world`, racing) |
 | `tests/test_vulkan_world.cpp` | render tests on `RenderScene` (S19a: the forward-renderer fixture dropped) [exists] + engine tests (S19b: `tests/test_engine_extract.cpp`, the app's view camera in `tests/test_engine_app.cpp`) [exists] | S19a (done), S19b (done) |
 
 The sample keeps running and all tests stay green after every stage.
@@ -4640,7 +4726,11 @@ GitHub Actions; "local" = GPU checks with MCP.
 | S26 | World over the network | Handshake with schema hash (and the environment flag of `EnvironmentSetup::enabled`), the adoption of the host's pins, chunk interest, indexes and snapshots, modification sequence numbers with the client's queue and re-requests, live modifications per subscribed chunk over loopback (§13.2) [exists] | S24, S16 | host + client variant with streaming; a join with a different schema hash is rejected; a client that reloads a chunk while an edit is in flight ends with the host's heights (CI) |
 | S26b | ECS performance | Destroy by the set bits / registered pools, views without slot reads (dense position of the walked pool, sparse lookups, hot state), paged component storage, no stored component mask, block change tracking of Transforms (no per-entity work in an idle step), `SAIGA_ECS_BENCHMARK=full`; the view order, structural log, saves and hash are unchanged; two exceptions: `remove<T>`'s destructor (and its move assignment) sees `has<T>() == false`, and a writable `Transform&` is written in the step it was obtained in (§7.3, §7.4) [exists] | S26 | every Registry operation at most 1.1x EnTT at 10^5 and 10^6 entities, ordered and shuffled (local); idle `World::step` with 10^5 entities >= 5x faster; view order against a reference model, change lists against full scans (CI) |
 | S26c | Parallel system scheduler [planned] | Per-system access sets from the declared views, a deterministic schedule whose result equals the serial order (systems with disjoint writes run concurrently, commands applied in registration order); follow-ups of S26b with their own plans: groups (perfect SoA for a declared component set), direct storage (by entity index with membership bitsets), batch create/destroy | S26b | step results and hashes equal the serial schedule for every game's scenarios (CI); speed-up of a frame with independent systems (local) |
-| S27 | Far content | Retiring a generator version (stored bases of the affected chunks, §15.3; moved from S25), region quadtree with hierarchical placement, modification summaries in `save()` blobs and chunk messages (in chunk store records once S25 is done), relightable impostors, baking tool (§10.4), impostor shadow casters in the far cascades (the shadow pipeline table's impostor entry, S36a2); tech demo: the flight demo shows far content to the horizon over 32 km | S26, S23c | flight across 32 km at 200 m/s: p99 <= 1.5x median, no frame > 33 ms, 0 streaming stalls (local); far set equals the filtered full chunk incl. a site; a tombstoned area stays cleared at all levels; a region with mixed placement versions (CI); flight demo flight to the horizon reviewed (local) |
+| S27a | Far sets (local) (`docs/stages/S27_far_content.plan.md`) | Hierarchical counter order and thinning curves in the content toolkit, `keptCount(version, slot, level)` and the far hash, far bands without chunk bases, far nodes (region quadtree, level 0 in far spaces, sub-sets of level >= 3 nodes) with their derived summaries, the far disk cache, `FarContentSystem` (selection by V(λ), atomic swaps, pool jobs, live tombstones, rebuilds and re-snaps), the GPU far rules (λ in the instance flags, the level ratio, fade, pixel cull, size compensation), readiness, the `far_content` tool and the Engine tab section; far nodes draw the meshes' last geometric LOD; the test generator v3 and its hash entry with the far block (§10.4, §12.1) | S26, S23c | far set equals the filtered full chunk incl. a site; a tombstoned area stays cleared at all levels; a region with mixed placement versions (CI) [exists] |
+| S27b | Region levels over the network | `RegionInterest` / `RegionSnapshot`, the host's region subscriptions, the client's region store, far content and coarse terrain tiles of far edits on streaming clients, the far hash in the handshake (§10.4, §13.2) | S27a | host and client agree on every far node (CI) |
+| S27c | Impostors | Billboard and octahedral relightable impostors as a fifth LOD (two pipeline classes), the bake on the device and `--bake-impostors`, impostor shadow casters in the far cascades and the shadow atlas (the shadow pipeline table's impostor entries, S36a2) (§10.4, §10.7, §14) | S27a | the impostor tests and the goldens `impostor_kinds`, `far_forest` (CI) |
+| S27d | Retiring a generator version | `Generator::retirement()`, stored placement bases of retired versions (moved from S25; §15.3), the background conversion, `BASE` / `RBAS` / `CIDX` 2, base snapshots and region far bases (§13.2, §15.1) | S27b | the retirement tests and the goldens of both formats (CI) |
+| S27e | Flight to the horizon | `flight_overworld` v2 with hierarchical slots, far content and impostors in the flight demo, `fullRadius` 1200 m, `--benchmark crossing` (also headless) (§18.4) | S27c, S27d | flight across 32 km at 200 m/s: 0 streaming stalls; p99, max frame time and the far GPU time reported (local); flight demo flight to the horizon reviewed (local) |
 | S28 | Physics core | Jolt required by the engine (CMake default, all engine CI jobs), `PhysicsWorld`, terrain and compound colliders, edit patches, bodies (recreated from components on load), `collisionAssets`, contacts (§7.9, §11); tech demo: the racing car on Jolt (vehicle constraint) | S24 | physics scenarios incl. the repeat and save/load variants; an edit on a chunk corner without a rebuild; Jolt's diagonal equals the terrain surface rule (CI); terraforming benchmark re-run with collider patches within §17.10 (local); `AGENTS.md` updated (`SAIGA_WITH_JOLT` default); the racing demo drives on Jolt (local) |
 | S29 | Characters and proxies | `CharacterVirtual` movers, client proxy bodies (§11, §13.3); tech demo: the platformer character on `CharacterVirtual` | S28, S16, S16b | character scenarios incl. host + client (CI); `--benchmark host_step` without clients within §17.10 and with 0 streaming stalls (local); the platformer demo runs on `CharacterVirtual` (local) |
 | S30 | Placed pieces | Piece types, per-chunk piece arrays, stamped pieces of prefabs, rendering, merged far meshes per region and summary input, colliders, light descriptions (through `RenderScene::addLights`, one list per chunk, S36b), queries, live modifications (§12.5) | S27, S28 | build-a-wall scenario incl. save/load and host + client (CI); synchronous cell rebuild for a piece edit in a full base cell within the step budget; `host_step` re-run with the placed-piece base (local) |
@@ -4661,7 +4751,8 @@ GitHub Actions; "local" = GPU checks with MCP.
 | S41 | Particles | GPU particles in the transparent pass, emitters, weather particles (§10.10) | S39 | particle golden images (CI); particle budget (local) |
 | S42 | Volumetric clouds | Depth-aware cloud ray march, fog coupling, cloud shadows (§10.11); tech demo: flight through and above the clouds | S38 | golden images below, inside and above the cloud band (CI); cloud pass within the High-tier budget (local); flight demo screenshots reviewed (local) |
 | S43 | Materials and look | Full material set, colored look (§10.8) | S36 | golden images for both material models (CI); screenshots reviewed (local) |
-| S44 | First gameplay | Player, NPCs and a boss in `samples/games/world` | S31, S35, S43, S46, S47 | a game scenario per feature, passing with `game_world --scenarios` (local); screenshots reviewed (local) |
+| S44 | First gameplay | Player, NPCs and a boss in `samples/games/world` | S31, S35, S43, S46, S47, S48 | a game scenario per feature, passing with `game_world --scenarios` (local); screenshots reviewed (local) |
 | S45 | Navigation (optional) | Navigation module for path-finding NPCs (§9.7) | S30, S20 | path-finding scenarios incl. terrain and piece edits (CI) |
 | S46 | Game UI | UI framework for HUD, menus, inventory and the loading screen; designed in its plan (§21) | S13 | UI layout tests headless (CI); screenshots reviewed (local) |
 | S47 | Audio | Audio service: positional sources, music, mixing by game policy; designed in its plan (§21) | S13 | headless mixer tests (CI); listened to in a session (local) |
+| S48 | Prototype fixture retirement | `game_world` and racing on an integer generator with far content, the float hook and `#pragma omp` gone from the games, the S02 goldens regenerated on generated content, new `game_world` baselines, racing's scenarios re-recorded (H18 of the S27 plan) | S27e | the regenerated goldens (CI); new baselines (local) |

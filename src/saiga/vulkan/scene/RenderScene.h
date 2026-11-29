@@ -247,6 +247,15 @@ class SAIGA_VULKAN_API RenderScene
     // The meshes whose drawn instances per LOD the statistics carry (RenderStatistics::trackedMeshes), at most
     // maxTrackedMeshes (more is a fatal error); from the next recorded frame (each frame's statistics carry its list)
     void trackMeshStatistics(const std::vector<MeshId>& meshes);
+    // S27a (docs/engine_design.md §10.2, §10.4): the far rules of far-managed instances (StaticInstance flags bit 4),
+    // from the next frame (fullDistance 0: off); the CPU bounds of compensated instances grow by compensationMax
+    void setFarParameters(const FarRenderParameters& parameters);
+    const FarRenderParameters& farParameters() const;
+    // S27a: the static instances the instance buffer can hold (maxStorageBufferRange / 32 bytes) and its capacity up
+    // front (clamped to that limit)
+    uint64_t staticInstanceLimit() const;
+    void reserveInstances(uint32_t count);
+    uint64_t staticInstanceCapacity() const;
     // The indirect draws use multiDrawIndirect (device feature and RenderSceneParameters::allowMultiDrawIndirect)
     bool multiDrawIndirect() const;
     // S36a2 (tests): the shadow views the culling uses instead of the cascades' (culled and counted in the statistics,

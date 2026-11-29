@@ -45,11 +45,18 @@ void main()
 {
     uvec2 e = compacted[gl_InstanceIndex];
     Pose pose;
+    OffsetEntry o = offsets[e.y & 0xFFFFFFu];
     if ((e.x & dynamicBit) != 0u)
         pose = dynamicPose(dynamics[e.x & ~dynamicBit], pc.alpha);
     else
-        pose = staticPose(instances[e.x]);
-    OffsetEntry o = offsets[e.y & 0xFFFFFFu];
+    {
+        StaticInstance s = instances[e.x];
+        pose             = staticPose(s);
+#ifndef ATLAS_DEPTH
+        // S27a: a cascade's caster fades and grows with the main camera's distance (an atlas face: no far rule)
+        if ((s.meshFlags & (farManagedFlag << 16)) != 0u) pose.scale *= farInstanceScale(s, pose, o);
+#endif
+    }
 
     uint layerBits = inColor & 0xFFu;
     float layer    = layerBits == 0xFFu ? -1.0 : float(layerBits);

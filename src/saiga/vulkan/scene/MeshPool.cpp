@@ -166,6 +166,7 @@ void MeshPool::addMesh(MeshId id, const std::string& name, const MeshLods& lods,
     m.sphereCenter  = lods.sphereCenter;
     m.sphereRadius  = lods.sphereRadius;
     m.boundsPadding = lods.boundsPadding;
+    m.farCompensate = lods.farCompensate;
     float previous  = 0;
     for (const MeshLod& l : lods.lods)
     {
@@ -299,6 +300,8 @@ void MeshPool::queueUploads(UploadBatch& batch)
             for (int i = 0; i < 3; ++i) r.sphere[i] = m.sphereCenter(i);
             r.sphere[3]  = m.sphereRadius;
             r.padding[0] = m.boundsPadding;
+            // S27a: the far size compensation of the mesh
+            r.padding[1] = m.farCompensate ? 1.0f : 0.0f;
             for (size_t l = 0; l < m.lods.size(); ++l)
             {
                 r.lods[l].firstIndex   = uint32_t(indices.offset(id)) + m.lods[l].firstIndex;

@@ -112,6 +112,13 @@ uint64_t SubAllocatedBuffer::allocate(uint64_t key, uint64_t count)
     return r.offset;
 }
 
+void SubAllocatedBuffer::reserve(uint64_t capacity)
+{
+    SAIGA_ASSERT(block, "SubAllocatedBuffer: not initialized");
+    capacity = std::min(capacity, maxElements);
+    if (capacity > capacityElements) grow(capacity);
+}
+
 void SubAllocatedBuffer::grow(uint64_t required)
 {
     auto tooLarge = [&](uint64_t elements)

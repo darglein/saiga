@@ -48,11 +48,16 @@ void main()
 {
     uvec2 e = compacted[gl_InstanceIndex];
     Pose pose;
+    OffsetEntry o = offsets[e.y & 0xFFFFFFu];
     if ((e.x & dynamicBit) != 0u)
         pose = dynamicPose(dynamics[e.x & ~dynamicBit], pc.alpha);
     else
-        pose = staticPose(instances[e.x]);
-    OffsetEntry o = offsets[e.y & 0xFFFFFFu];
+    {
+        StaticInstance s = instances[e.x];
+        pose             = staticPose(s);
+        // S27a: the far rules (fade, size compensation)
+        if ((s.meshFlags & (farManagedFlag << 16)) != 0u) pose.scale *= farInstanceScale(s, pose, o);
+    }
     outLod        = float(e.y >> 24);
 
     uint layerBits = inColor & 0xFFu;

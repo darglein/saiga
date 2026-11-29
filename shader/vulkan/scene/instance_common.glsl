@@ -76,7 +76,7 @@ struct MeshRecord
     uint bucketBase;
     uint pipelineClass;
     vec4 sphere;   // xyz centre, w radius (mesh space)
-    vec4 padding;  // x: boundsPadding
+    vec4 padding;  // x: boundsPadding, y: 1 MeshLods::farCompensate (S27a)
     MeshLodRecord lods[4];
 };
 
@@ -123,7 +123,18 @@ layout(std430, set = 0, binding = 4) readonly buffer Offsets
 };
 // Binding 5: the bucket counts, 6: the scratch entries, 7: the indirect commands, 8: the LOD of each bucket, 9: the
 // statistics, 10: the compacted entries, 11: the materials, 12: the palette, 13: the views (uniform), 14: the work
-// chunks' scratch bases (declared by the shaders that use them)
+// chunks' scratch bases (declared by the shaders that use them), 15: the far rules (uniform, below)
+
+// S27a (docs/engine_design.md §10.2, §10.4): the far rules of RenderScene::setFarParameters (SceneCulling.cpp
+// GpuFarFrame), applied to far-managed static instances (StaticInstance flags bit 4) by the count pass (main view and
+// cascades) and the vertex shaders (not in the shadow atlas's faces: ATLAS_DEPTH). V(λ) = D0 * exp2(λ * farB.w); λ 14
+// (the top level) and 15 (always) are limited by the view distance only
+layout(std140, set = 0, binding = 15) uniform FarFrame
+{
+    vec4 farA;  // x: D0 (0: far rules off), y: fadeBand, z: gamma, w: maxScale
+    vec4 farB;  // x: minPixels, y: pixelsPerRadian of the main camera, z: viewDistance, w: log2(levelRatio)
+};
+const uint farManagedFlag = 16u;
 
 // The scratch entry of an instance that is not visible
 const uint notVisible = 0xFFFFFFFFu;
@@ -194,6 +205,38 @@ Pose dynamicPose(DynamicInstance d, float alpha)
     return p;
 }
 
+// S27a: an instance's flags (StaticInstance::flags, meshFlags >> 16) are far-managed and the far rules are on
+bool farManaged(uint flags)
+{
+    return (flags & farManagedFlag) != 0u && farA.x > 0.0;
+}
+// The size compensation at the origin distance d (compensated meshes, λ < 15)
+float farCompensation(uint flags, bool compensate, float d)
+{
+    if (!compensate || (flags & 15u) == 15u || d <= farA.x) return 1.0;
+    return clamp(pow(d / farA.x, farA.z), 1.0, farA.w);
+}
+// The distance limit min(V(λ), viewDistance)
+float farLimit(uint flags)
+{
+    uint l = flags & 15u;
+    if (l >= 14u) return farB.z;
+    return min(farA.x * exp2(float(l) * farB.w), farB.z);
+}
+// The fade of both rules in [0, 1]: the distance over the last fadeBand of the limit, the projected diameter (radius:
+// the bounding radius times the instance scale, times the compensation) over minPixels .. 2 minPixels; 0: culled
+float farFade(uint flags, float d, float radius, float compensation)
+{
+    float limit = farLimit(flags);
+    float f     = clamp((limit - d) / max(farA.y * limit, 1e-6), 0.0, 1.0);
+    if (farB.x > 0.0)
+    {
+        float px = 2.0 * radius * compensation * farB.y / max(d, 1e-6);
+        f *= clamp(px / farB.x - 1.0, 0.0, 1.0);
+    }
+    return f;
+}
+
 // A point relative to the camera: ((position + hi) + lo) + local, without reassociation (precise): position and hi
 // nearly cancel, so the sum keeps the precision of the local position (§9.1)
 vec3 placePoint(vec3 position, OffsetEntry o, vec3 local)
@@ -202,4 +245,16 @@ vec3 placePoint(vec3 position, OffsetEntry o, vec3 local)
     precise vec3 b = a + o.lo.xyz;
     precise vec3 r = b + local;
     return r;
+}
+
+// S27a: the scale factor of a static instance by the far rules (compensation times fade; 1 when not far-managed), from
+// its origin's distance to the main camera (every view but the atlas faces)
+float farInstanceScale(StaticInstance s, Pose pose, OffsetEntry o)
+{
+    uint flags = s.meshFlags >> 16;
+    if (!farManaged(flags)) return 1.0;
+    MeshRecord m = meshes[s.meshFlags & 0xFFFFu];
+    float d      = length(placePoint(pose.position, o, vec3(0.0)));
+    float c      = farCompensation(flags, m.padding.y > 0.5, d);
+    return c * farFade(flags, d, m.sphere.w * pose.scale, c);
 }

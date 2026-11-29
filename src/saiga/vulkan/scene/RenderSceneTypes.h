@@ -12,6 +12,7 @@
 #include "saiga/vulkan/scene/LightingTypes.h"
 
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -184,6 +185,9 @@ struct MeshLods
     float sphereRadius = 0;
     // Added to the radius (mesh units, scaled with the instance): wind sway etc. (R-MECH-1)
     float boundsPadding = 0;
+    // S27a (docs/engine_design.md §10.4): far-managed instances of this mesh grow with the distance beyond the full
+    // distance (FarRenderParameters: the size compensation; a game sets it for trees, never for prefab static parts)
+    bool farCompensate = false;
 };
 
 enum class ShadingModel : uint8_t
@@ -233,6 +237,41 @@ struct PaletteEntry
     uint8_t roughness = 204, metalness = 0;          // unorm8
 };
 
+// StaticInstance::flags (S27a, docs/engine_design.md §10.4): bits 0-3 the importance level λ of a far-managed instance
+// (0..13: visible up to FarRenderParameters' V(λ) = fullDistance * levelRatio^λ; kFarTopLevel: up to the view
+// distance; kFarAlwaysLevel: always (static parts), both limited by the view distance), bit 4 far-managed, bits 5-15
+// reserved (0). Flags 0: no far rule (every instance before S27)
+constexpr uint16_t kFarManagedFlag = 16;
+constexpr uint16_t kFarTopLevel    = 14;
+constexpr uint16_t kFarAlwaysLevel = 15;
+
+// The far rules of RenderScene (S27a, docs/engine_design.md §10.2, §10.4; RenderScene::setFarParameters, the engine's
+// FarContentSettings::render): per far-managed instance (flags bit 4) of the main view and the shadow cascades, by its
+// origin's distance d to the main camera: culled beyond its limit min(V(λ), viewDistance), the scale faded to 0 over
+// the last fadeBand of the limit, culled below minPixels of projected diameter (faded over the next minPixels) and,
+// for meshes with MeshLods::farCompensate and λ < 15, scaled by clamp((d / fullDistance)^γ, 1, compensationMax) beyond
+// fullDistance (γ = compensationStrength * -log_levelRatio(compensationReferenceKeep) / 2). Shadow-atlas faces apply no
+// far rule (a cached face does not depend on the camera). fullDistance 0: the far rules are off
+struct FarRenderParameters
+{
+    float fullDistance = 0, levelRatio = 2, fadeBand = 0.15f, compensationStrength = 1;
+    float compensationReferenceKeep = 0.85f, compensationMax = 2, minPixels = 0.75f, viewDistance = 30000;
+    bool operator==(const FarRenderParameters& o) const
+    {
+        return fullDistance == o.fullDistance && levelRatio == o.levelRatio && fadeBand == o.fadeBand &&
+               compensationStrength == o.compensationStrength &&
+               compensationReferenceKeep == o.compensationReferenceKeep && compensationMax == o.compensationMax &&
+               minPixels == o.minPixels && viewDistance == o.viewDistance;
+    }
+    bool operator!=(const FarRenderParameters& o) const { return !(*this == o); }
+    // γ of the size compensation
+    float gamma() const
+    {
+        if (!(levelRatio > 1) || !(compensationReferenceKeep > 0) || compensationReferenceKeep >= 1) return 0;
+        return compensationStrength * -std::log(compensationReferenceKeep) / std::log(levelRatio) * 0.5f;
+    }
+};
+
 // A static instance (32 bytes), region-relative (the set's RegionId); the GLSL struct is
 // { float px, py, pz; uint rot01, rot23; float scale; uint meshFlags; uint key; }
 struct StaticInstance
@@ -243,7 +282,7 @@ struct StaticInstance
     // 0: a tombstone (removeInstance)
     float scale    = 1;
     MeshId mesh    = 0;
-    uint16_t flags = 0;  // reserved, 0
+    uint16_t flags = 0;  // S27a: kFarManagedFlag | λ of a far-managed instance, else 0
     // InstanceKey: generator slot in the upper 8 bits, counter in the lower 24
     uint32_t key = 0;
 
@@ -446,6 +485,9 @@ struct RenderStatistics
     // shadows). instancesPerLod and the tracked meshes stay the main view's
     std::array<uint32_t, 4> cascadeInstances{};
     std::array<uint32_t, 4> cascadeTriangles{};
+    // S27a: the drawn far-managed instances of the main view and those of them in a fade band (scale below 1 by the
+    // fade of the distance or the pixel rule)
+    uint32_t farInstances = 0, farFaded = 0;
 };
 
 // The views of SceneCulling (S36a2, docs/engine_design.md §10.2): view 0 the main camera, views 1..kMaxCascades the

@@ -182,6 +182,8 @@ if (MODULE_VULKAN)
     saiga_test(test_vulkan_shadows.cpp "saiga_vulkan")
     saiga_test(test_vulkan_sync.cpp "saiga_vulkan")
     saiga_test(test_vulkan_local_lights.cpp "saiga_vulkan")
+    # S27a: the far rules of the culling and the instance shaders
+    saiga_test(test_vulkan_far_content.cpp "saiga_vulkan")
     saiga_test(test_vulkan_terrain.cpp "saiga_vulkan")
     saiga_test(test_vulkan_standalone_window.cpp "saiga_vulkan")
 endif ()
@@ -224,6 +226,14 @@ if (MODULE_ENGINE)
         target_compile_options(test_engine_content PRIVATE ${SAIGA_CONTENT_UBSAN_FLAGS})
     endif ()
     saiga_test(test_engine_content_benchmark.cpp "saiga_engine")
+    # Far content (S27a): the toolkit, far bands and bases, the far cache, the far system and the committed far block
+    # (content code: with SAIGA_CONTENT_UBSAN as test_engine_content); the non-gating far benchmark
+    # (SAIGA_FAR_BENCHMARK=full: the local form)
+    saiga_test(test_engine_far_content.cpp "saiga_engine")
+    if (SAIGA_CONTENT_UBSAN)
+        target_compile_options(test_engine_far_content PRIVATE ${SAIGA_CONTENT_UBSAN_FLAGS})
+    endif ()
+    saiga_test(test_engine_far_benchmark.cpp "saiga_engine")
     # Streaming (S24): the residency, Simulated, arrivals; the streaming scenarios (S25 and S26 add theirs); the
     # non-gating streaming benchmark (SAIGA_STREAMING_BENCHMARK=full: the local form)
     saiga_test(test_engine_streaming.cpp "saiga_engine")

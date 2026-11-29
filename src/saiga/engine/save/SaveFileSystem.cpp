@@ -49,6 +49,20 @@ bool SaveFileSystem::readAll(const std::string& path, std::vector<uint8_t>& out,
     return size == 0 || readAt(path, 0, size, out.data(), error);
 }
 
+bool SaveFileSystem::removeTree(const std::string& dir, std::string* error)
+{
+    std::vector<std::string> names;
+    if (!list(dir, names, error)) return false;
+    for (const std::string& n : names)
+    {
+        const std::string p = dir.empty() ? n : dir + "/" + n;
+        // The root's lock file stays (the lock is held on its descriptor: a new file would be a second lock)
+        if (dir.empty() && n == "lock") continue;
+        if (isDirectory(p) ? !removeTree(p, error) : !remove(p, error)) return false;
+    }
+    return dir.empty() || remove(dir, error);
+}
+
 namespace
 {
 bool fail(std::string* error, const std::string& message)
@@ -90,8 +104,10 @@ class DiskSaveFileSystem final : public SaveFileSystem
     }
     bool isDirectory(const std::string& path) override
     {
+        // A symbolic link is not a directory (CodeRabbit #97: removeTree and the far cache's size scan followed a
+        // link out of the root; remove deletes the link itself)
         std::error_code ec;
-        return std::filesystem::is_directory(full(path), ec);
+        return std::filesystem::is_directory(std::filesystem::symlink_status(full(path), ec));
     }
     bool list(const std::string& dir, std::vector<std::string>& names, std::string* error) override
     {

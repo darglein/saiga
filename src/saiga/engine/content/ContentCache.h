@@ -6,7 +6,8 @@
 
 // ContentCache (docs/engine_design.md §12.1, §17.2; S23a): the shared cache of generated content, one per setup
 // (WorldSetup::sharedContent). Thread safe (one mutex; work runs outside the lock). Plans and prefabs are never
-// evicted; ChunkBase and ChunkPlacement entries are evicted LRU by a byte budget (default 256 MB).
+// evicted; ChunkBase and ChunkPlacement entries are evicted LRU by a byte budget (default 256 MB); S27a: the far bases
+// in their own LRU (FarCacheSetup::memoryBytes, default 256 MB).
 //
 // Keys: the generator's registration identity (name, version(), slot table hash; a second identity under the same name
 // on one cache stops the program), then plans by (name, pinned version, seed, template view hash, SpaceId), ChunkBase
@@ -87,11 +88,23 @@ class SAIGA_ENGINE_API ContentCache
     std::shared_ptr<const ChunkBase> findBase(const ChunkKey& key) const;
     bool inFlight(const ChunkKey& key) const;
 
+    // ---- far bases (S27a, docs/engine_design.md §10.4): their own LRU of farBudget bytes, keyed by the far key (the
+    // generation, the node, the version runs and the far hash). A far system keeps the bases of its installed nodes
+    // by shared_ptr (an evicted entry stays alive there; un-tombstoning and re-snaps read the original)
+    std::shared_ptr<const FarBase> findFar(uint64_t key);
+    // The first insert wins (the inserted one is returned)
+    std::shared_ptr<const FarBase> insertFar(std::shared_ptr<const FarBase> base);
+    void setFarBudget(size_t bytes);
+    size_t farBudget() const;
+
     struct Stats
     {
         uint64_t baseGenerations = 0, placementGenerations = 0, planBuilds = 0, gridBuilds = 0;
         uint64_t hits = 0, evictions = 0, droppedDuplicates = 0, waits = 0;
         size_t bytes = 0, entries = 0;
+        // S27a: the far bases
+        uint64_t farHits = 0, farInserts = 0, farEvictions = 0;
+        size_t farBytes = 0, farEntries = 0;
     };
     Stats stats() const;
     // Chunk generations (bases and placements): the stamp lists need none
@@ -122,6 +135,17 @@ class SAIGA_ENGINE_API ContentCache
     std::map<ChunkKey, std::shared_future<std::shared_ptr<const ChunkPlacement>>> running;
     std::map<ChunkKey, std::shared_future<std::shared_ptr<const ChunkBase>>> runningBases;
     Stats statistics;
+    struct FarEntry
+    {
+        std::shared_ptr<const FarBase> base;
+        size_t bytes = 0;
+        std::list<uint64_t>::iterator lru;
+    };
+    std::map<uint64_t, FarEntry> farBases;
+    std::list<uint64_t> farLru;  // most recent first
+    size_t farBudgetBytes = size_t(256) << 20;
+    // Evicts the least recently used far bases above the budget (the mutex held)
+    void trimFarLocked();
 };
 
 }  // namespace Engine

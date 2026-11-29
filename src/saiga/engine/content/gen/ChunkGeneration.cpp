@@ -8,6 +8,7 @@
 
 #include "saiga/core/math/TerrainSurface.h"
 #include "saiga/core/util/assert.h"
+#include "saiga/engine/content/gen/FarGeneration.h"
 
 #include <string>
 
@@ -27,10 +28,6 @@ void checkChunk(const ChunkInputs& in, const ChunkId& chunk)
             ") lies outside the space [0, " + std::to_string(in.plan->space.sizeChunks) + ")^2");
 }
 
-int32_t spacingOf(const ChunkInputs& in)
-{
-    return in.plan->space.baseSpacing == 1 ? 1 : 2;
-}
 }  // namespace
 
 ChunkBase generateChunkBase(const ChunkInputs& in, const ChunkId& chunk)
@@ -43,7 +40,7 @@ ChunkBase generateChunkBase(const ChunkInputs& in, const ChunkId& chunk)
         b.heightsHash = hashHeights(nullptr, 0, 0);
         return b;
     }
-    const int32_t spacing = spacingOf(in);
+    const int32_t spacing = chunkSpacing(in);
     const int32_t n       = 256 / spacing + 1;
     auto heights          = std::make_shared<std::vector<int32_t>>(uint32_t(n) * uint32_t(n));
     const int64_t x0 = int64_t(chunk.x) * 256, z0 = int64_t(chunk.z) * 256;
@@ -71,44 +68,18 @@ ChunkPlacement generateChunkPlacement(const ChunkInputs& in, const ChunkBase& ba
     p.placementVersion = placementVersion;
 
     const Generator& g    = *in.generator;
-    const int32_t spacing = spacingOf(in);
+    const int32_t spacing = chunkSpacing(in);
     const int64_t cell    = int64_t(spacing) * kPosUnitsPerMetre;  // a base cell in 1/256 m
-    const int fracBits    = spacing == 1 ? 8 : 9;
     const int64_t ox = int64_t(chunk.x) * 256 * kPosUnitsPerMetre, oz = int64_t(chunk.z) * 256 * kPosUnitsPerMetre;
     const uint32_t slots = uint32_t(g.slots().size());
+    // S27a (H8): one code path per candidate with the far bands (evaluateCandidate with the chunk's base)
     for (uint32_t slot = 0; slot < slots; ++slot)
     {
         const uint32_t count = g.candidatesPerChunk(slot);
         for (uint32_t counter = 0; counter < count; ++counter)
         {
-            Candidate c;
-            if (!g.candidate(placementVersion, *in.plan, chunk, slot, counter, c)) continue;
-            if (c.x < 0 || c.z < 0 || c.x >= 65536 || c.z >= 65536)
-                SAIGA_EXIT_ERROR(std::string("generator '") + g.name() + "': candidate " + std::to_string(counter) +
-                                 " of slot " + std::to_string(slot) + " lies outside its chunk");
-            if (excluded(*in.plan, in.space, *in.sites, ox + c.x, oz + c.z)) continue;
             TierOneInstance t;
-            t.key.generatorSlot = slot;
-            t.key.counter       = counter;
-            t.meshSlot          = c.meshSlot;
-            t.x                 = c.x;
-            t.z                 = c.z;
-            t.yaw               = c.yaw;
-            t.scale             = c.scale;
-            t.flags             = c.flags;
-            if (base.heights)
-            {
-                const int32_t n               = base.samplesPerSide;
-                const int64_t i               = c.x / cell;
-                const int64_t j               = c.z / cell;
-                const int64_t fx              = c.x - i * cell;
-                const int64_t fz              = c.z - j * cell;
-                const std::vector<int32_t>& h = *base.heights;
-                const uint32_t i00            = uint32_t(j * n + i);
-                t.y = terrainSurfaceUnits(h[i00], h[i00 + 1], h[i00 + uint32_t(n)], h[i00 + uint32_t(n) + 1], fx, fz,
-                                          fracBits);
-            }
-            p.instances.push_back(t);
+            if (evaluateCandidate(in, chunk, placementVersion, slot, counter, &base, t)) p.instances.push_back(t);
         }
     }
 

@@ -49,6 +49,7 @@ void main()
     uvec2 e = compacted[gl_InstanceIndex];
     Pose pose;
     uint mesh;
+    OffsetEntry o = offsets[e.y & 0xFFFFFFu];
     if ((e.x & dynamicBit) != 0u)
     {
         DynamicInstance d = dynamics[e.x & ~dynamicBit];
@@ -60,8 +61,11 @@ void main()
         StaticInstance s = instances[e.x];
         pose             = staticPose(s);
         mesh             = s.meshFlags & 0xFFFFu;
+#ifndef ATLAS_DEPTH
+        // S27a: a cascade's caster fades and grows with the main camera's distance (an atlas face: no far rule)
+        if ((s.meshFlags & (farManagedFlag << 16)) != 0u) pose.scale *= farInstanceScale(s, pose, o);
+#endif
     }
-    OffsetEntry o = offsets[e.y & 0xFFFFFFu];
     vec3 p        = placePoint(pose.position, o, rotateQuat(pose.rotation, inPosition * pose.scale));
     outMaterial   = meshes[mesh].material;
     outColor      = inColor;

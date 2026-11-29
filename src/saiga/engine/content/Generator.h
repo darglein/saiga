@@ -93,8 +93,13 @@ class Generator
     virtual bool candidate(uint16_t version, const WorldPlan& plan, ChunkId chunk, uint32_t slot, uint32_t counter,
                            Candidate& out) const             = 0;
     virtual uint32_t candidatesPerChunk(uint32_t slot) const = 0;
-    // The candidates kept at a far level (S27); keptCount(slot, 0) == candidatesPerChunk(slot), non-increasing
-    virtual uint32_t keptCount(uint32_t slot, int level) const = 0;
+    // The candidates of a slot kept at a far level (S27a, docs/engine_design.md §10.4): a far node of level L holds the
+    // instances with counter < keptCount(v, slot, L) of its chunks at their placement version v. Content of the version
+    // (the far hash covers it; a changed curve is a new version): keptCount(v, slot, 0) == candidatesPerChunk(slot),
+    // non-increasing in the level (checked at registration for every version and the levels 0..kMaxFarLevels - 1).
+    // A version with the hierarchical counter order thins with a curve (gen/FarThinning.h: farKeptCount); a
+    // row-ordered version returns candidatesPerChunk at every level (its prefixes are rows, not an even subset)
+    virtual uint32_t keptCount(uint16_t version, uint32_t slot, int level) const = 0;
     // The chunk's grass mask (size 256 / baseSpacing)
     virtual void grassMask(uint16_t version, const WorldPlan& plan, ChunkId chunk, GrassMask& out) const = 0;
     // S23b: the rule of edited chunks (presentation: not hashed or saved); a legacyTerrain generator's base mask rule
