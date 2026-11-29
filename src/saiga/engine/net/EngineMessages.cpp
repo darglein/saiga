@@ -68,6 +68,13 @@ void registerEngineMessages(MessageList& list)
     list.addRaw(MessageId(EngineMessage::ChunkIndex), "ChunkIndex", 1, Reliability::Reliable, Channel::ChunkData,
                 [](World& w, uint8_t from, const uint8_t* d, size_t n)
                 { w.replication().chunkSync().onIndex(from, d, n); });
+    // S27b: the region levels
+    list.addRaw(MessageId(EngineMessage::RegionInterest), "RegionInterest", 1, Reliability::Reliable, Channel::Control,
+                [](World& w, uint8_t from, const uint8_t* d, size_t n)
+                { w.replication().regionSubscriptions().onInterest(from, d, n); });
+    list.addRaw(MessageId(EngineMessage::RegionSnapshot), "RegionSnapshot", 1, Reliability::Reliable,
+                Channel::ChunkData, [](World& w, uint8_t from, const uint8_t* d, size_t n)
+                { w.replication().regionSync().onSnapshot(from, d, n); });
 }
 
 }  // namespace Engine

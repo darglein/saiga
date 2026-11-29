@@ -12,7 +12,8 @@
 //   JoinRequest  client -> host, Control: protocol version (u32); schema hash (u64); the section hashes (count u8, u64
 //                each: types, messages, classes, actions, templates, flags); render table hash (u64); seed (u64);
 //                flags (u8: bit 0 environment enabled, bit 1 non-legacy generation); generator count (u16); per
-//                generator in name order: name (string), version() (u16), slot count (u16), per slot its name (string)
+//                generator in name order: name (string), version() (u16), slot count (u16), per slot its name (string),
+//                S27b (protocol 2): the far hash (u64, GeneratorList::Entry::farHash)
 //   JoinReject   host -> client, Control: reason (u8, JoinRejectReason); text (string)
 //   JoinAccept   host -> client, State: epoch (u32); flags (u8: bit 0 generation info present); generation info
 //   Resync (v2)  host -> clients, State: the layout of JoinAccept (a host load)
@@ -39,7 +40,8 @@ namespace Saiga
 {
 namespace Engine
 {
-constexpr uint32_t kProtocolVersion        = 1;
+// 2: S27b (the far hash in the generation info and JoinRequest, the region-level messages)
+constexpr uint32_t kProtocolVersion        = 2;
 constexpr size_t kMaxJoinRequestBytes      = size_t(256) << 10;
 constexpr size_t kMaxJoinRejectTextBytes   = 4096;
 constexpr uint8_t kJoinFlagEnvironment     = 1;
@@ -73,6 +75,8 @@ struct JoinRequest
         std::string name;
         uint16_t version = 0;
         std::vector<std::string> slots;
+        // S27b: the thinning of versions 1..version() and every slot (GeneratorList::Entry::farHash)
+        uint64_t farHash = 0;
     };
     std::vector<Generator> generators;  // name order
 };

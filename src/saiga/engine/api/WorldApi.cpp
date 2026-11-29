@@ -892,6 +892,14 @@ ApiResult WorldApi::worldStatus(const Json&)
                                              {"subscribed", double(subs.subscribedCount(p))},
                                              {"queued_snapshots", double(subs.queuedSnapshots(p))}});
             net["peers"] = peers;
+            // S27b: the far-node subscriptions of the peers, the queued snapshots, the full and partial snapshots
+            // sent and their bytes
+            const HostRegionSubscriptions& regions = w->replication().regionSubscriptions();
+            net["regions"]                         = Json::object{{"subscribed", double(regions.subscribedCount())},
+                                                                  {"queued", double(regions.queuedSnapshots())},
+                                                                  {"sent", double(regions.stats().sent)},
+                                                                  {"resent", double(regions.stats().resent)},
+                                                                  {"bytes", double(regions.stats().bytes)}};
         }
         else
         {
@@ -902,6 +910,15 @@ ApiResult WorldApi::worldStatus(const Json&)
                 {"subscribed", double(sync.chunks().size())}, {"pending", double(sync.pendingCount())},
                 {"synced", double(sync.syncedCount())},       {"queued_parts", double(sync.queuedParts())},
                 {"rerequests", double(n.chunkRerequests)},    {"indexed", w->streaming() || sync.allIndexed()}};
+            // S27b: the subscribed far nodes, the received summaries, the full and partial snapshots applied, the
+            // received bytes, the level-0 chunks held for the far nodes
+            const ClientRegionSync& regions = w->replication().regionSync();
+            net["regions"]                  = Json::object{{"subscribed", double(regions.subscribedCount())},
+                                                           {"received", double(regions.receivedCount())},
+                                                           {"applied", double(regions.stats().snapshotsApplied)},
+                                                           {"partials", double(regions.stats().partialsApplied)},
+                                                           {"bytes", double(regions.stats().bytes)},
+                                                           {"held_chunks", double(regions.heldChunks().size())}};
         }
         o["net"] = net;
     }

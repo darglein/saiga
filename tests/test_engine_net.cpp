@@ -935,6 +935,8 @@ TEST(Messages, WorldApiReportsTheNetwork)
     EXPECT_EQ(s.value["net"]["join"]["state"].string_value(), "joined") << s.value.dump();
     EXPECT_FALSE(s.value["net"]["schema_hash"].string_value().empty());
     EXPECT_EQ(s.value["net"]["chunks"]["pending"].number_value(), 0);
+    // S27b: the region levels
+    EXPECT_EQ(s.value["net"]["regions"]["subscribed"].number_value(), 0) << s.value.dump();
     // The host: its admitted peers with their subscriptions
     WorldApi hostApi(host);
     const ApiResult hs = hostApi.call("world_status", Json::object{});
@@ -942,6 +944,7 @@ TEST(Messages, WorldApiReportsTheNetwork)
     EXPECT_EQ(hs.value["net"]["join"]["state"].string_value(), "local");
     EXPECT_EQ(hs.value["net"]["peers"][0]["peer"].int_value(), 1) << hs.value.dump();
     EXPECT_EQ(hs.value["net"]["peers"][0]["queued_snapshots"].number_value(), 0);
+    EXPECT_EQ(hs.value["net"]["regions"]["sent"].number_value(), 0) << hs.value.dump();
     EXPECT_EQ(hs.value["net"]["schema_hash"], s.value["net"]["schema_hash"]);
     const ApiResult d = api.call("describe_world", Json::object{});
     ASSERT_TRUE(d.ok);

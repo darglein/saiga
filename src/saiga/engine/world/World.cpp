@@ -233,6 +233,8 @@ World::World(const WorldSetup& setup)
 
     // Before the state entities: the host's replication consumer sees their creation (S16)
     repl = std::make_unique<Replication>(*this);
+    // S27b (H12): a streaming client's coarse terrain shows the far edits of its region summaries
+    if (role == NetRole::Client && config.streaming) terrainSys->setFarDeltas(&repl->regionSync());
     createStateEntities();
     // The game's meshes and materials by name (S19b); a sink set later receives them
     if (setup.renderAssets) setup.renderAssets(*this);
@@ -1125,6 +1127,8 @@ void World::onRecordChanged(const ChunkId& chunk)
     if (isHost() && !loadInProgress) store->markDirty(chunk);
     contentRenderSys->recordChanged(chunk);
     farContentSys->recordChanged(chunk);
+    // S27b: the host's chunk revision of the region summaries (a streaming host)
+    if (repl && isHost() && !loadInProgress) repl->regionSubscriptions().chunkChanged(chunk);
     // The chunk's generator grass mask (a placement-version change)
     terrainSys->recordChanged(chunk);
     for (const auto& l : recordListeners) l.second(chunk);
@@ -1240,6 +1244,8 @@ void World::onTerrainChanged(SpaceId space, const SampleRect& box, bool load)
     // S23b: the re-snap queue of the content sets (only while sets exist)
     contentRenderSys->terrainChanged(space, box);
     farContentSys->terrainChanged(space, box);
+    // S27b: the host's chunk revisions of the region summaries (a streaming host)
+    if (repl && isHost() && !load && !loadInProgress) repl->regionSubscriptions().terrainChanged(space, box);
 }
 
 void World::emitTerrainEvent(const TerrainChange& c)

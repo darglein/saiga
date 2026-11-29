@@ -28,6 +28,7 @@ JoinRequest joinRequestOf(const World& w)
         g.name    = e->generator->name();
         g.version = e->generator->version();
         for (const GeneratorSlot& s : e->slots) g.slots.push_back(s.name);
+        g.farHash = e->farHash;
         r.generators.push_back(std::move(g));
     }
     return r;
@@ -91,6 +92,11 @@ std::optional<std::pair<JoinRejectReason, std::string>> checkJoinRequest(const W
         if (!prefix)
             return Result{JoinRejectReason::Generators,
                           "generators: the host's slot table of " + name + " is not a prefix of this client's"};
+        // S27b (H4): the same build of a generator (version and slot count) has the same thinning; a newer client
+        // compares the host's versions with the generation info's far hash (adoptablePins)
+        if (r.generators[i].version == hostGens[i]->generator->version() &&
+            r.generators[i].slots.size() == slots.size() && r.generators[i].farHash != hostGens[i]->farHash)
+            return Result{JoinRejectReason::Generators, "generators: far thinning of generator " + name + " differs"};
     }
     return std::nullopt;
 }
@@ -123,6 +129,9 @@ bool adoptablePins(const World& client, const GenerationInfo& host, GenerationPi
             prefix = h.slots[k].name == slots[k].name && h.slots[k].flags == slots[k].flags;
         if (!prefix)
             return (error = "generator " + name + ": the host's slot table is not a prefix of this client's", false);
+        // S27b (H4): the thinning of the host's versions with the host's slots
+        if (farThinningRangeHash(*gens[i]->generator, uint32_t(h.slots.size()), h.pinned, h.current) != h.farHash)
+            return (error = "far thinning of generator " + name + " differs", false);
         pins.pinned[name]  = h.pinned;
         pins.current[name] = h.current;
     }

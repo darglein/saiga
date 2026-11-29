@@ -63,6 +63,12 @@ class SAIGA_ENGINE_API GeneratorList
 // upTo (0: the generator's version). A committed hash entry bounds it by its placement version, so a new version does
 // not change the hashes of the released ones
 SAIGA_ENGINE_API uint64_t farThinningHash(const Generator& generator, uint32_t slotCount, uint32_t upTo = 0);
+// S27b: the far hash of the placement versions first..last and the first slotCount slots (FNV-1a 64 seeded
+// "saiga.far.thinning.range.v1" over the name, first, last, slotCount and every keptCount(v, s, L)): the generation
+// info's far hash over a world's pinned..current versions and the host's slots (a client of a newer build compares
+// the versions the host's world uses)
+SAIGA_ENGINE_API uint64_t farThinningRangeHash(const Generator& generator, uint32_t slotCount, uint16_t first,
+                                               uint16_t last);
 
 // FlatGenerator as 0, then the game's generators (null: none); validated against the templates
 SAIGA_ENGINE_API GeneratorList makeGeneratorList(void (*games)(GeneratorList&),

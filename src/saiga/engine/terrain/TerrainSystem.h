@@ -41,6 +41,7 @@ class StreamingPool;
 class TerrainStore;
 class TerrainEditStore;
 class TerrainVisualPatch;
+class FarDeltaSource;
 
 // The visual streaming policy (R-MECH-1): EngineAppSetup / game code may change it (TerrainSystem::setViewSettings)
 struct TerrainViewSettings
@@ -107,6 +108,9 @@ class SAIGA_ENGINE_API TerrainSystem
     uint64_t baseHookSamples() const { return hookSamples.load(std::memory_order_relaxed); }
     // Engine-internal: the World's terrain edits (read by height and the visual merge; S22)
     void setEdits(const TerrainEditStore* store) { edits = store; }
+    // S27b (H12): the far deltas of a streaming client's region summaries (null: none), merged at the send point and
+    // in the patches for the samples of chunks without local state
+    void setFarDeltas(const FarDeltaSource* source) { farDeltas = source; }
     // Engine-internal (World::onTerrainChanged, S22): a changed box of global base samples. Only while a sink is
     // attached: a tile box if the space is the view space, a pyramid box of the space (headless worlds keep nothing)
     void terrainChanged(SpaceId space, const SampleRect& box);
@@ -271,7 +275,8 @@ class SAIGA_ENGINE_API TerrainSystem
     };
 
     std::vector<Space> spaces;
-    const TerrainEditStore* edits = nullptr;
+    const TerrainEditStore* edits   = nullptr;
+    const FarDeltaSource* farDeltas = nullptr;
     std::function<bool(SpaceId, const Vec3&, bool, double)> contentView;
     std::function<uint16_t(const ChunkId&)> placementVersionOf;
     // The placement version of each stored generator mask (S23b)

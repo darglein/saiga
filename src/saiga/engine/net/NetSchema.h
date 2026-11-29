@@ -83,6 +83,8 @@ struct SAIGA_ENGINE_API NetSchema
     uint32_t worldFlags = 0;                                // bit 0: WorldConfig::streaming (D19)
     // The host rejects a ChunkInterest above it, the client never asks for more: both must agree (review round 2)
     uint32_t maxChunksPerPeer = 0;
+    // S27b: the far-node subscriptions of one peer (as maxChunksPerPeer)
+    uint32_t maxRegionsPerPeer = 0;
 
     static NetSchema fromWorld(const World& world);
     // The canonical encoding of one section (appended to out)

@@ -3,7 +3,7 @@
 Status: planned (plan written 2026-11-28 on branch `stage-s27`, based on `master` at 84b2209f7 with S24, S25 and S26
 merged; two review rounds applied (cited as "review round N, finding X"); open questions answered by the user (defaults
 accepted; frame-time and GPU budgets are reported, not gates: the games are tech demos); S27a implemented on branch
-`stage-s27a` (Deviations and Results below), S27b-S27e not implemented).
+`stage-s27a`, S27b on branch `stage-s27b` (Deviations and Results below), S27c-S27e not implemented).
 
 Sections follow the stage plan template of S05; "Interfaces used", "Decisions", "Budget estimate", "Implementation
 steps", "Risks", "Open questions" and "Design-doc amendments" are added for this stage, as in S24-S26 and S36. Decision
@@ -1403,6 +1403,46 @@ Each step builds with the CI recipe and passes `ctest`.
   `SubAllocatedBuffer.cpp`, `tests/content_test_setup.h` (`contentTestSetup(3)`), `tests/test_engine_world_api.cpp`,
   `tests/test_vulkan_local_lights.cpp`; minus `MemorySaveFileSystem.{h,cpp}` and `TerrainSystem.{h,cpp}`).
 
+- S27b: the far hash in the handshake: `JoinRequest` carries `GeneratorList::Entry::farHash` (versions 1..`version()`,
+  every slot), and the host compares it only for a client of the same `version()` and slot count (a newer client build
+  hashes more versions or slots and may still join, S26). The generation info carries `farThinningRangeHash` (new in
+  `GeneratorList.{h,cpp}`, 2 files more; seeded `saiga.far.thinning.range.v1`) over the host's pinned..current
+  versions and slots, checked by the client in `adoptablePins` ("far thinning of generator X differs": a local
+  `Rejected`, as other adoption failures). Both are always encoded (protocol 2), no version-dependent decoding.
+- S27b: the client subscribes the far nodes of levels >= 1 its far system **desires or has installed** and holds the
+  chunks of its desired and installed level-0 nodes: an installed node's summary stays subscribed and current (the
+  plan kept it unsubscribed and frozen until the node's removal); it is dropped when the node is neither desired nor
+  installed.
+- S27b: the coarse terrain takes per chunk without local state the **finest received** summary's deltas (not "the
+  installed node's, else the finest"): a swap then needs no terrain patch, only a summary change or drop queues the
+  chunk's box. `FarDeltaSource` (the client's interface) lives in `TerrainVisualPatch.h` with `applyFar` / `hasFar`;
+  `TerrainSystem.h` gains `setFarDeltas` (1 file more), set by the World on streaming clients.
+- S27b: `RegionSnapshotMessage` holds the decompressed body; `decodeFarSummary(body, deltas, M)` is a second step with
+  the node's M from the space (the message decoder has no world). A partial resend without a chunk whose revision rose
+  is not sent. The client applies entries in arrival order (one ordered channel; the revisions are kept, not compared).
+  The host keeps revisions only on a streaming host and outside loads; a host load clears them with the subscriptions.
+- S27b: the client's `Resync` drops every far node (`FarContentSystem::dropAll`, level 0 included) with its summaries
+  and holds; they are subscribed and built again in the new epoch.
+- S27b: `FarContentSystem` gains `inputsReady`, `summaryChanged` and the private `remoteNode` / `runsOf` / `summaryFor` /
+  `tombstonesOf`; `FarSummary` gains `deriveFarChunkState`, `emptyFarSummary`, `farVersionRunsOf`, `FarSummary::set`
+  and `FarChunkState::revision` / `sameContent` / `clean`. `world_status.net.regions`: the host `{subscribed, queued,
+  sent, resent, bytes}`, the client `{subscribed, received, applied, partials, bytes, held_chunks}`. `WorldTools.cpp`
+  is unchanged (the status is `WorldApi`'s).
+- S27b tests: S27a's `FarContent.OffOnStreamingClients` became `FarContent.StreamingClientWaitsForInputs`
+  (`test_engine_far_content.cpp`); `Handshake.JoinRejectsAnotherFarHash` uses a new test generator variant `FarCurveV3`
+  (v3's rocks keep 0.6; `content_test_generator.h`, `content_test_setup.h`) and also checks that a newer client whose
+  curve differs only in a version the host does not use joins; `test_engine_net.cpp`'s `WorldApiReportsTheNetwork`
+  checks `net.regions` (4 files more; `world_net_test_setup.h` unchanged). `test_engine_far_net` uses the far test
+  setup (v3, 32 chunks, farLevels 4) with streaming and small residency radii, D0 16 m and a 500 m view distance (its
+  camera sees nodes of levels 0..3; a level-3 node of 64 chunks) and injects records on the host
+  (`ChunkRecords::set` / `erase` + `onRecordChanged`: `World::tombstone` generates the chunk's full placement); the
+  terrain edits are real. `ClientCoarseTerrainShowsFarEdits` compares every tile covering the edited chunk whose level
+  is at least the finest summary's (level 1 at its camera) and the pyramid samples over the chunk, rather than one
+  level-2 tile.
+- S27b: file count: 40 files changed against `stage-s27a` (the plan's 35, plus `GeneratorList.{h,cpp}`,
+  `TerrainSystem.h`, `content_test_generator.h`, `content_test_setup.h`, `test_engine_far_content.cpp`,
+  `test_engine_net.cpp`; minus `WorldTools.cpp` and `world_net_test_setup.h`).
+
 ## Results
 
 (The measured generation and GPU costs, the benchmark numbers before and after each part, the crossing acceptance,
@@ -1430,3 +1470,17 @@ the screenshots; per part.)
   after: `cull_ms` 0.0678 / 0.0678 -> 0.0699 / 0.0690 (+2-3 %), `draw_ms` 1.290 / 1.290 -> 1.328 / 1.287 (+3 % / -0.2 %),
   `scene_ms` 1.334 / 1.335 -> 1.378 / 1.332: within 5 %. `game_world --benchmark flyover|forest` need a window: not
   run (the user's runs).
+
+**S27b** (RelWithDebInfo build, GCC 15 and Clang 19, RTX 5080 Laptop GPU; 2026-11-28):
+
+- Tests: `ctest --parallel 8` 100 / 100 passed (the local build incl. the new `test_engine_far_net`); Clang 19
+  (`build-clang`): `test_engine_world_net` (35 tests), `test_engine_far_net` (7) and `test_engine_far_content` (28)
+  pass. Runtimes alone: `test_engine_far_net` 0.64 s (7 tests: `HostAndClientAgree` 0.18 s, `AgreeWithoutStreaming`
+  0.11 s, `ClientCoarseTerrainShowsFarEdits` 0.34 s, mostly the two worlds' terrain views; the protocol tests below
+  10 ms), `test_engine_world_net` 0.85 s (35 tests, +1), `test_engine_far_content` 1.44 s.
+- Wire sizes (`PartialResendCarriesOnlyChangedChunks`): a level-3 node's full snapshot with 50 tombstoned chunks is
+  more than ten times a partial resend of one chunk, which stays below 64 bytes; a summary of an unedited node is a 20-byte
+  header and a 1-byte body.
+- S26's tests are unchanged except the protocol version (`JoinMessages.RoundTripsAndBounds`,
+  `Handshake.ProtocolVersionMismatchIsRejected`, `Handshake.MalformedRequestAndEarlyMessages`: `kProtocolVersion`
+  instead of the literal 1).
