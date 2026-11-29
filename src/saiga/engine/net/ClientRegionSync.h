@@ -95,6 +95,10 @@ class SAIGA_ENGINE_API ClientRegionSync final : public FarDeltaSource
     };
     std::vector<StagedAdd> stagedAdds;
     std::vector<RegionId> stagedRemoves;
+    // S27b (CodeRabbit #98 round 2): the evicted subscriptions whose summaries are retained at the commit, and the
+    // retained summaries of installed nodes (until the node is removed or subscribed again)
+    std::vector<RegionId> stagedRetains;
+    std::map<RegionId, FarSummary> retained;
     Stats statistics;
     std::vector<uint8_t> bytes;
 

@@ -423,6 +423,36 @@ TEST(FarNet, HostAndClientAgree)
 
 // A client of a world without streaming holds every chunk's state (the `all` subscription, S26 D19): it derives its
 // summaries locally, sends no RegionInterest, and its nodes equal the host's
+// Regression (CodeRabbit #98 round 2): installed nodes that are no longer desired filled maxRegionsPerPeer, so their
+// desired replacement was never subscribed and never built (the installed ones stay until it is). With a cap that
+// fits either view but not both, a move that coarsens part of the view still converges: the installed children's
+// subscriptions give way and keep their summaries until the swap
+TEST(FarNet, ReplacementSubscribedAtTheCap)
+{
+    // 100 m east: nodes refine and coarsen around the old view (5 desired nodes of levels >= 1 before, 6 after; the
+    // installed children of a coarsened area wait for their desired parent). Without the eviction this stalls
+    const Vec3 far = kCam + Vec3(100, 0, 0);
+    size_t a = 0, b = 0;
+    {
+        FarNet probe(farNetSetup(true));
+        for (const RegionId& id : probe.far(probe.client()).select(0, kCam)) a += id.level > 0;
+        for (const RegionId& id : probe.far(probe.client()).select(0, far)) b += id.level > 0;
+    }
+    WorldSetup s                       = farNetSetup(true);
+    s.config.network.maxRegionsPerPeer = std::max(a, b);
+    FarNet f(s);
+    World& c = f.client();
+    ASSERT_TRUE(f.n.stepUntil([&] { return c.joinState() == JoinState::Joined; }));
+    ASSERT_TRUE(f.sync(kCam));
+    ASSERT_TRUE(f.sync(far, 400)) << "the far view's summaries arrive";
+    ASSERT_TRUE(f.complete(c, far));
+    for (const RegionId& d : f.far(c).desiredNodes())
+    {
+        if (d.level == 0) continue;
+        EXPECT_TRUE(f.far(c).installed(d)) << int(d.level) << " " << d.x << " " << d.z;
+    }
+}
+
 TEST(FarNet, AgreeWithoutStreaming)
 {
     FarNet f(farNetSetup(false));

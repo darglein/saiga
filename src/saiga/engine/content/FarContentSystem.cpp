@@ -689,6 +689,8 @@ void FarContentSystem::summaryChanged(const RegionId& node, const std::vector<in
         box.k0 = int64_t(c.z) * S;
         box.i1 = box.i0 + S;
         box.k1 = box.k0 + S;
+        // A partly done re-snap starts over (CodeRabbit #98 round 2: the cursor skipped the changed instances)
+        n.resnapCursor = 0;
         if (n.dirty.empty())
             n.dirty.push_back(box);
         else

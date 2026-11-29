@@ -37,7 +37,10 @@ ClientRegionSync::ClientRegionSync(World& world) : w(world) {}
 const FarSummary* ClientRegionSync::summary(const RegionId& node) const
 {
     auto it = table.find(node);
-    return it != table.end() && it->second.received ? &it->second.summary : nullptr;
+    if (it != table.end() && it->second.received) return &it->second.summary;
+    // An installed node whose subscription gave way to a desired one keeps its last summary (CodeRabbit #98 round 2)
+    auto r = retained.find(node);
+    return r != retained.end() ? &r->second : nullptr;
 }
 
 uint32_t ClientRegionSync::ticket(const RegionId& node) const
@@ -100,7 +103,9 @@ void ClientRegionSync::farChunks(SpaceId space, int64_t x0, int64_t z0, int64_t 
 
 bool ClientRegionSync::localChunk(const ChunkId& chunk) const
 {
-    return w.replication().chunkSync().state(chunk) != ClientChunkSync::State::None;
+    // Only a synced chunk has its exact local data; a pending one keeps the far deltas until its snapshot (CodeRabbit
+    // #98 round 2; the snapshot's terrain change rebuilds the tiles)
+    return w.replication().chunkSync().state(chunk) == ClientChunkSync::State::Synced;
 }
 
 void ClientRegionSync::deltasChanged(const RegionId& node, const FarSummary& s, int32_t index, bool hasDeltas)
@@ -316,7 +321,19 @@ void ClientRegionSync::extract()
             order.push_back(id);
     };
     for (const RegionId& id : f.desiredNodes()) want(id);
-    for (const RegionId& id : f.installedNodes()) want(id);
+    // The desired nodes come first in order: an installed node that is not desired (its replacement being built) is
+    // evictable below
+    std::set<RegionId> desiredSet;
+    for (const RegionId& id : order) desiredSet.insert(id);
+    std::set<RegionId> installed;
+    for (const RegionId& id : f.installedNodes())
+    {
+        if (id.level > 0) installed.insert(id);
+        want(id);
+    }
+    // Retained summaries of nodes no longer installed, or subscribed again, are dropped
+    for (auto it = retained.begin(); it != retained.end();)
+        it = !installed.count(it->first) || table.count(it->first) ? retained.erase(it) : std::next(it);
     // The level-0 chunks: held (their chunk snapshots), before the chunk sync's diff of this phase 8
     ClientChunkSync& sync = w.replication().chunkSync();
     for (const ChunkId& c : held)
@@ -331,9 +348,23 @@ void ClientRegionSync::extract()
     const size_t limit = w.worldConfig().network.maxRegionsPerPeer;
     size_t total       = table.size() - removes.size();
     std::vector<StagedAdd> adds;
+    // Subscriptions of installed nodes that are not desired, the last first: they give way to a desired node at the
+    // cap (CodeRabbit #98 round 2: four installed children filled a cap of 4 and their desired parent never got its
+    // summary, so they were never replaced); their summaries are retained until the node is removed
+    std::vector<RegionId> evictable;
+    for (const auto& kv : table)
+        if (wanted.count(kv.first) && !desiredSet.count(kv.first) && kv.second.received) evictable.push_back(kv.first);
+    stagedRetains.clear();
     for (const RegionId& id : order)
     {
         if (table.count(id)) continue;
+        if (total >= limit && desiredSet.count(id) && !evictable.empty())
+        {
+            removes.push_back(evictable.back());
+            stagedRetains.push_back(evictable.back());
+            evictable.pop_back();
+            total--;
+        }
         if (total >= limit)
         {
             if (statistics.capped++ == 0)
@@ -385,6 +416,12 @@ void ClientRegionSync::extract()
 
 void ClientRegionSync::commit()
 {
+    for (const RegionId& r : stagedRetains)
+    {
+        auto it = table.find(r);
+        if (it != table.end() && it->second.received) retained[r] = it->second.summary;
+    }
+    stagedRetains.clear();
     for (const RegionId& r : stagedRemoves) drop(r);
     for (const StagedAdd& a : stagedAdds)
     {
@@ -402,6 +439,7 @@ void ClientRegionSync::abort()
 {
     stagedAdds.clear();
     stagedRemoves.clear();
+    stagedRetains.clear();
 }
 
 void ClientRegionSync::reset()
@@ -410,6 +448,7 @@ void ClientRegionSync::reset()
     for (const auto& kv : table) nodes.push_back(kv.first);
     for (const RegionId& r : nodes) drop(r);
     deltaChunks.clear();
+    retained.clear();
     ClientChunkSync& sync = w.replication().chunkSync();
     for (const ChunkId& c : held) sync.release(c);
     held.clear();
