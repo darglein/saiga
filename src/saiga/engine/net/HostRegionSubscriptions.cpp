@@ -7,6 +7,7 @@
 #include "saiga/engine/net/HostRegionSubscriptions.h"
 
 #include "saiga/engine/content/FarSummary.h"
+#include "saiga/engine/core/Log.h"
 #include "saiga/engine/net/RegionMessages.h"
 #include "saiga/engine/net/Replication.h"
 #include "saiga/engine/world/World.h"
@@ -300,7 +301,34 @@ size_t HostRegionSubscriptions::serve(uint32_t epoch)
         m.node    = node;
         body.clear();
         m.hasDeltas = encodeFarSummary(states, body);
-        m.body      = body;
+        // The body stays below half the client's limit (CodeRabbit #98: a coarse node of many edited chunks passed
+        // kMaxRegionSnapshotBody, the client refused it and the subscription never recovered): the terrain deltas of
+        // the last chunks (index order, deterministic) are left out until it fits; their versions and tombstones are
+        // sent, the client draws their far instances without the re-snap
+        if (body.size() > kMaxRegionSnapshotBody / 2)
+        {
+            for (size_t i = states.size(); i-- > 0 && body.size() > kMaxRegionSnapshotBody / 2;)
+            {
+                if (states[i].deltas.empty()) continue;
+                states[i].deltas.clear();
+                statistics.deltasOmitted++;
+                // Re-encoded every 256 cleared chunks (and at the end): the size check is cheap enough
+                if (statistics.deltasOmitted % 256 == 0 || i == 0)
+                {
+                    body.clear();
+                    m.hasDeltas = encodeFarSummary(states, body);
+                }
+            }
+            body.clear();
+            m.hasDeltas = encodeFarSummary(states, body);
+            if (!loggedOversized)
+            {
+                loggedOversized = true;
+                SAIGA_LOG("net", "region snapshot of node (%d, %d, %d, %d): terrain deltas left out to fit the body",
+                          int(node.space), int(node.level), int(node.x), int(node.z));
+            }
+        }
+        m.body = body;
         bytes.clear();
         encodeRegionSnapshot(m, bytes);
         // A snapshot that would exceed the budget waits for the next step; the first of a step is always sent

@@ -81,8 +81,16 @@ void ClientRegionSync::farChunks(SpaceId space, int64_t x0, int64_t z0, int64_t 
              it != deltaChunks.end() && it->first.space == space && it->first.x == x && it->first.z <= z1; ++it)
         {
             if (it->second.empty() || localChunk(it->first)) continue;
-            // The finest received summary (RegionId orders by level first)
-            const Entry& e          = table.at(*it->second.begin());
+            // The finest received summary covering the chunk, also a clean one (CodeRabbit #98: the finest with deltas
+            // let a coarser summary show an edit a finer one had removed)
+            const Entry* found = nullptr;
+            for (int level = 1; level <= kMaxFarLevels && !found; ++level)
+            {
+                auto t = table.find(farNodeOf(it->first, level));
+                if (t != table.end() && t->second.received) found = &t->second;
+            }
+            if (!found) continue;
+            const Entry& e          = *found;
             const FarChunkState* st = e.summary.find(e.summary.chunks.indexOf(it->first.x, it->first.z));
             if (!st || st->deltas.empty()) continue;
             out.push_back(Chunk{it->first, &e.summary, st});
@@ -129,6 +137,8 @@ void ClientRegionSync::drop(const RegionId& node)
     if (!e.received) return;
     for (const FarChunkState& st : e.summary.states)
         if (!st.deltas.empty()) deltasChanged(node, e.summary, st.index, false);
+    // A coarser summary may be the finest of its chunks now
+    invalidateCoveredDeltaChunks(node);
 }
 
 // ---- snapshots ------------------------------------------------------------------------------------------------------
@@ -204,6 +214,7 @@ void ClientRegionSync::onSnapshot(uint8_t from, const uint8_t* data, size_t size
     }
     Entry& e = it->second;
     statistics.bytes += size;
+    const bool firstReceipt = !e.received;
     const FarSummary before = e.received ? e.summary : emptyFarSummary(node, t.sizeChunks, t.baseSpacing, g.current);
     if (m.partial)
     {
@@ -250,6 +261,34 @@ void ClientRegionSync::onSnapshot(uint8_t from, const uint8_t* data, size_t size
         }
     }
     if (!changed.empty()) w.farContentForUpdate().summaryChanged(node, changed);
+    // The node may be the finest summary of chunks a coarser one has deltas of now
+    if (firstReceipt) invalidateCoveredDeltaChunks(node);
+}
+
+void ClientRegionSync::invalidateCoveredDeltaChunks(const RegionId& node)
+{
+    if (deltaChunks.empty() || node.space >= w.spaceCount() || !w.spaceHasTerrain(node.space)) return;
+    const FarNodeChunks c = farNodeChunks(node, w.spaceTemplate(node.space).sizeChunks);
+    const int64_t S       = 256 / w.spaceTemplate(node.space).baseSpacing;
+    for (int32_t x = c.x0; x < c.x0 + c.nx; ++x)
+    {
+        ChunkId first;
+        first.space = node.space;
+        first.x     = x;
+        first.z     = c.z0;
+        for (auto it = deltaChunks.lower_bound(first);
+             it != deltaChunks.end() && it->first.space == node.space && it->first.x == x && it->first.z < c.z0 + c.nz;
+             ++it)
+        {
+            if (localChunk(it->first)) continue;
+            SampleRect box;
+            box.i0 = int64_t(it->first.x) * S;
+            box.k0 = int64_t(it->first.z) * S;
+            box.i1 = box.i0 + S;
+            box.k1 = box.k0 + S;
+            w.terrain().terrainChanged(node.space, box);
+        }
+    }
 }
 
 // ---- interest (phase 8) ---------------------------------------------------------------------------------------------
@@ -310,30 +349,36 @@ void ClientRegionSync::extract()
     std::set<SpaceId> spaces;
     for (const RegionId& r : removes) spaces.insert(r.space);
     for (const StagedAdd& a : adds) spaces.insert(a.node.space);
-    for (SpaceId space : spaces)
-    {
-        std::vector<RegionInterestMessage::Node> rs;
-        std::vector<RegionInterestMessage::Add> as;
-        for (const RegionId& r : removes)
-            if (r.space == space) rs.push_back({r.level, r.x, r.z});
-        for (const StagedAdd& a : adds)
-            if (a.node.space == space) as.push_back({{a.node.level, a.node.x, a.node.z}, a.ticket});
-        // Messages of at most kMaxRegionInterestEntries entries: removes first
-        size_t ri = 0, ai = 0;
-        while (ri < rs.size() || ai < as.size())
+    // Every space's removes before any add (CodeRabbit #98: an add of space 0 before a remove of space 1 met the
+    // host's maxRegionsPerPeer and was refused); messages of at most kMaxRegionInterestEntries entries
+    for (int pass = 0; pass < 2; ++pass)
+        for (SpaceId space : spaces)
         {
-            RegionInterestMessage m;
-            m.epoch = epoch;
-            m.space = space;
-            while (ri < rs.size() && m.removes.size() < kMaxRegionInterestEntries) m.removes.push_back(rs[ri++]);
-            while (ai < as.size() && m.removes.size() + m.adds.size() < kMaxRegionInterestEntries)
-                m.adds.push_back(as[ai++]);
-            bytes.clear();
-            encodeRegionInterest(m, bytes);
-            w.sendRaw(0, MessageId(EngineMessage::RegionInterest), bytes.data(), bytes.size());
-            statistics.interestMessages++;
+            std::vector<RegionInterestMessage::Node> rs;
+            std::vector<RegionInterestMessage::Add> as;
+            if (pass == 0)
+            {
+                for (const RegionId& r : removes)
+                    if (r.space == space) rs.push_back({r.level, r.x, r.z});
+            }
+            else
+                for (const StagedAdd& a : adds)
+                    if (a.node.space == space) as.push_back({{a.node.level, a.node.x, a.node.z}, a.ticket});
+            size_t ri = 0, ai = 0;
+            while (ri < rs.size() || ai < as.size())
+            {
+                RegionInterestMessage m;
+                m.epoch = epoch;
+                m.space = space;
+                while (ri < rs.size() && m.removes.size() < kMaxRegionInterestEntries) m.removes.push_back(rs[ri++]);
+                while (ai < as.size() && m.removes.size() + m.adds.size() < kMaxRegionInterestEntries)
+                    m.adds.push_back(as[ai++]);
+                bytes.clear();
+                encodeRegionInterest(m, bytes);
+                w.sendRaw(0, MessageId(EngineMessage::RegionInterest), bytes.data(), bytes.size());
+                statistics.interestMessages++;
+            }
         }
-    }
     stagedRemoves = std::move(removes);
     stagedAdds    = std::move(adds);
 }

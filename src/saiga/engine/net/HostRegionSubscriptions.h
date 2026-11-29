@@ -42,6 +42,8 @@ class SAIGA_ENGINE_API HostRegionSubscriptions
         uint64_t interestMessages = 0, adds = 0, removes = 0, droppedEpoch = 0;
         // Full and partial snapshots sent, their encoded bytes
         uint64_t sent = 0, resent = 0, bytes = 0;
+        // Chunks whose terrain deltas were left out of a snapshot to fit its body (CodeRabbit #98)
+        uint64_t deltasOmitted = 0;
     };
 
     explicit HostRegionSubscriptions(World& world);
@@ -106,6 +108,7 @@ class SAIGA_ENGINE_API HostRegionSubscriptions
     size_t servedBytes       = 0;
     std::vector<Served> served;
     Stats statistics;
+    bool loggedOversized = false;
     std::vector<uint8_t> bytes, body;
 
     void enqueue(uint8_t peer, const RegionId& node, Sub& sub);

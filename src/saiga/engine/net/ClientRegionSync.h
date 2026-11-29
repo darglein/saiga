@@ -81,6 +81,9 @@ class SAIGA_ENGINE_API ClientRegionSync final : public FarDeltaSource
     };
     World& w;
     std::map<RegionId, Entry> table;
+    // The coarse terrain of the delta chunks inside the node is invalidated (the node became or stopped being their
+    // finest received summary)
+    void invalidateCoveredDeltaChunks(const RegionId& node);
     // The chunks whose received summaries have deltas -> those nodes
     std::map<ChunkId, std::set<RegionId>> deltaChunks;
     std::set<ChunkId> held;

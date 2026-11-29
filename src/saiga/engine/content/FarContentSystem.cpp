@@ -975,9 +975,26 @@ bool FarContentSystem::allInstalled() const
         // S27b: a node waiting for its network inputs does not hold up completeView
         if (!inputsReady(d)) continue;
         auto it = nodes.find(d);
-        if ((it == nodes.end() || it->second.stale) && !capSkipped.count(d)) return false;
+        if ((it == nodes.end() || it->second.stale) && !capSkipped.count(d) && !blockedBySibling(d)) return false;
     }
     return true;
+}
+
+bool FarContentSystem::blockedBySibling(const RegionId& d) const
+{
+    // A refinement of an installed ancestor waits for every desired node inside it (an atomic swap): one of them
+    // without its network inputs blocks the ready ones too, so they do not hold up completeView either (CodeRabbit
+    // #98: completeView waited for its deadline)
+    const int top = w.spaceTemplate(d.space).farLevels;
+    for (int l = d.level + 1; l <= top; ++l)
+    {
+        const RegionId a = ancestorOf(d, l);
+        if (!nodes.count(a)) continue;
+        for (const RegionId& e : desired)
+            if (insideNode(e, a) && !inputsReady(e)) return true;
+        return false;
+    }
+    return false;
 }
 
 void FarContentSystem::update(SpaceId s, const Vec3& camera, bool complete)

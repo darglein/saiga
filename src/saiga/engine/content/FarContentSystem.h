@@ -266,6 +266,8 @@ class SAIGA_ENGINE_API FarContentSystem
     bool allInstalled() const;
     // An installed node still has a dirty re-snap area
     bool resnapsPending() const;
+    // A desired node whose installed ancestor's refinement waits for a node inside it without its network inputs
+    bool blockedBySibling(const RegionId& node) const;
     bool hasDesiredAncestor(const RegionId& id, const std::set<RegionId>& desiredSet) const;
     bool hasInstalledAncestor(const RegionId& id) const;
     // One update's selection, requests and swaps (complete: no budgets)
