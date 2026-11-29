@@ -576,7 +576,7 @@ ctest -R test_core_ini --output-on-failure             # one test
   SAIGA_FAR_BENCHMARK=full ./build-bench/tests/test_engine_far_benchmark
   # S27e: the flight crossing (32 km at 200 m/s; also --headless; the far cache cold: a fresh temporary directory;
   # warm: --far-cache <dir> filled by an earlier run), committed as the baseline `crossing`; exit code 1 only on
-  # streaming stalls or an unfinished run (the frame times are reported):
+  # streaming stalls in the measured frames or an unfinished run (the frame times are reported):
   cmake --build build-bench --target game_flight --parallel
   (cd build-bench/samples/games && ./game_flight --headless --benchmark crossing)
   # S25: the save benchmark (memory file system; freeze, unload / reload, save(), open), reported only:

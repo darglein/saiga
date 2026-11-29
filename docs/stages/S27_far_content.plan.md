@@ -1744,3 +1744,32 @@ the screenshots; per part.)
   search), off 13.2 ms. Visible: a colour step at 450 m between the prototype trees' LOD 2 (a low-poly crown without
   leaf cards, brownish) and the impostors baked from LOD 0 (the broadleaf crowns greener); the meshes are the
   prototype's (S19a; S43 / S48 replace them), the step is accepted.
+
+## Review (one reviewer over S27a-S27e)
+
+Fixed, each in the part that introduced it:
+- S27a: the resident instance cap was advisory (only an installed count above it stopped refining; built nodes still
+  installed, so a world larger than the device's instance buffer exited in `SubAllocatedBuffer::grow`). Every swap now
+  stays below `effectiveCap` (a refused refinement keeps the coarser node, a refused new area stays empty, completeView
+  counts refused nodes as done); `FarSelection.ResidentCapHolds`.
+- S27b: a re-snap area stayed dirty only until the first try (a node without its summary lost it).
+- S27c: impostors re-bake when their source hash changes after the upload (`setMaterial`, `setPalette`,
+  `setFoliageTexture`, `setPrototypeSettings`; `ImpostorStatistics::rebakes`); an invalid impostor is dropped without
+  asserts; `setLodDistances` keeps the last LOD below the impostor's end; `decodeImpostorFile` requires a header that
+  `impostorLayout` gives; `impostorFileName` is injective (`_` doubled: the ruin files were renamed in S27e); the
+  billboard frame choice straight along +-y; the frame inset follows the sampled mip (`far_forest` re-rendered).
+- S27d: the host leaves far bases out beyond half the `RegionSnapshot` body limit (retired versions are not thinned: a
+  coarse node of retired chunks passed 8 MB), and a retired chunk without a far base (left out, or introduced by a
+  partial snapshot) is drawn empty at that level instead of a band of a version the build cannot generate; stored bases
+  from saves and `ChunkSnapshot`s are checked against the slots and counters; `decodeChunkInstances` refuses counter
+  wrap and disorder (stored bases, far summaries, the far cache); a client keeps received stored bases on drop, record
+  change and resync (a queued placement job could find its base erased), readers ignore a base of another pin; an RBAS
+  record with a stored base its index entry does not list fails the open; the far-base validation is a merge.
+- S27e: the crossing gates on the measured frames' stalls. The demo showed a 6.6 ms `cull`: the count pass's far
+  counts were atomics on the host-visible statistics buffer (one bus round trip each); they are device-local words
+  after the buckets now, and the count pass aggregates its atomics per subgroup: `cull` 0.09 ms, GPU frame 4.6 ms.
+
+Not changed: the far disk cache's key has no code identity (a generator change without a new version is a bug the
+content hashes catch, as for the content cache); the host's region revision map grows with the chunks ever changed
+(bounded by the edited chunks, like the edit store). The moving sun's shadow shimmer in the flight demo (the cascades
+refit in 0.05 degree steps, about 12 per second at the demo's 10-minute day) is S36's and left to a follow-up.
