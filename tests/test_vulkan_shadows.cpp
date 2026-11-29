@@ -598,6 +598,54 @@ TEST(CascadesFit, SlowLightMovesInSteps)
     EXPECT_LT((cs.fittedLight() - lightAt(13).normalized()).norm(), 1e-12) << "golden mode: the exact light";
 }
 
+// S27f: a cascade's casters are culled to the visible receivers' light-space footprint (the frustum's projection, a 2D
+// cone from the camera): a caster behind the camera (from the light: its xy outside the cone) is culled, one whose
+// shadow reaches the view is kept; a staggered cascade is refit when the camera turns beyond its rotation margin; no
+// cone while frozen
+TEST(CascadesFit, ReceiverFootprintCullsCastersBehindTheCamera)
+{
+    LightingParameters p;
+    p.sunShadows     = true;
+    const Vec3 light = Vec3(0.3, 0.6, 0.2).normalized();
+    const Vec3 eye   = Vec3(0, 200, 0);
+    const Vec3 ahead = Vec3(0, -0.4, -1).normalized();
+    CascadedShadows cs;
+    cs.fit(cameraInput(eye, ahead, light, 1), p, false);
+    const double elevation = std::asin(cs.fittedLight()(1));
+    auto inside            = [&](int c, const Vec3& world, double radius)
+    {
+        const ShadowView v = cs.view(c, eye, p, elevation);
+        for (const Vec4& pl : v.planes(false))
+        {
+            const Vec3 rel = world - eye;
+            if (pl(0) * rel(0) + pl(1) * rel(1) + pl(2) * rel(2) + pl(3) < -radius) return false;
+        }
+        return true;
+    };
+    for (int c = 0; c < cs.count(); ++c)
+    {
+        const ShadowView v = cs.view(c, eye, p, elevation);
+        ASSERT_EQ(v.coneCount, 2) << c;
+    }
+    // A ground point in view and a caster on it: kept by the last cascade; a point far behind the camera (its light xy
+    // outside the cone): culled
+    const Vec3 ground = eye + ahead * (eye(1) / -ahead(1));
+    EXPECT_TRUE(inside(3, ground, 5));
+    EXPECT_FALSE(inside(3, Vec3(0, 0, 900), 5));
+    // A staggered cascade: a small turn keeps the fit, a turn beyond the margin refits it
+    const int last          = cs.count() - 1;
+    const uint64_t fitFrame = cs.cascades()[size_t(last)].lastUpdate;
+    const Vec3 slight       = (ahead + Vec3(0.05, 0, 0)).normalized();
+    cs.fit(cameraInput(eye, slight, light, fitFrame + 1), p, false);
+    EXPECT_EQ(cs.cascades()[size_t(last)].lastUpdate, fitFrame) << "a small turn keeps the staggered fit";
+    const Vec3 turned = Vec3(1, -0.4, 0).normalized();
+    cs.fit(cameraInput(eye, turned, light, fitFrame + 2), p, false);
+    EXPECT_EQ(cs.cascades()[size_t(last)].lastUpdate, fitFrame + 2) << "a turn beyond the margin refits";
+    // Frozen: no footprint
+    cs.fit(cameraInput(eye, turned, light, fitFrame + 3), p, true);
+    EXPECT_EQ(cs.view(0, eye, p, elevation).coneCount, 0);
+}
+
 // Regression (S36a2 review, finding 12): the band and the edge margin of the receivers (fractions of the half extent):
 // with cascadeBlend 0 the cascade's weight reached the rectangle's edge, where the PCF footprint and the normal offset
 // read beyond the layer (clamp to edge: streaks); now the band is at least the margin plus 4 texels

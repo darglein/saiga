@@ -82,7 +82,7 @@ struct CountPush
 // shader/vulkan/scene/instance_common.glsl: CullView (std140)
 struct GpuCullView
 {
-    float planes[6][4];
+    float planes[8][4];  // S27f: 8 (CullPlanes)
     float axisX[4];
     float axisY[4];
     // xy: the de-duplication rectangle's minimum, zw: its maximum
@@ -90,7 +90,7 @@ struct GpuCullView
     // x: 1 de-duplication on, y: the small-caster radius, z: the LOD bias, w: 1 a shadow view
     float params[4];
 };
-static_assert(sizeof(GpuCullView) == 160, "CullView of instance_common.glsl");
+static_assert(sizeof(GpuCullView) == 192, "CullView of instance_common.glsl");
 struct ScanPush
 {
     uint32_t bucketCount;  // of every view
@@ -145,9 +145,10 @@ DescriptorSetLayout sceneLayout()
 }
 
 // The planes of the main camera as a view's six (the sixth always passes)
-std::array<Vec4, 6> mainPlanes(const std::array<Vec4, 5>& planes)
+CullPlanes mainPlanes(const std::array<Vec4, 5>& planes)
 {
-    return {planes[0], planes[1], planes[2], planes[3], planes[4], Vec4(0, 0, 0, 1e30)};
+    const Vec4 none(0, 0, 0, 1e30);
+    return {planes[0], planes[1], planes[2], planes[3], planes[4], none, none, none};
 }
 
 void memoryBarrier(vk::CommandBuffer cmd, vk::PipelineStageFlags2 srcStage, vk::AccessFlags2 srcAccess,
@@ -449,7 +450,7 @@ void SceneCulling::recordTransfer(vk::CommandBuffer cmd, uint32_t frameIndex, Me
     scratchBaseList.clear();
     if (camera.valid)
     {
-        std::vector<std::array<Vec4, 6>> viewPlanes;
+        std::vector<CullPlanes> viewPlanes;
         for (const ShadowView& v : shadowViews) viewPlanes.push_back(v.planes(false));
         // S36b: the atlas faces of the dynamic layer draw no static set, those of the static layer no dynamics
         uint32_t dynamicViews = 1u;
@@ -508,9 +509,9 @@ void SceneCulling::recordTransfer(vk::CommandBuffer cmd, uint32_t frameIndex, Me
     {
         std::array<GpuCullView, kMaxCullViews> gv;
         std::memset(gv.data(), 0, sizeof(gv));
-        auto fill = [](GpuCullView& g, const std::array<Vec4, 6>& planes)
+        auto fill = [](GpuCullView& g, const CullPlanes& planes)
         {
-            for (int k = 0; k < 6; ++k)
+            for (int k = 0; k < 8; ++k)
                 for (int j = 0; j < 4; ++j) g.planes[k][j] = float(planes[size_t(k)](j));
         };
         fill(gv[0], mainPlanes(camera.planes));

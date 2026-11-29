@@ -115,6 +115,46 @@ double CascadedShadows::instanceCap(const LightingParameters& p, double elevatio
     return double(p.maxCasterHeight) / std::sin(minEl);
 }
 
+namespace
+{
+// S27f: the camera frustum's projection to light xy (basis x, y): the cone from the camera spanned by the projected
+// corner rays, the half angles widened by widen (radians). False: no cone (the projected rays span 180 degrees or more,
+// or a ray lies along the light). normals: the two edges' inward normals in light xy
+bool frustumCone(const CascadeInput& in, const Vec3& x, const Vec3& y, double widen, std::array<Vec2, 2>& normals,
+                 double& tanX, double& tanY)
+{
+    const double halfY = std::atan(std::tan(in.fovy * 0.5)), halfX = std::atan(std::tan(in.fovy * 0.5) * in.aspect);
+    tanY = std::tan(std::min(halfY + widen, 1.4));
+    tanX = std::tan(std::min(halfX + widen, 1.4));
+    std::array<double, 4> angles;
+    int n = 0;
+    for (int sx : {-1, 1})
+        for (int sy : {-1, 1})
+        {
+            const Vec3 d = in.cameraRotation * Vec3(sx * tanX, sy * tanY, -1.0);
+            const Vec2 u(x.dot(d), y.dot(d));
+            if (u.norm() < 1e-6 * d.norm()) return false;
+            angles[size_t(n++)] = std::atan2(u(1), u(0));
+        }
+    std::sort(angles.begin(), angles.end());
+    // The largest circular gap between consecutive angles: the cone is its complement
+    int gapEnd = 0;
+    double gap = angles[0] + 2 * kPi - angles[3];
+    for (int i = 1; i < 4; ++i)
+        if (angles[size_t(i)] - angles[size_t(i) - 1] > gap)
+        {
+            gap    = angles[size_t(i)] - angles[size_t(i) - 1];
+            gapEnd = i;
+        }
+    if (gap <= kPi + 1e-6) return false;
+    const double start = angles[size_t(gapEnd)], end = angles[size_t((gapEnd + 3) % 4)];
+    // Inside: counter-clockwise of the start edge, clockwise of the end edge
+    normals[0] = Vec2(-std::sin(start), std::cos(start));
+    normals[1] = Vec2(std::sin(end), -std::cos(end));
+    return true;
+}
+}  // namespace
+
 void CascadedShadows::fitCascade(int c, const CascadeInput& in, const LightingParameters& p, const Vec3& x,
                                  const Vec3& y, const Vec3& z, const std::vector<double>& splits, double k,
                                  const Vec3& forward)
@@ -163,6 +203,8 @@ void CascadedShadows::fitCascade(int c, const CascadeInput& in, const LightingPa
     s.resolution       = res;
     s.centre           = centre;
     s.dedup            = false;
+    s.fitRotation      = in.cameraRotation;
+    s.cone = frustumCone(in, x, y, interval == 1 ? 0.0 : kConeRotationMargin, s.coneNormals, s.fitTanX, s.fitTanY);
 }
 
 namespace
@@ -232,6 +274,7 @@ void CascadedShadows::fit(const CascadeInput& in, const LightingParameters& p, b
 {
     const int count = std::clamp(p.cascadeCount, 1, kMaxCascades);
     for (Cascade& c : state) c.updated = false;
+    frozenFit        = frozen;
     CascadeInput use = in;
     if (frozen && anyFit)
     {
@@ -290,9 +333,21 @@ void CascadedShadows::fitDue(const CascadeInput& in, const LightingParameters& p
         const Cascade& s = state[size_t(c)];
         // Golden mode (forceFullUpdates): every cascade every frame, fitted to its slice (deterministic)
         const int interval = c == 0 || p.forceFullUpdates ? 1 : std::max(p.cascadeInterval[size_t(c)], 1);
-        const bool due     = !s.valid || interval == 1 || in.frame < s.lastUpdate ||
-                         in.frame - s.lastUpdate >= uint64_t(interval) || s.resolution != res ||
-                         (in.camera - s.fitCamera).norm() > s.margin;
+        bool due           = !s.valid || interval == 1 || in.frame < s.lastUpdate ||
+                   in.frame - s.lastUpdate >= uint64_t(interval) || s.resolution != res ||
+                   (in.camera - s.fitCamera).norm() > s.margin;
+        // S27f: a staggered cascade's receiver footprint holds while the frustum stays inside the fit's widened one
+        if (!due && s.cone)
+        {
+            const Mat3 toFit = s.fitRotation.transpose() * in.cameraRotation;
+            for (int sx : {-1, 1})
+                for (int sy : {-1, 1})
+                {
+                    const Vec3 d = toFit * Vec3(sx * tanX, sy * tanY, -1.0);
+                    if (!(d(2) < 0) || std::abs(d(0)) > -d(2) * s.fitTanX || std::abs(d(1)) > -d(2) * s.fitTanY)
+                        due = true;
+                }
+        }
         if (due) fitCascade(c, in, p, x, y, z, splits, k, forward);
     }
     // The shared depth range of every valid cascade's sphere (rendered or not: the range depends on the layout, not on
@@ -385,8 +440,23 @@ ShadowView CascadedShadows::view(int c, const Vec3& camera, const LightingParame
         v.dedupZMaxTerrain  = std::min(v.dedupZMax, prev.zNear - prev.axisZ.dot(camera) + v.terrainCap);
     }
     v.smallRadius = double(p.smallCasterTexels) * s.texelSize;
-    v.lodBias     = c >= 2 ? std::max(p.shadowLodBias, 0) : 0;
-    v.viewProj    = matrix(c, camera);
+    // S27f: the receiver footprint (camera-relative planes through the fit camera): grown by the camera's allowed move
+    // until the next update (margin), the receivers' PCF footprint and normal offset (texels) and 2 m for the grass's
+    // per-vertex shadows (a blade's vertices may lie just outside the frustum). Off while frozen (the camera leaves the
+    // frozen fit); golden mode fits every cascade in every frame (no rotation margin)
+    if (s.cone && !frozenFit)
+    {
+        const Vec3 apex     = s.fitCamera - camera;
+        const double margin = s.margin + s.texelSize * (double(p.normalOffsetTexels) + 3.0) + 2.0;
+        v.coneCount         = 2;
+        for (int i = 0; i < 2; ++i)
+        {
+            const Vec3 n            = s.axisX * s.coneNormals[size_t(i)](0) + s.axisY * s.coneNormals[size_t(i)](1);
+            v.conePlanes[size_t(i)] = Vec4(n(0), n(1), n(2), -n.dot(apex) + margin);
+        }
+    }
+    v.lodBias  = c >= 2 ? std::max(p.shadowLodBias, 0) : 0;
+    v.viewProj = matrix(c, camera);
     return v;
 }
 

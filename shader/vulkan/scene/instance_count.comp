@@ -176,7 +176,7 @@ void main()
             // behind the light and is clipped)
             if (viewLod == impostorLod && dl <= radius) viewLod = lodCount - 1u;
         }
-        for (int p = 0; p < 6 && inside; ++p)
+        for (int p = 0; p < 8 && inside; ++p)
             inside = dot(view.planes[p].xyz, viewCenter) + view.planes[p].w >= -viewRadius;
         if (inside && view.params.w > 0.5)
         {
