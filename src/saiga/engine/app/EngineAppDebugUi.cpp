@@ -888,14 +888,17 @@ void EngineApp::farContentSection()
         changed |= ImGui::Checkbox("##far enabled", &settings.enabled);
         DebugUiStyle::property("full distance D0");
         float d0 = float(settings.fullDistance);
-        if (ImGui::DragFloat("##far d0", &d0, 10, 0, 100000, d0 == 0 ? "the template's fullRadius" : "%.0f m"))
+        // AlwaysClamp: a value typed with Ctrl+Click stays in range (CodeRabbit #97: a typed level ratio of 1 reached
+        // setSettings, which exits on it)
+        const ImGuiSliderFlags clamp = ImGuiSliderFlags_AlwaysClamp;
+        if (ImGui::DragFloat("##far d0", &d0, 10, 0, 100000, d0 == 0 ? "the template's fullRadius" : "%.0f m", clamp))
         {
             settings.fullDistance = std::max(0.0f, d0);
             changed               = true;
         }
         DebugUiStyle::property("level ratio");
         float ratio = float(settings.levelRatio);
-        if (ImGui::SliderFloat("##far ratio", &ratio, 1.05f, 2.0f, "%.2f"))
+        if (ImGui::SliderFloat("##far ratio", &ratio, 1.05f, 2.0f, "%.2f", clamp))
         {
             settings.levelRatio = ratio;
             changed             = true;
@@ -904,15 +907,15 @@ void EngineApp::farContentSection()
             ImGui::SetTooltip("An instance of importance level L is drawn up to D0 * ratio^L (smaller: thinner)");
         DebugUiStyle::property("view distance");
         float viewDistance = float(settings.viewDistance);
-        if (ImGui::DragFloat("##far view", &viewDistance, 100, 100, 100000, "%.0f m"))
+        if (ImGui::DragFloat("##far view", &viewDistance, 100, 100, 100000, "%.0f m", clamp))
         {
             settings.viewDistance = std::max(100.0f, viewDistance);
             changed               = true;
         }
         DebugUiStyle::property("min pixels");
-        changed |= ImGui::SliderFloat("##far px", &settings.render.minPixels, 0, 8, "%.2f px");
+        changed |= ImGui::SliderFloat("##far px", &settings.render.minPixels, 0, 8, "%.2f px", clamp);
         DebugUiStyle::property("size compensation");
-        changed |= ImGui::SliderFloat("##far comp", &settings.render.compensationStrength, 0, 3, "%.2f");
+        changed |= ImGui::SliderFloat("##far comp", &settings.render.compensationStrength, 0, 3, "%.2f", clamp);
         DebugUiStyle::property("node bounds");
         ImGui::Checkbox("##far bounds", &farNodeBounds);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Draws the installed far nodes' squares, coloured by level");

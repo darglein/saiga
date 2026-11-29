@@ -256,7 +256,15 @@ bool FarCache::makeDirectories(const std::string& path, std::string* error)
     {
         pos                     = path.find('/', pos + 1);
         const std::string first = path.substr(0, pos);
-        if (!fs->isDirectory(first) && !fs->makeDirectory(first, error)) return false;
+        if (fs->isDirectory(first)) continue;
+        // Something else at the path (a file, a symbolic link: isDirectory does not follow links) is not a directory
+        // of the cache (CodeRabbit #97 round 2: makeDirectory succeeded for a link to a directory)
+        if (fs->exists(first))
+        {
+            if (error) *error = first + ": not a directory";
+            return false;
+        }
+        if (!fs->makeDirectory(first, error)) return false;
     }
     return true;
 }
@@ -359,7 +367,10 @@ void FarCache::openWorld(const std::vector<std::string>& planDirectories)
     for (const std::string& d : own)
     {
         std::string error;
-        if (makeDirectories(d, &error)) fs->writeNew(d + "/" + kStampName, stamp.data(), stamp.size(), &error);
+        // The old stamp unlinked first (a symbolic link is removed, never written through; CodeRabbit #97 round 2)
+        if (!makeDirectories(d, &error)) continue;
+        if (fs->exists(d + "/" + kStampName)) fs->remove(d + "/" + kStampName, nullptr);
+        fs->writeNew(d + "/" + kStampName, stamp.data(), stamp.size(), &error);
     }
     // Other plans, the least recently used first, while the cache is too large
     std::sort(plans.begin(), plans.end(), [](const Plan& a, const Plan& b) { return a.stamp < b.stamp; });

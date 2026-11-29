@@ -769,6 +769,8 @@ void FarContentSystem::swap(bool complete)
             if (insideNode(d, x)) inner.push_back(d);
         if (inner.empty())
         {
+            // The removed node's instances leave the resident count (CodeRabbit #97 round 2)
+            resident -= std::min(resident, installedInstances(x));
             removeNode(x);
             continue;
         }
@@ -827,6 +829,13 @@ void FarContentSystem::swap(bool complete)
     // Results no longer desired are dropped (the ContentCache keeps their bases)
     for (auto it = built.begin(); it != built.end();)
         it = desiredSet.count(it->first) ? std::next(it) : built.erase(it);
+}
+
+bool FarContentSystem::resnapsPending() const
+{
+    for (const auto& kv : nodes)
+        if (!kv.second.dirty.empty() && !kv.second.stale) return true;
+    return false;
 }
 
 bool FarContentSystem::allInstalled() const
@@ -900,7 +909,8 @@ bool FarContentSystem::viewUpdate(SpaceId s, const Vec3& camera, bool complete, 
     if (nowSeconds() >= deadline)
     {
         update(s, camera, false);
-        return allInstalled();
+        // Complete only with the re-snaps done too (CodeRabbit #97 round 2: the budgeted update left some dirty)
+        return allInstalled() && !resnapsPending();
     }
     update(s, camera, true);
     StreamingPool& pool = w.terrain().streamingPool();

@@ -246,6 +246,8 @@ class SAIGA_ENGINE_API FarContentSystem
     // The swaps of an update (complete: no budget)
     void swap(bool complete);
     bool allInstalled() const;
+    // An installed node still has a dirty re-snap area
+    bool resnapsPending() const;
     bool hasDesiredAncestor(const RegionId& id, const std::set<RegionId>& desiredSet) const;
     bool hasInstalledAncestor(const RegionId& id) const;
     // One update's selection, requests and swaps (complete: no budgets)
