@@ -4523,10 +4523,10 @@ chunk (heights, tier 1 and grass of `chunkPlacement`).
 
 Far content (S27e, reported, gated from S37 by the tiers): the flight crossing (§17.7) on the development GPU (RTX 5080
 Laptop, 1920 x 1080, MSAA 4, release) draws about 0.4 M impostors per frame (median; up to 0.96 M) of 1.9 M resident far
-instances; the GPU frame median is about 10.7 ms, of which the culling (`cull`, the count pass over the far sub-sets of
-the main view and the cascades) is about 6.6 ms (p95 17-25 ms) and the instance draws (`scene.instances`, the impostors
-included) 2.3 ms: far content exceeds §17.10's opaque and culling shares at the very slow default thinning (the levers:
-`levelRatio`, `minPixels`, the view distance; the measured runs in the S27 plan's Results).
+instances; the GPU frame median is about 4.6 ms, of which the culling (`cull`, the count pass over the far sub-sets of
+the main view and the cascades) is about 0.1 ms and the instance draws (`scene.instances`, the impostors included)
+2.7 ms (the levers: `levelRatio`, `minPixels`, the view distance; the measured runs in the S27 plan's Results; the
+first measurement's 6.6 ms culling was the far counts' atomics on host-visible memory, fixed in the S27 review).
 
 Terraforming (S22, release, desktop reference): `terrain_edit_ms` p95 <= 1 ms per edit and `terrain_visual_ms` p95 <=
 1 ms per frame (the step budget excludes edits between steps); the edit bandwidth (`edit_bytes_per_second`) is reported

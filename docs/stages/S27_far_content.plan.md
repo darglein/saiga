@@ -1727,6 +1727,14 @@ the screenshots; per part.)
   count pass's same-address atomics (one `atomicAdd` per visible instance on its bucket and on `farInstances`; a
   subgroup aggregation would cut them about 32-fold). The cold run's JSON is the baseline `crossing` of the RTX 5080
   Laptop GPU in `data/tests/benchmarks.json`. The windowed run is the user's.
+- **Review follow-up (the 6.6 ms culling was a bug)**: bisecting the count pass showed the cost was neither the bucket
+  atomics nor the reads but the far counts: `farInstances` / `farFaded` lived in the frame's **host-visible**
+  statistics buffer, so each of the ~10^6 atomics per frame crossed the bus. They are now two device-local words after
+  the buckets in the counts buffer (the scan pass copies them into the statistics), and the count pass aggregates its
+  atomics per subgroup (one per distinct bucket of a subgroup; subgroup ballot, vote and arithmetic are checked at
+  RenderScene's construction). The cold crossing after it (the new baseline `crossing`): `cull` median 0.093 ms (p99
+  0.19), GPU frame median 4.63 ms (p99 6.76), frame interval median 4.63 ms (p99 6.96), `scene.instances` 2.73 ms,
+  `shadow` 1.18 ms; the far counts are unchanged (0.41 M drawn far instances at the median).
 - Screenshots (headless, 1600 x 900, `--demo` after 12 s of flight, 314 m above the ground at the circuit; in the
   session's scratchpad, not committed): noon (`--time-of-day 12`), sunset (19), `--impostors billboard` and
   `--impostors off`, plus MCP views near the ground and 340 m up with the impostor debug tint. Forests, rocks and the

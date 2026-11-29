@@ -39,7 +39,7 @@ layout(std430, set = 0, binding = 9) buffer Statistics
     uint instancesPerLod[4];
     uint nonEmptyBuckets;
     uint trackedCount;  // host
-    uint farInstances;  // S27a: written by the count pass
+    uint farInstances;  // S27a: the count pass's counts (S27e: copied here from the counts buffer)
     uint farFaded;
     uint trackedMeshes[maxTrackedMeshes];  // host
     uint trackedPerLod[maxTrackedMeshes * 4u];
@@ -118,7 +118,13 @@ void main()
     }
     if (lid < 4u) instancesPerLod[lid] = lodCounts[lid];
     if (lid == 4u) impostorInstances = lodCounts[4];
-    if (lid == 0u) nonEmptyBuckets = nonEmpty;
+    if (lid == 0u)
+    {
+        nonEmptyBuckets = nonEmpty;
+        // S27e: the count pass's far counts (device local, after every view's buckets)
+        farInstances = counts[pc.bucketCount];
+        farFaded     = counts[pc.bucketCount + 1u];
+    }
     if (lid < 16u)
     {
         viewInstances[lid] = viewInst[lid];
