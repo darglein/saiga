@@ -1230,7 +1230,7 @@ Each step builds with the CI recipe and passes `ctest`.
 `data/flight/content_hashes.json`; `data/tests/benchmarks.json`; `docs/engine_design.md`, `AGENTS.md`, the plan;
 `data/flight/impostors/flight_spruce.octahedral.impostor`, `flight_broadleaf.octahedral.impostor`,
 `flight_spruce.billboard.impostor`, `flight_broadleaf.billboard.impostor`, `flight_rock.octahedral.impostor`,
-`flight_ruin__wall.octahedral.impostor`, `flight_ruin__pillar.billboard.impostor`.
+`flight_ruin-_wall.octahedral.impostor`, `flight_ruin-_pillar.billboard.impostor`.
 
 ## Risks
 
