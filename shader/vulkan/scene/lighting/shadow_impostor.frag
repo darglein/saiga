@@ -56,7 +56,17 @@ void main()
     // S27f: the cheap caster: the dominant frame's coverage on the card, the card's own depth (no gl_FragDepth: early
     // depth)
     uint a = inWeights.x >= inWeights.y ? (inWeights.x >= inWeights.z ? 0u : 2u) : (inWeights.y >= inWeights.z ? 1u : 2u);
-    if (impostorCardCoverage(mi, o, w, inFrames[a]) < 0.5) discard;
+    // A dominant frame nearly edge-on to the light (e.g. a one-view billboard at 0 degrees capture elevation under a
+    // light along its plane) has almost no coverage on the card: the reconstruction's coverage instead, still with the
+    // card's depth (CodeRabbit). w and the frames are the instance's (an orthographic light): the branch is uniform per
+    // primitive, the helpers' derivatives stay defined
+    if (abs(dot(w, impostorFrameDirection(mi, inFrames[a]))) < 0.25)
+    {
+        ImpostorSurface s;
+        if (!impostorReconstruct(mi, o, w, inFrames, inWeights, inViewObject, s) || s.coverage < 0.5) discard;
+    }
+    else if (impostorCardCoverage(mi, o, w, inFrames[a]) < 0.5)
+        discard;
 #else
     ImpostorSurface s;
     if (!impostorReconstruct(mi, o, w, inFrames, inWeights, inViewObject, s) || s.coverage < 0.5) discard;
