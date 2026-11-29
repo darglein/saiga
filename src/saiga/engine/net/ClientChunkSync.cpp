@@ -7,10 +7,14 @@
 #include "saiga/engine/net/ClientChunkSync.h"
 
 #include "saiga/engine/content/ChunkRecords.h"
+#include "saiga/engine/content/FarContentSystem.h"
 #include "saiga/engine/content/GenerationPipeline.h"
+#include "saiga/engine/content/StoredBaseCodec.h"
+#include "saiga/engine/content/StoredBases.h"
 #include "saiga/engine/core/Log.h"
 #include "saiga/engine/net/ChunkMessages.h"
 #include "saiga/engine/net/Replication.h"
+#include "saiga/engine/save/ChunkRecordCodec.h"
 #include "saiga/engine/streaming/ChunkResidency.h"
 #include "saiga/engine/terrain/TerrainEditStore.h"
 #include "saiga/engine/terrain/TerrainMessages.h"
@@ -369,6 +373,44 @@ void ClientChunkSync::onSnapshot(uint8_t from, const uint8_t* data, size_t size)
             return;
         }
     }
+    // S27d (H16): a record at a retired version comes with its stored base (this client never generates it)
+    StoredBase base;
+    const bool retired = m.hasRecord && g.retirement.retired(m.placementVersion);
+    if (retired != m.hasBase)
+    {
+        reject(from,
+               retired ? "ChunkSnapshot: a retired placement version without its stored base"
+                       : "ChunkSnapshot: a stored base of a placement version that is not retired",
+               true);
+        return;
+    }
+    if (m.hasBase)
+    {
+        ChunkPlacement placement;
+        if (!decodeStoredBase(m.storedBase.data(), m.storedBase.size(), c, placement, error))
+        {
+            reject(from, "ChunkSnapshot: " + error, true);
+            return;
+        }
+        if (placement.placementVersion != m.placementVersion || placement.pinnedVersion != g.pinned)
+        {
+            reject(from, "ChunkSnapshot: the stored base's versions differ from the record's and the pin", true);
+            return;
+        }
+        // Each instance's slot and counter in range (S27 review: an index into the slot table later)
+        std::vector<InstanceKey> keys;
+        keys.reserve(placement.instances.size());
+        for (const TierOneInstance& t : placement.instances) keys.push_back(t.key);
+        if (!checkKeys(w, g, keys, error))
+        {
+            reject(from, "ChunkSnapshot: the stored base: " + error, true);
+            return;
+        }
+        auto frame = std::make_shared<std::vector<uint8_t>>();
+        zstdCompress(m.storedBase.data(), m.storedBase.size(), 3, *frame);
+        base.version = m.placementVersion;
+        base.frame   = std::move(frame);
+    }
     // Only the snapshot of the current subscription (D7)
     auto it = table.find(c);
     if (it == table.end() || it->second.state != State::Pending || it->second.awaitingIndex ||
@@ -397,6 +439,17 @@ void ClientChunkSync::onSnapshot(uint8_t from, const uint8_t* data, size_t size)
         st.setSequence(c, m.sequence);
     else
         st.removeEntry(c);
+    // The stored base before the record's listeners (they read the placement). A received base is kept when the record
+    // moves on (also on drop and resync, S27 review): it is a pure function of (seed, pin, chunk, version), and a pool
+    // job queued or running for the old record may still read it (generatePlacement stops the program on a missing base
+    // of a version this build cannot generate): a base of a newer version keeps the old one readable by its version
+    // (StoredBases::set)
+    if (base.frame)
+    {
+        if (!w.storedBases().has(c)) statistics.basesReceived++;
+        w.storedBasesForUpdate().set(c, std::move(base));
+        w.farContentForUpdate().storedBaseChanged(c);
+    }
     if (m.hasRecord)
         records.set(c, m.placementVersion, std::move(m.keys));
     else
@@ -842,6 +895,7 @@ void ClientChunkSync::drop(const ChunkId& c)
     // The shared border with another subscribed chunk (Pending or Synced) stays
     st.dropChunk(c, [&](const ChunkId& n) { return table.count(n) != 0; });
     records.erase(c);
+    // S27d: the received stored base stays (a queued job of the record may read it; see handleSnapshot)
     if (hadDeltas)
     {
         w.reserveTerrainChange();

@@ -83,6 +83,8 @@ ChunkPlacement generateChunkPlacement(const ChunkInputs& in, const ChunkBase& ba
         }
     }
 
+    SAIGA_ASSERT(placementVersion >= in.callableFrom,
+                 "a grass mask of a placement version this build no longer generates");
     g.grassMask(placementVersion, *in.plan, chunk, p.grass);
     if (p.grass.size != 256 / spacing ||
         uint32_t(p.grass.density.size()) != uint32_t(p.grass.size) * uint32_t(p.grass.size))

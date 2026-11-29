@@ -46,6 +46,7 @@ namespace Engine
 struct WorldSetup;
 class World;
 class StreamingPool;
+class StoredBases;
 
 // The versions of a build: by generator name the pinned (plan / terrain) version and the current placement version;
 // a missing name takes the generator's version()
@@ -70,6 +71,10 @@ struct SpaceGeneration
     uint64_t planHash = 0;
     bool hasTerrain   = false;
     bool openWorld    = true;
+    // S27d (H16): the generator's retired placement versions and the World's stored bases (null: none, e.g.
+    // checkContentHashes); generatePlacement takes a chunk's stored base of its version before generating
+    GeneratorRetirement retirement;
+    std::shared_ptr<const StoredBases> storedBases;
 };
 
 struct GenerationPlans
@@ -146,7 +151,8 @@ class SAIGA_ENGINE_API ContentSource
                                                     std::shared_ptr<const FarBase> parent,
                                                     std::shared_ptr<FarCache> disk, int priority,
                                                     std::function<void(std::shared_ptr<const FarBase>)> done,
-                                                    std::function<void()> hook = {}) const;
+                                                    std::function<void()> hook                     = {},
+                                                    std::shared_ptr<const FarRetiredBases> retired = nullptr) const;
     bool valid() const { return sp != nullptr; }
     const SpaceGeneration& space() const { return *sp; }
     std::shared_ptr<ContentCache> sharedCache() const { return cache; }
@@ -164,11 +170,16 @@ class SAIGA_ENGINE_API GenerationPipeline
     // Phase B: the prefab entities against the World's classes, components and meshes; empty if valid
     static std::string validateEntities(const World& world, const GenerationPlans& plans);
 
-    GenerationPipeline(GenerationPlans plans, std::shared_ptr<ContentCache> cache);
+    // stored: the World's stored bases (S27d), attached to every space of the plans (also of replacePlans)
+    GenerationPipeline(GenerationPlans plans, std::shared_ptr<ContentCache> cache,
+                       std::shared_ptr<const StoredBases> stored = nullptr);
 
     const GenerationPlans& plans() const { return state; }
     // A host load with other pins (same space table): the plans are replaced (the stamp list caches dropped)
     void replacePlans(GenerationPlans plans);
+    // S27d: the load check of the retired versions (empty if valid): every generator's current placement version is
+    // at least its storeBelow (pins could set it lower; record-less chunks would all be retired)
+    static std::string checkRetirement(const GenerationPlans& plans);
     const GeneratorList& generators() const { return *state.generators; }
     ContentCache& cache() const { return *contentCache; }
     std::shared_ptr<ContentCache> sharedCache() const { return contentCache; }
@@ -198,6 +209,8 @@ class SAIGA_ENGINE_API GenerationPipeline
    private:
     GenerationPlans state;
     std::shared_ptr<ContentCache> contentCache;
+    std::shared_ptr<const StoredBases> storedBases;
+    void attachStoredBases();
     mutable std::mutex listMutex;
     mutable std::map<ChunkId, std::unique_ptr<std::vector<StampRecord>>> stampLists;
     mutable std::map<ChunkId, std::unique_ptr<std::vector<StaticPart>>> staticLists;
@@ -208,6 +221,10 @@ class SAIGA_ENGINE_API GenerationPipeline
 SAIGA_ENGINE_API ChunkInputs chunkInputsOf(const SpaceGeneration& space);
 SAIGA_ENGINE_API std::vector<StampRecord> computeStampList(const SpaceGeneration& space, ChunkId chunk);
 SAIGA_ENGINE_API std::vector<StaticPart> computeStaticList(const SpaceGeneration& space, ChunkId chunk);
+// S27d: the chunk's stored base of the version if it belongs to the space: its pin and its plan (the stamps and statics
+// hashes, the plan's inputs of a placement); false: none (generatePlacement, FarBaseBuilder)
+SAIGA_ENGINE_API bool storedPlacementOf(const SpaceGeneration& space, ChunkId chunk, uint16_t placementVersion,
+                                        ChunkPlacement& out);
 // inJob: the pool form of the cache (waits for a running generation of the same key; S24)
 SAIGA_ENGINE_API std::shared_ptr<const ChunkBase> generateBase(ContentCache& cache, const SpaceGeneration& space,
                                                                ChunkId chunk, bool inJob = false);

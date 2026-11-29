@@ -7,6 +7,7 @@
 #include "saiga/engine/save/SaveDirectory.h"
 
 #include "saiga/engine/content/ChunkRecords.h"
+#include "saiga/engine/content/StoredBases.h"
 #include "saiga/engine/core/EngineVersion.h"
 #include "saiga/engine/core/Log.h"
 #include "saiga/engine/ecs/VisitBinary.h"
@@ -174,6 +175,8 @@ struct SaveDirectory::FrozenChunk
     uint16_t placementVersion = 0;
     bool stamped              = false;
     std::vector<InstanceKey> tombstones;
+    // S27d: the chunk's stored base (the shared frame; null: none)
+    GroupBytes storedBase;
     std::vector<FrozenGroup> groups;
     std::optional<RecordLocation> oldRecord;
     bool spaceUnloaded = false;
@@ -392,6 +395,8 @@ std::shared_ptr<SaveDirectory::Snapshot> SaveDirectory::freeze(uint64_t c, bool)
                 f.hasRecord        = true;
                 f.placementVersion = r->placementVersion;
                 f.tombstones       = r->tombstones;
+                if (std::optional<StoredBase> b = w.storedBases().find(key))
+                    if (b->version == r->placementVersion) f.storedBase = b->frame;
             }
             f.stamped = records.isStamped(key);
         }
@@ -659,6 +664,8 @@ void SaveDirectory::writeCommit(const Snapshot& snap, SaveFileSystem& fs, Result
             rc.placementVersion      = f.placementVersion;
             rc.stamped               = f.stamped;
             rc.tombstones            = f.tombstones;
+            rc.storedBase            = f.storedBase;
+            summary.storedBase       = f.storedBase != nullptr;
             summary.record           = f.hasRecord;
             summary.stamped          = f.stamped;
             summary.placementVersion = f.placementVersion;
@@ -1046,6 +1053,7 @@ SaveOpenResult SaveDirectory::open()
             for (const auto& kv : terrain.chunks(SpaceId(i))) store.markDirty(kv.first);
         for (const auto& kv : w.contentRecords().records()) store.markDirty(kv.first);
         for (const ChunkId& c : w.contentRecords().stamped()) store.markDirty(c);
+        for (const auto& kv : w.storedBases().all()) store.markDirty(kv.first);
         for (auto& [c, en] : store.entriesForUpdate())
             if (!en.groups.empty()) en.dirty = true;
         for (SpaceId s : store.unloadedSpaces()) store.markDirty(spaceRecordKey(s));
@@ -1239,8 +1247,20 @@ SaveOpenResult SaveDirectory::open()
                         return fail(where + ": the record's tombstones differ from its index entry");
                     r.tombstones = rc.tombstones;
                 }
+                // S27d: the stored base (decoded and checked by the loader)
+                if (ie.summary.storedBase)
+                {
+                    if (!rc.storedBase) return fail(where + ": the record has no stored base, its index entry has");
+                    dir.storedBases[ie.key] = *rc.storedBase;
+                }
+                else if (rc.storedBase)
+                    // S27 review: was dropped silently (the tombstones' count is checked the same way)
+                    return fail(where + ": the record has a stored base, its index entry has none");
                 sp.records.push_back(std::move(r));
             }
+            else if (rc.storedBase)
+                // CodeRabbit: a record read for its terrain only dropped its stored base without the presence check
+                return fail(where + ": the record has a stored base, its index entry has none");
             dir.store.indexEntries[ie.key] = std::move(ce);
         }
         if (corrupt)

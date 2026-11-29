@@ -9,6 +9,7 @@
 #include "saiga/core/math/TerrainSurface.h"
 #include "saiga/engine/content/ChunkRecords.h"
 #include "saiga/engine/content/GenerationPipeline.h"
+#include "saiga/engine/content/StoredBaseCodec.h"
 #include "saiga/engine/net/Varint.h"
 #include "saiga/engine/net/WireFormat.h"
 #include "saiga/engine/terrain/TerrainDeltaCodec.h"
@@ -220,8 +221,22 @@ bool encodeFarSummary(const std::vector<FarChunkState>& states, std::vector<uint
     return deltas;
 }
 
+void encodeFarBases(const std::vector<FarChunkBase>& bases, std::vector<uint8_t>& out)
+{
+    writeVarint(out, bases.size());
+    int32_t previous = 0;
+    for (size_t i = 0; i < bases.size(); ++i)
+    {
+        const FarChunkBase& b = bases[i];
+        writeVarint(out, uint64_t(i == 0 ? b.index : b.index - previous));
+        previous = b.index;
+        putU16(out, b.version);
+        encodeChunkInstances(b.instances.data(), b.instances.data() + b.instances.size(), out);
+    }
+}
+
 bool decodeFarSummary(const uint8_t* data, size_t size, bool deltas, int32_t samples, std::vector<FarChunkState>& out,
-                      std::string& error)
+                      std::string& error, std::vector<FarChunkBase>* farBases)
 {
     out.clear();
     WireReader r(data, size);
@@ -269,6 +284,33 @@ bool decodeFarSummary(const uint8_t* data, size_t size, bool deltas, int32_t sam
         std::string codecError;
         if (!TerrainDeltaCodec::decode(e, size_t(len), false, s.deltas.size(), s.deltas.data(), &codecError))
             return (error = "far summary: " + codecError, false);
+    }
+    if (farBases)
+    {
+        // S27d: the far bases of the retired chunks
+        farBases->clear();
+        const uint64_t n = r.varint();
+        // A far base takes at least 4 bytes (index, version, count)
+        if (!r.ok || n > (uint64_t(1) << 18) || n * 4 > r.remaining())
+            return (error = "far summary: the far base count does not fit", false);
+        farBases->resize(size_t(n));
+        int64_t last = -1;
+        for (size_t i = 0; i < farBases->size(); ++i)
+        {
+            FarChunkBase& b  = (*farBases)[i];
+            const uint64_t d = r.varint();
+            b.version        = r.u16();
+            if (!r.ok) return (error = "far summary: a truncated far base", false);
+            if ((i > 0 && d == 0) || d > (uint64_t(1) << 18) || last + int64_t(d) >= (int64_t(1) << 18))
+                return (error = "far summary: the far bases' chunk indices are not strictly ascending", false);
+            last    = i == 0 ? int64_t(d) : last + int64_t(d);
+            b.index = int32_t(last);
+            std::string e;
+            if (!decodeChunkInstances(r, r.remaining(), b.instances, e)) return (error = "far summary: " + e, false);
+            for (size_t k = 1; k < b.instances.size(); ++k)
+                if (!(b.instances[k - 1].key < b.instances[k].key))
+                    return (error = "far summary: a far base's instances are not in (slot, counter) order", false);
+        }
     }
     if (!r.atEnd()) return (error = "far summary: bytes left over", false);
     return true;

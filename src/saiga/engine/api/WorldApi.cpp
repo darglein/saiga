@@ -17,6 +17,8 @@
 #include "saiga/engine/content/ChunkRecords.h"
 #include "saiga/engine/content/GenerationPipeline.h"
 #include "saiga/engine/content/GeneratorList.h"
+#include "saiga/engine/content/StoredBaseConversion.h"
+#include "saiga/engine/content/StoredBases.h"
 #include "saiga/engine/core/Log.h"
 #include "saiga/engine/core/StreamingPool.h"
 #include "saiga/engine/ecs/VisitJson.h"
@@ -826,6 +828,14 @@ ApiResult WorldApi::worldStatus(const Json&)
                                           {"entities", entities[s]},
                                           {"players", players[s]}});
         o["spaces"] = spaces;
+    }
+    // S27d: the stored bases of retired placement versions and their conversion (host)
+    {
+        const StoredBaseConversion::Progress p = w->storedBaseConversion().progress();
+        o["stored_bases"]                      = Json::object{{"count", double(w->storedBases().count())},
+                                                              {"bytes", double(w->storedBases().bytes())},
+                                                              {"converted", double(p.converted)},
+                                                              {"remaining", double(p.remaining)}};
     }
     // S25: the save directory (when one is open)
     if (w->hasSaveDirectory())
@@ -1837,6 +1847,11 @@ ApiResult WorldApi::chunkInfo(const Json& a)
                      {"sites", sites},
                      {"content_hash", hex64(placement->hashes.total)}};
     if (truncated) out["truncated"] = true;
+    // S27d: the stored base of a retired record version (null: none)
+    if (std::optional<StoredBase> b = w->storedBases().find(c))
+        out["stored_base"] = Json::object{{"version", double(b->version)}, {"bytes", double(b->frame->size())}};
+    else
+        out["stored_base"] = Json();
     if (w->isHost()) out["stamped"] = w->contentRecords().isStamped(c);
     // S24: the chunk's residency on this peer
     out["residency"] = Json::object{{"state", chunkStateName(w->residency().state(c))},

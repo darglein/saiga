@@ -191,6 +191,7 @@ The engine serves several games of the same genre. It offers capabilities; each 
 | Far content, local (S27a): the content toolkit's hierarchical counter order (`gen/HierarchicalOrder`) and thinning curves (`gen/FarThinning`), `Generator::keptCount(version, slot, level)` with the registration checks and the far hash (`GeneratorList::Entry::farHash`), far bands without chunk bases (`gen/FarGeneration`: `evaluateCandidate`, `generateFarBand`), `FarBase` (`ChunkContent.h`), `FarSummary` (derived, not saved), `FarBaseBuilder` (per 4 x 4-chunk block, from the parent's base), the `ContentCache`'s far LRU, `ContentSource::requestFarBase`, the far disk cache (`FarCache`, `WorldSetup::farCache`, `SaveFileSystem::removeTree`), `FarContentSystem` (`World::farContent`: selection with the importance level λ and V(λ), atomic swaps, level-0 far nodes in far spaces, sub-sets of level >= 3 nodes, overlays, live tombstones, rebuilds and re-snaps, readiness), `SpaceTemplate::farLevels`, `ContentMeshes`; the GPU far rules (`StaticInstance` flags, `FarRenderParameters`, the `FarFrame` block, `MeshLods::farCompensate`, `RenderScene::setFarParameters` / `reserveInstances`, `RenderSink::setFarParameters`, `farInstances` / `farFaded`); the tool `far_content`, the Engine tab's Far content section; the test generator v3 and the hash file's far block (§10.1, §10.2, §10.4, §12.1, §12.2, §17.5) | `src/saiga/engine/content/`, `src/saiga/vulkan/scene/`, `shader/vulkan/scene/`, `tests/test_engine_far_content.cpp`, `tests/test_vulkan_far_content.cpp`, `tests/test_engine_far_benchmark.cpp`, `tests/far_test_setup.h` | [exists: S27a] |
 | Impostors (S27c): `MeshLods::impostor` (`ImpostorOptions`: billboard or octahedral per mesh, `assetVersion`), the internal pipeline classes `ImpostorOctahedral` / `ImpostorBillboard` (the fifth LOD in its own bucket, the card quad, the 128-byte mesh record, three LOD bits in the culling, `instancesPerLod[4]`), `ImpostorAtlas` (three arrays, one layer per mesh, coverage-preserving mips, grown by doubling to `impostorCapacity`), `ImpostorFile` (the `.impostor` codec, the source hash of the generating inputs, the frame math's CPU reference), `ImpostorBaker` (the classes' `IMPOSTOR_BAKE` variants, dilation), `RenderScene::setImpostor` / `bakeImpostor` / `deferImpostorBake` / `impostorStatistics` and the run-time bakes, `impostor.vert/.frag` (relit with `shadeSurface`, depth written), the shadow pipeline table's impostor entries (cascades and atlas faces), the sink's file reads (`VulkanRenderSink::setImpostorLoading`), `--bake-impostors`, the app tool `set_far_render`, the Engine tab's impostor statistics; the goldens `impostor_kinds`, `far_forest` (§10.1, §10.2, §10.4, §10.7, §14, §17.6) | `src/saiga/vulkan/scene/Impostor*`, `shader/vulkan/scene/impostor*`, `shader/vulkan/scene/lighting/shadow_impostor.*`, `src/saiga/engine/sync/VulkanRenderSink.*`, `src/saiga/engine/app/`, `tests/test_vulkan_impostors.cpp`, `tests/test_engine_far_render.cpp` | [exists: S27c] |
 | Region levels over the network (S27b): `RegionInterest` / `RegionSnapshot` (`net/RegionMessages`; EngineMessage 20, 21), the canonical `encodeFarSummary` with per-chunk revisions (`FarSummary`), the host's `HostRegionSubscriptions` (per-peer far-node subscriptions, the revisions, full and partial snapshots, resends) and the client's `ClientRegionSync` (the interest of the far system's desired and installed nodes, the holds of level-0 chunks, the received summaries) in `Replication`; far content on streaming clients from the summaries (`FarContentSystem::summaryChanged`, `inputsReady`); the coarse terrain of far edits (`FarDeltaSource`, `TerrainVisualPatch::applyFar`); the far hash in `JoinRequest` and the generation info (`farThinningRangeHash`), `kProtocolVersion` 2; `NetworkConfig::regionSnapshotBytesPerStep` / `regionResendSteps` / `maxRegionsPerPeer`; `world_status.net.regions` (§10.4, §12.2, §13.2) | `src/saiga/engine/net/`, `src/saiga/engine/content/`, `src/saiga/engine/terrain/`, `tests/test_engine_far_net.cpp` | [exists: S27b] |
+| Retired generator versions (S27d): `Generator::retirement()` (`GeneratorRetirement {storeBelow, callableFrom}`, the registration checks, `GeneratorList::Entry::retirement`), stored placement bases (`StoredBases`, `World::storedBases`; the codec `StoredBaseCodec`, shared with the far cache's per-chunk instance form), `generatePlacement` and `FarBaseBuilder` reading them, the background conversion after a load or an open (`StoredBaseConversion`: budgeted pool jobs between steps, resumable, on demand for subscribed chunks), the load checks (a stored base only of a retired record version with its hashes; a record below `callableFrom` needs one; the current versions not retired), the blob section `BASE`, the record section `RBAS`, `CIDX` format 2, `diffSaves` kind `stored_base`, `ChunkSnapshot` bit 3 and the far bases of `RegionSnapshot` bit 2, `storeBelow` in the generation info and `JoinRequest`, `kProtocolVersion` 3, `chunk_info.stored_base`, `world_status.stored_bases`; the goldens `save_s27d.bin`, `save_dir_s27d/` (§10.4, §12.1, §13.2, §15.1, §15.3) | `src/saiga/engine/content/StoredBase*`, `src/saiga/engine/save/`, `src/saiga/engine/net/`, `tests/test_engine_retired_versions.cpp` | [exists: S27d] |
 | World save directory (S25): `SaveFileSystem` (disk, `MemorySaveFileSystem` with the crash model), the formats (`SaveDirectoryFormat.h`, `ChunkRecordCodec`: records, `CIDX`, header, world-state file), `ChunkStore`, `SaveDirectory` (open, commits on the `SaveIoQueue`, compaction, retention), the entity groups (`EntityGroup`, `GroupLoader` on the `StagingCore` shared with the world loader, `EntityFieldVisitor`), `EntityUnloading` (the step-start hook, `spaceLoadSystem`, `chunkEntitySystem`, `spaceUnloadSystem`), `Despawn`, `EGRP`, the records of every resident chunk, `save_status` / `commit_save`, `--save` (§9.6, §12.3, §12.4, §15.1-§15.3) | `src/saiga/engine/save/`, `tests/test_engine_unload.cpp`, `test_engine_save_directory.cpp`, `test_engine_save_crash.cpp`, `test_engine_save_benchmark.cpp`, `tests/unload_test_setup.h` | [exists: S25] |
 | World over the network (S26): the handshake (`JoinRequest` / `JoinReject` / `JoinAccept`, `Resync` v2; `JoinMessages`, `JoinCheck`, `kProtocolVersion`), the network schema (`NetSchema`, `World::netSchema` / `netSchemaHash`), admission in the peer lists, `World::joinState` / `joinRejection`, the generation info and the adoption of the host's pins (`GenerationInfo`, `World::replaceGeneration`), chunk interest, index and snapshots (`ChunkMessages`), the client's chunk sync (`ClientChunkSync`: queue, re-requests, unload drops, the `all` subscription of worlds without streaming, holds), the host's subscriptions and snapshot budget (`HostChunkSubscriptions`, `WorldConfig::network`), per-peer filtering of the live modifications, the residency's modification gate and `forEachChunk`, `World::chunkSynced`, the tombstone cap, `world_status.net` / `chunk_info.sync` (§13.2, §13.6, §12.3, §15.3) | `src/saiga/engine/net/`, `src/saiga/engine/tools/ScenarioWorld.*`, `tests/test_engine_world_net.cpp`, `tests/world_net_test_setup.h` | [exists: S26] |
 | Streaming (S24): `WorldConfig::streaming` / `maxSimulationIslands` / `hardIslandLimit`, the `SpaceTemplate` radii (`residencyRadius`, `simulationRadius`, `prefetchMargin`, `unloadMargin`), `ChunkResidency` (the resident chunk set: pinned level-0 base tiles in `TerrainStore`, held placements, residency jobs on the streaming pool, phase 7 and the step-start refresh, synchronous mode, `completeResidency`), `SimulationSet` (the `Simulated` tag by 32 m cells), `StreamingAnchor`, the mover hold and the stall counters, arrivals (`requestArrival`, `checkArrival`, `arrivalProgress`; `requestTransition` returns `bool`; `PendingTransition` `Replicate::Host`; held roots hidden by the extract), islands (`Islands`, `IslandLimitEvent`, `IslandState`), stamping on ready chunks, the load's rebuild; the tools `streaming_status` / `request_arrival`, the Engine tab's Streaming section, the arrival's loading screen; `game_flight` streams (§7.9, §7.10, §8.1, §12.3, §12.4, §16.2) | `src/saiga/engine/streaming/`, `src/saiga/engine/components/StreamingAnchor.h`, `IslandState.h`, `tests/test_engine_streaming*.cpp`, `tests/streaming_test_setup.h` | [exists: S24] |
@@ -1984,7 +1985,7 @@ tracks nothing and costs nothing):
   sampled at the estimated host step - `interpolationDelaySteps` (linear / slerp, the last pose held when dry, a
   teleport counter change snaps and sets `kTeleported`).
 
-### 10.4 Far content [exists: S27a (far sets, local), S27b (region levels over the network), S27c (impostors); planned: S27d (retiring a version), S27e (flight)]
+### 10.4 Far content [exists: S27a (far sets, local), S27b (region levels over the network), S27c (impostors), S27d (retired versions); planned: S27e (flight)]
 
 - **Far nodes** [exists: S27a] (`FarContentSystem`, owned by the World, `World::farContent()`): a region quadtree per
   space with `SpaceTemplate::farLevels > 0`, drawn for the view camera's space while the content render centres are
@@ -2038,6 +2039,12 @@ tracks nothing and costs nothing):
   derives its summaries locally. The coarse terrain of far edits (`FarDeltaSource`): the client's tiles and pyramid get
   the summaries' level-L deltas (§12.2's triangulation at finer samples) for the chunks without local state. Placed
   pieces' merged far meshes per region [planned: S30].
+- **Retired chunks** [exists: S27d] (§15.3): a far node's chunk at a retired placement version takes its instances
+  from a far base, never from the generator once a base exists: on the host from the chunk's stored base (filtered to
+  `[keptCount(v, s, L + 1), keptCount(v, s, L))`; before its conversion the still-callable code generates the band), on
+  a streaming client from the far bases of the node's full `RegionSnapshot` (`FarSummary::farBases`, passed to the
+  build as `FarRetiredBases`), for its level-0 nodes and in a world without streaming from the stored bases of its
+  chunk snapshots. The far cache key does not change (the content equals the generated one).
 - **Impostors** [exists: S27c] (H13-H15 of `docs/stages/S27_far_content.plan.md`; `vulkan/scene/ImpostorAtlas`,
   `ImpostorFile`, `ImpostorBaker`, `shader/vulkan/scene/impostor*`): every far-content mesh with `MeshLods::impostor`
   (`ImpostorOptions {kind None | Billboard | Octahedral, hemisphere, grid, topView, captureElevationDeg, frameSize,
@@ -2633,6 +2640,8 @@ class Generator   // engine/content/Generator.h [exists: S23a]; implemented by g
     virtual uint32_t keptCount(uint16_t version, uint32_t slot, int level) const = 0;
                                     // [exists: S27a] far level L keeps counter < keptCount at placement version v
     virtual void grassMask(uint16_t version, const WorldPlan& plan, ChunkId chunk, GrassMask& out) const = 0;
+    virtual GeneratorRetirement retirement() const { return {}; }
+                                    // [exists: S27d] {storeBelow, callableFrom}: the retired placement versions (§15.3)
 };
 struct WorldPlan { uint64_t seed; GenerationTemplate space;              // set by the pipeline
                    std::vector<Site> sites; std::vector<SpaceInstance> spaces;
@@ -2784,7 +2793,8 @@ has none).
   (`TerrainSystem::pinSimulationTile`, a tile sharing the `ChunkBase`'s heights); a tile is visual (stored by a visual
   completion or desired by the view; the visual budget `tilesPerLevel` counts these only, eviction clears the flag) and
   / or pinned; a pinned tile survives eviction and the view-space switch, the sink holds only visual tiles. The chunk
-  store (S25) keeps no bases: stored bases come with retiring a version (S27).
+  store (S25) keeps no bases (S27d: the stored placement bases of retired versions, §15.3, are World state saved in
+  `BASE` / `RBAS`; heights are never stored).
 - The base spacing is a `SpaceTemplate` parameter (1 m with 257 x 257 tiles, or 2 m with 129 x 129 tiles; shared
   borders); `samples/games/world` uses 1 m (the engine default stays 2 m); coarser levels double the spacing (level L
   covers 2^L chunks) and are streamed by distance; a coarse whole-space pyramid (e.g. 32 m) is always resident on CPU
@@ -3201,7 +3211,7 @@ versions and compares the protocol version and a hash of the schema table (§15.
 message. Per chunk or region level a client loads, the host sends the chunk's placement version (region level: the
 summary's version list) and the modification state at that level (chunk modifications or region summary); while the
 client has it loaded, new modifications are sent as reliable messages. Base snapshots are sent only for retired
-generator versions (§15.3). Generated content is not verified at run time; CI tests that generation reproduces the
+generator versions (§15.3) [exists: S27d: `ChunkSnapshot` bit 3, the far bases of `RegionSnapshot` bit 2]. Generated content is not verified at run time; CI tests that generation reproduces the
 committed content hashes on every compiler (§12.1). Clients generate terrain, tier 1 and stamped pieces locally but
 never stamped entities: those exist only on the host and are replicated. A modification snapshot carries the chunk's
 modification sequence number; every live modification carries the number it produces. A client queues live modifications
@@ -3308,6 +3318,32 @@ of `docs/stages/S27_far_content.plan.md`):
   samples on the summary's grid).
 - `world_status.net.regions`: host `{subscribed, queued, sent, resent, bytes}`, client `{subscribed, received,
   applied, partials, bytes, held_chunks}`.
+
+**S27d as implemented** (H16 of `docs/stages/S27_far_content.plan.md`; `kProtocolVersion` 3: an S27b peer gets
+`JoinReject{ProtocolVersion}`):
+
+- **Retired versions in the handshake.** `JoinRequest` and the generation info carry per generator `storeBelow` (u16,
+  after the far hash); the host rejects a client whose `storeBelow` differs (`JoinReject{Generators}` "X retires the
+  placement versions below ..."), the client's adoption refuses a host whose differs and pins whose current version is
+  retired. A client never generates a retired version.
+- **Base snapshots.** A `ChunkSnapshot` of a chunk whose record is at a retired version on the host carries the stored
+  base (flag bit 3, after the deltas: length (varint) and the codec's uncompressed form; only with the record bit). A
+  chunk whose base is not converted yet waits in the queue (it goes to the queue's end with its ticket) and is converted
+  on demand (`StoredBaseConversion::requestNow`, ahead of the background queue); `HostChunkSubscriptions::Stats::
+  basesSent` / `deferredForBase`. The client checks that a retired record comes with its base (and only then), decodes
+  it (the codec's bounds and hashes, the version and the pin), stores it in `World::storedBases` before the record's
+  listeners and keeps it when the chunk is dropped or its record moves on (a pure function of seed, pin, chunk and
+  version; a replaced version stays readable for the pool jobs that started before, `StoredBases::set`). The chunk index lists such chunks already (another
+  placement version than the current one).
+- **Far bases.** A full `RegionSnapshot` of a node with retired chunks has flag bit 2 and appends to the summary per
+  retired chunk (ascending index) its index, version and the instances with `counter < keptCount(v, slot, L)` (the far
+  cache's per-chunk form); immutable, never in a partial snapshot (bit 2 with bit 3 is an error); the host defers the
+  snapshot until the chunks' stored bases exist. The far bases stay below half of `kMaxRegionSnapshotBody`: a base that
+  does not fit whole is omitted (in index order; `farBasesOmitted`), and its retired chunk draws no tier-1 instances at
+  that level (the finer nodes carry them). The client accepts a missing base, rejects a base of a chunk that is not
+  retired at the base's version or with a generator slot or counter outside the node's level, and keeps them with the
+  summary (`FarSummary::farBases`, kept by partial resends; part of the far cache key, so a base built before they
+  arrived is rebuilt).
 
 ### 13.3 Ownership [planned: S16; moving platforms: S40]
 
@@ -3581,16 +3617,18 @@ asynchronous client stepping comes from a seeded `Rng`); two runs give equal hos
   `SaveFileSystem`: the disk one, or `MemorySaveFileSystem` with a crash model for tests and `ScenarioWorld`): `lock`
   (an advisory lock: a second world or process is refused), `header.sgh` (the schema tables every commit shares,
   append-only, numbered from 0; rewritten only when a table is appended: tmp, sync, rename, sync the directory),
-  `world.<c>.sgw` (the world-state file of commit c: the world-state blob, i.e. `World::save` without `TERR`, `CREC`
-  and `EGRP`, and the chunk index `CIDX`, each zstd framed, with a trailing FNV-1a 64), `regions/<space>/<rx>.<rz>.<g>.sgr`
+  `world.<c>.sgw` (the world-state file of commit c: the world-state blob, i.e. `World::save` without `TERR`, `CREC`,
+  `BASE` and `EGRP`, and the chunk index `CIDX`, each zstd framed, with a trailing FNV-1a 64), `regions/<space>/<rx>.<rz>.<g>.sgr`
   (region file generation g of 16 x 16 chunks: appended records, never rewritten). A **record** is the complete state
   of one chunk at a commit (G1): `RTER` (sequence, the dense delta), `RREC` (placement version, stamped, tombstones),
-  `RGRP` (the entity groups with their schema numbers) or, for an unloaded space, `RSPC` (its space-state entity as one
+  `RBAS` (S27d, format 1: the chunk's stored base as one zstd frame of the stored base codec, after `RREC`), `RGRP` (the
+  entity groups with their schema numbers) or, for an unloaded space, `RSPC` (its space-state entity as one
   group); a 32-byte header, one zstd payload, an FNV-1a 64; sections with their own versions (an unknown tag or a higher
   version is an error naming the chunk). The index names at most one record per chunk and keeps a summary per chunk
-  (sequence, flags, delta hash, placement version, tombstone count, group schemas and hashes): a chunk whose state fits
-  the summary (a record without tombstones, no deltas, no groups: the records of every visited chunk, §15.3) needs no
-  record. Players and every resident entity stay in the world-state file (until S33). Players' `--save <dir>` (§8.3).
+  (sequence, flags, delta hash, placement version, tombstone count, S27d's stored-base flag (`CIDX` format 2, a u8
+  after the tombstone count; format 1 reads as none), group schemas and hashes): a chunk whose state fits the summary
+  (a record without tombstones or stored base, no deltas, no groups: the records of every visited chunk, §15.3) needs
+  no record. Players and every resident entity stay in the world-state file (until S33). Players' `--save <dir>` (§8.3).
 - **The modification state stays in memory** (G2 of the S25 plan; replaces "unloaded chunks live on disk"): terrain
   deltas and chunk records of every chunk are in memory (exact, lock-free `terrainHeight` / `terrainSample` for any
   point, synchronous edits of non-resident chunks, the visual path's coarse levels); the store holds them durably and a
@@ -3645,7 +3683,8 @@ asynchronous client stepping comes from a seeded `Rng`); two runs give equal hos
   a load (its components are no longer registered as state) must have no children, `PersistentId` or game object, and
   state entities never have game objects.
 - **Optional sections** [exists: S21] (A11, D7): the blob's sections follow a fixed order, `HEAD, SCHM, SPCE?, GENR?,
-  TERR?, CREC?, EGRP?, ENTS, COMP, EVNT, ACTN, STAT` (? optional; the table `kSaveSections` with each optional entry's highest
+  TERR?, CREC?, BASE?, EGRP?, ENTS, COMP, EVNT, ACTN, STAT` (S27d's `BASE`, format 1, only with stored bases: per
+  space in `SpaceId` order its chunks in `ChunkId` order with the length and the zstd frame of their stored base) (? optional; the table `kSaveSections` with each optional entry's highest
   readable format version). An optional section may be absent; it starts with its own format version (u32), and a
   version this build does not read is a load error naming the section; an unknown tag, a section out of order or twice
   and a missing required section are errors naming the expected sections. `kSaveFormatVersion` stays 1 (older builds
@@ -3736,7 +3775,7 @@ asynchronous client stepping comes from a seeded `Rng`); two runs give equal hos
   reported in one `render` log line per load with the names and the entity count, so a save stays loadable. The IDs of a
   save's names follow the loading world's registration order (the hash does not depend on it).
 
-### 15.3 Generator versions [exists: S23a (pins, records of stamped chunks, GENR / CREC), S25 (every resident chunk of a streaming world); planned: S27 (retiring a version)]
+### 15.3 Generator versions [exists: S23a (pins, records of stamped chunks, GENR / CREC), S25 (every resident chunk of a streaming world), S27d (retiring a placement version)]
 
 - A world **pins** the world-plan and terrain generator versions it was created with, so terrain stays continuous
   across chunk borders and under existing bases.
@@ -3752,9 +3791,30 @@ asynchronous client stepping comes from a seeded `Rng`); two runs give equal hos
   mesh use the same prefab version. A chunk's placement version does not select prefab versions. A new prefab version
   reaches existing worlds only through a new plan version (never for an existing world). All shipped prefab versions
   stay in the game data.
-- Retiring a version is an explicit one-time conversion on load that stores the affected chunks' generated bases;
-  only such chunks are sent to clients as base snapshots (§13.2) [planned: S27, which reads stored bases for far
-  content; deferred by S25 (G17): no shipped game retires a version, the record format takes it as a new section].
+- **Retiring a placement version** [exists: S27d] (H16 of `docs/stages/S27_far_content.plan.md`): only placement
+  versions retire; `plan()` and `height()` of every pinned version stay callable forever (unvisited chunks need them for
+  continuous terrain; a 32 km space's heights would be 4 GiB at 1 m). `Generator::retirement()` returns
+  `GeneratorRetirement {storeBelow, callableFrom}` (registration: `1 <= callableFrom <= storeBelow <= version()`, or
+  `storeBelow` 0 and `callableFrom` 1; a world's current placement version is never retired: a load, the World
+  constructor and the client's adoption check it). Placement versions below `storeBelow` are retired: a chunk whose
+  record is at such a version gets a **stored base** (its generated `ChunkPlacement`: tier-1 instances, grass mask,
+  section hashes; `StoredBaseCodec`, zstd per chunk) once. The two-build process: a build that still has the code
+  (`callableFrom <= v < storeBelow`) converts after every load or open in the background (`StoredBaseConversion`, the
+  host's records below `storeBelow` without a base in `ChunkId` order, `jobsPerUpdate` (4) pool jobs in flight between
+  steps, the completion stores the base if the record is unchanged and marks the chunk dirty, so the next commit writes
+  its `RBAS`; resumable: a save in the middle keeps the converted ones, the next load queues the rest; a subscribed
+  chunk is converted on demand; `world_status.stored_bases {count, bytes, converted, remaining}` and a log line per
+  10 %); a later build raises `callableFrom` (the code is gone) and refuses a world that still needs generation below
+  it, before the commit ("chunk X needs placement version v of generator G, which this build no longer generates: open
+  the world once with a build that stores it"). Stored bases are World state in memory (`World::storedBases`, thread
+  safe: the pipeline's spaces share it; `generatePlacement` decodes a chunk's base into the `ContentCache` before it
+  would generate, and asserts that `candidate` / `grassMask` are never called below `callableFrom`), saved in `BASE` /
+  `RBAS` and sent to clients (§13.2), **not** hashed by `world.hash()` (a pure function of seed, pin, chunk and record
+  version, whose record is hashed; the background conversion would make the hash depend on pool timing). The load
+  checks a stored base: only for a record at a retired version, its version and pin equal to the record's and the
+  space's, the codec's bounds, the tier-1, grass and total hashes equal to the decoded content's, the stamp and static
+  hashes equal to the plan's. Measured (S27d): about 31 KB per chunk for the test generator v1 at 2 m (1 300
+  instances, a 128^2 grass mask) and 33 KB for flight v1 at 1 m (290 instances, a 256^2 mask, the larger part).
 - **S25: every resident chunk gets a record** (streaming worlds on the host, spaces whose generator has slots or whose
   plan has sites): when a chunk becomes resident (`onResident`) and has none, the step-start hook or
   `chunkEntitySystem` writes `{current placement version, no tombstones}` (no `onRecordChanged`: the effective record
@@ -3781,8 +3841,8 @@ asynchronous client stepping comes from a seeded `Rng`); two runs give equal hos
   store, pyramids, edited masks; the sink's terrain is cleared); S22's deltas lie on the loaded pins' base (lazy
   base). Connected clients receive the loaded generation info in `Resync` v2 and adopt the loaded pins (S26, D6: the
   same phase A and B build, the host's combined plan hash; a failure is local, `JoinState::Rejected`); a joining client
-  adopts the host's pins from `JoinAccept` the same way (E11). Base snapshots of retired versions come with the stage
-  that first retires a version (S26 D15; `ChunkSnapshot` then gains a flag bit).
+  adopts the host's pins from `JoinAccept` the same way (E11). Base snapshots of retired versions: `ChunkSnapshot` bit
+  3 (S27d, §13.2).
 
 ### 15.4 Characters [planned: S33]
 
@@ -4836,7 +4896,7 @@ GitHub Actions; "local" = GPU checks with MCP.
 | S27a | Far sets (local) (`docs/stages/S27_far_content.plan.md`) | Hierarchical counter order and thinning curves in the content toolkit, `keptCount(version, slot, level)` and the far hash, far bands without chunk bases, far nodes (region quadtree, level 0 in far spaces, sub-sets of level >= 3 nodes) with their derived summaries, the far disk cache, `FarContentSystem` (selection by V(λ), atomic swaps, pool jobs, live tombstones, rebuilds and re-snaps), the GPU far rules (λ in the instance flags, the level ratio, fade, pixel cull, size compensation), readiness, the `far_content` tool and the Engine tab section; far nodes draw the meshes' last geometric LOD; the test generator v3 and its hash entry with the far block (§10.4, §12.1) | S26, S23c | far set equals the filtered full chunk incl. a site; a tombstoned area stays cleared at all levels; a region with mixed placement versions (CI) [exists] |
 | S27b | Region levels over the network | `RegionInterest` / `RegionSnapshot`, the host's region subscriptions, the client's region store, far content and coarse terrain tiles of far edits on streaming clients, the far hash in the handshake (§10.4, §13.2) [exists] | S27a | host and client agree on every far node (CI) |
 | S27c | Impostors | Billboard and octahedral relightable impostors as a fifth LOD (two pipeline classes), the bake on the device and `--bake-impostors`, impostor shadow casters in the far cascades and the shadow atlas (the shadow pipeline table's impostor entries, S36a2) (§10.4, §10.7, §14) [exists] | S27a | the impostor tests and the goldens `impostor_kinds`, `far_forest` (CI) |
-| S27d | Retiring a generator version | `Generator::retirement()`, stored placement bases of retired versions (moved from S25; §15.3), the background conversion, `BASE` / `RBAS` / `CIDX` 2, base snapshots and region far bases (§13.2, §15.1) | S27b | the retirement tests and the goldens of both formats (CI) |
+| S27d | Retiring a generator version | `Generator::retirement()`, stored placement bases of retired versions (moved from S25; §15.3), the background conversion, `BASE` / `RBAS` / `CIDX` 2, base snapshots and region far bases (§13.2, §15.1) [exists] | S27b | the retirement tests and the goldens of both formats (CI) |
 | S27e | Flight to the horizon | `flight_overworld` v2 with hierarchical slots, far content and impostors in the flight demo, `fullRadius` 1200 m, `--benchmark crossing` (also headless) (§18.4) | S27c, S27d | flight across 32 km at 200 m/s: 0 streaming stalls; p99, max frame time and the far GPU time reported (local); flight demo flight to the horizon reviewed (local) |
 | S28 | Physics core | Jolt required by the engine (CMake default, all engine CI jobs), `PhysicsWorld`, terrain and compound colliders, edit patches, bodies (recreated from components on load), `collisionAssets`, contacts (§7.9, §11); tech demo: the racing car on Jolt (vehicle constraint) | S24 | physics scenarios incl. the repeat and save/load variants; an edit on a chunk corner without a rebuild; Jolt's diagonal equals the terrain surface rule (CI); terraforming benchmark re-run with collider patches within §17.10 (local); `AGENTS.md` updated (`SAIGA_WITH_JOLT` default); the racing demo drives on Jolt (local) |
 | S29 | Characters and proxies | `CharacterVirtual` movers, client proxy bodies (§11, §13.3); tech demo: the platformer character on `CharacterVirtual` | S28, S16, S16b | character scenarios incl. host + client (CI); `--benchmark host_step` without clients within §17.10 and with 0 streaming stalls (local); the platformer demo runs on `CharacterVirtual` (local) |

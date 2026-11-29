@@ -7,6 +7,10 @@
 #include "saiga/engine/net/HostRegionSubscriptions.h"
 
 #include "saiga/engine/content/FarSummary.h"
+#include "saiga/engine/content/GenerationPipeline.h"
+#include "saiga/engine/content/StoredBaseCodec.h"
+#include "saiga/engine/content/StoredBaseConversion.h"
+#include "saiga/engine/content/StoredBases.h"
 #include "saiga/engine/core/Log.h"
 #include "saiga/engine/net/RegionMessages.h"
 #include "saiga/engine/net/Replication.h"
@@ -235,11 +239,58 @@ FarSummary HostRegionSubscriptions::summaryOf(const RegionId& node) const
     return s;
 }
 
+bool HostRegionSubscriptions::farBasesOf(const RegionId& node, const std::vector<FarChunkState>& states,
+                                         std::vector<FarChunkBase>& out)
+{
+    out.clear();
+    const SpaceGeneration& g = w.generation().space(node.space);
+    const FarNodeChunks n    = farNodeChunks(node, g.settings.sizeChunks);
+    bool complete            = true;
+    // The far bases stay below half the body limit (S27 review: a retired version is not thinned, so a coarse node of
+    // many retired chunks passed kMaxRegionSnapshotBody and the client rejected the snapshot): the chunks beyond the
+    // budget (in index order, each base whole: deterministic) get no far base; the client draws nothing for them at
+    // this level (the finer nodes carry them)
+    const size_t budget = kMaxRegionSnapshotBody / 2 / kMaxEncodedInstanceBytes;
+    size_t instances    = 0;
+    for (const FarChunkState& st : states)
+    {
+        if (!g.retirement.retired(st.version)) continue;
+        ChunkId c;
+        c.space = node.space;
+        c.x     = n.x0 + st.index % n.nx;
+        c.z     = n.z0 + st.index / n.nx;
+        ChunkPlacement p;
+        if (!w.storedBases().placement(c, st.version, p))
+        {
+            w.storedBaseConversionForUpdate().requestNow(c);
+            complete = false;
+            continue;
+        }
+        FarChunkBase b;
+        b.index   = st.index;
+        b.version = st.version;
+        for (const TierOneInstance& t : p.instances)
+            if (t.key.counter < g.generator->keptCount(st.version, t.key.generatorSlot, node.level))
+                b.instances.push_back(t);
+        // The candidate checked whole before it is appended (CodeRabbit: one chunk of a million retained instances
+        // passed the check of the bases before it and exceeded the client's body limit)
+        if (instances + b.instances.size() > budget)
+        {
+            statistics.farBasesOmitted++;
+            continue;
+        }
+        instances += b.instances.size();
+        out.push_back(std::move(b));
+    }
+    return complete;
+}
+
 size_t HostRegionSubscriptions::serve(uint32_t epoch)
 {
     walked      = 0;
     servedBytes = 0;
     served.clear();
+    deferred.clear();
     if (table.empty()) return 0;
     // The due resends: changed after their last committed send, regionResendSteps after it
     const uint64_t step = w.stepIndex();
@@ -268,9 +319,19 @@ size_t HostRegionSubscriptions::serve(uint32_t epoch)
         if (st == pt->second.end() || !st->second.queued || servedPairs.count({peer, node})) continue;
         const Sub& s = st->second;
         std::vector<FarChunkState> states;
+        std::vector<FarChunkBase> farBases;
         const bool partial = s.sent;
         if (!partial)
+        {
             states = summaryOf(node).states;
+            // S27d (H16): the far bases of the retired chunks (immutable: only in a full snapshot); a missing stored
+            // base defers the snapshot until its conversion
+            if (!farBasesOf(node, states, farBases))
+            {
+                deferred.push_back({peer, node});
+                continue;
+            }
+        }
         else
         {
             // The chunks of the node whose revision rose since the last send, in index order
@@ -328,6 +389,11 @@ size_t HostRegionSubscriptions::serve(uint32_t epoch)
                           int(node.space), int(node.level), int(node.x), int(node.z));
             }
         }
+        if (!farBases.empty())
+        {
+            encodeFarBases(farBases, body);
+            m.hasFarBases = true;
+        }
         m.body = body;
         bytes.clear();
         encodeRegionSnapshot(m, bytes);
@@ -338,6 +404,7 @@ size_t HostRegionSubscriptions::serve(uint32_t epoch)
             break;
         }
         servedPairs.insert({peer, node});
+        statistics.farBases += farBases.size();
         // A partial snapshot without a chunk whose revision rose (none can be: a resend is queued after a change) is
         // not sent
         if (!(partial && states.empty()))
@@ -354,6 +421,12 @@ size_t HostRegionSubscriptions::serve(uint32_t epoch)
 void HostRegionSubscriptions::commit()
 {
     for (size_t i = 0; i < walked && !queue.empty(); ++i) queue.pop_front();
+    for (const auto& d : deferred)
+    {
+        statistics.deferredForBase++;
+        queue.push_back(d);
+    }
+    deferred.clear();
     const uint64_t step = w.stepIndex();
     for (const Served& s : served)
     {
@@ -389,6 +462,7 @@ void HostRegionSubscriptions::abort()
     servedBytes = 0;
     walked      = 0;
     served.clear();
+    deferred.clear();
 }
 
 void HostRegionSubscriptions::clear()

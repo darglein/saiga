@@ -72,6 +72,8 @@ struct DirectoryLoad
 {
     std::optional<TerrainSection> terrain;
     std::optional<ChunkRecordSection> records;
+    // S27d: the stored bases' frames of the records (RBAS)
+    std::map<ChunkId, std::vector<uint8_t>> storedBases;
     StoreStage store;
 };
 

@@ -180,7 +180,9 @@ void ClientRegionSync::onSnapshot(uint8_t from, const uint8_t* data, size_t size
     const SpaceGeneration& g = w.generation().space(node.space);
     FarSummary next          = emptyFarSummary(node, t.sizeChunks, t.baseSpacing, g.current);
     std::vector<FarChunkState> states;
-    if (!decodeFarSummary(m.body.data(), m.body.size(), m.hasDeltas, next.samples, states, error))
+    std::vector<FarChunkBase> farBases;
+    if (!decodeFarSummary(m.body.data(), m.body.size(), m.hasDeltas, next.samples, states, error,
+                          m.hasFarBases ? &farBases : nullptr))
     {
         w.rejectInput(from, "RegionSnapshot: " + error);
         return;
@@ -210,6 +212,33 @@ void ClientRegionSync::onSnapshot(uint8_t from, const uint8_t* data, size_t size
                 return;
             }
     }
+    // S27d (H16): a full snapshot carries the far bases of the retired chunks (this client never generates them); the
+    // host leaves them out beyond a byte budget, and a partial snapshot may introduce a retired chunk: a retired chunk
+    // without a far base is drawn without tier-1 instances at this level (FarBaseBuilder; S27 review)
+    auto bases = std::make_shared<std::map<int32_t, std::vector<TierOneInstance>>>();
+    {
+        // The states by index (a merge: both lists are in index order; S27 review: a linear scan per base was
+        // quadratic for a hostile host)
+        size_t si = 0;
+        for (FarChunkBase& fb : farBases)
+        {
+            while (si < states.size() && states[si].index < fb.index) si++;
+            const FarChunkState* st = si < states.size() && states[si].index == fb.index ? &states[si] : nullptr;
+            if (!st || st->version != fb.version || !g.retirement.retired(fb.version))
+            {
+                w.rejectInput(from, "RegionSnapshot: a far base of a chunk that is not retired at its version");
+                return;
+            }
+            for (const TierOneInstance& t : fb.instances)
+                if (t.key.generatorSlot >= slots ||
+                    t.key.counter >= g.generator->keptCount(fb.version, t.key.generatorSlot, node.level))
+                {
+                    w.rejectInput(from, "RegionSnapshot: a far base instance the node does not hold");
+                    return;
+                }
+            (*bases)[fb.index] = std::move(fb.instances);
+        }
+    }
     // Only the snapshot of the current subscription; a partial one after its full one
     auto it = table.find(node);
     if (it == table.end() || it->second.ticket != m.ticket || (m.partial && !it->second.received))
@@ -223,6 +252,7 @@ void ClientRegionSync::onSnapshot(uint8_t from, const uint8_t* data, size_t size
     const FarSummary before = e.received ? e.summary : emptyFarSummary(node, t.sizeChunks, t.baseSpacing, g.current);
     if (m.partial)
     {
+        // The far bases of the full snapshot stay (immutable: a retired record keeps its version)
         next = e.summary;
         for (FarChunkState& st : states) next.set(std::move(st), g.current);
         statistics.partialsApplied++;
@@ -231,6 +261,7 @@ void ClientRegionSync::onSnapshot(uint8_t from, const uint8_t* data, size_t size
     {
         // A full snapshot lists only chunks that differ (a clean entry would be redundant: dropped)
         for (FarChunkState& st : states) next.set(std::move(st), g.current);
+        if (!bases->empty()) next.farBases = std::move(bases);
         statistics.snapshotsApplied++;
     }
     next.runs  = farVersionRunsOf(next, g.current);

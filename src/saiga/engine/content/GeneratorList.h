@@ -40,6 +40,8 @@ class SAIGA_ENGINE_API GeneratorList
         // S27a (H4): FNV-1a 64 seeded "saiga.far.thinning.v1" over the name and every keptCount(v, s, L) of the
         // versions 1..version(), the slots and the levels 0..kMaxFarLevels - 1 (the far cache key; S27b's handshake)
         uint64_t farHash = 0;
+        // S27d: retirement() at registration
+        GeneratorRetirement retirement;
     };
     // Null if not registered
     const Entry* find(GeneratorId id) const;
@@ -52,7 +54,8 @@ class SAIGA_ENGINE_API GeneratorList
     // The registration checks (every build, SAIGA_EXIT_ERROR): at most 200 slots, candidatesPerChunk <= 2^24, unique
     // slot names, exactly one of ReSnapOnEdit / TombstoneOnEdit per slot, per version 1..version() keptCount(v, slot,
     // 0) == candidatesPerChunk and non-increasing over the levels 0..kMaxFarLevels - 1 (S27a), unique names and IDs
-    // (add), a legacyTerrain generator without slots, every template's generator registered
+    // (add), a legacyTerrain generator without slots, every template's generator registered; S27d: the retirement
+    // (callableFrom <= storeBelow <= version(), or storeBelow 0 and callableFrom 1)
     void validate(const std::vector<SpaceTemplate>& templates) const;
 
    private:

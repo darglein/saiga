@@ -9,6 +9,7 @@
 #include "saiga/core/util/assert.h"
 #include "saiga/engine/content/FarSummary.h"
 #include "saiga/engine/content/GenerationPipeline.h"
+#include "saiga/engine/content/StoredBases.h"
 #include "saiga/engine/content/gen/FarGeneration.h"
 #include "saiga/engine/core/Hash.h"
 
@@ -19,7 +20,7 @@ namespace Saiga
 namespace Engine
 {
 uint64_t FarBaseBuilder::key(const SpaceGeneration& space, const RegionId& node, const std::vector<VersionRun>& runs,
-                             uint64_t farHash)
+                             uint64_t farHash, const FarRetiredBases* retired)
 {
     Hasher h(fnv1a64("saiga.far.base.v1"));
     auto u16 = [&](uint16_t v) { h.addU8(uint8_t(v & 0xFF)).addU8(uint8_t(v >> 8)); };
@@ -35,6 +36,37 @@ uint64_t FarBaseBuilder::key(const SpaceGeneration& space, const RegionId& node,
         h.addU32(r.length);
     }
     h.addU64(farHash);
+    // The local stored bases of retired chunks this build cannot generate and without a received base: their bands
+    // come only from those bases (CodeRabbit round 3: a base built before a client's chunk snapshot brought one kept
+    // the empty band under the same key)
+    bool uncallable = false;
+    for (const VersionRun& r : runs)
+        uncallable = uncallable || (space.retirement.retired(r.version) && !space.retirement.callable(r.version));
+    if (uncallable && space.storedBases)
+    {
+        const FarNodeChunks n = farNodeChunks(node, space.settings.sizeChunks);
+        int32_t index         = 0;
+        for (const VersionRun& r : runs)
+            for (uint32_t i = 0; i < r.length; ++i, ++index)
+            {
+                if (!space.retirement.retired(r.version) || space.retirement.callable(r.version)) continue;
+                if (retired && retired->count(index)) continue;
+                ChunkId c;
+                c.space = node.space;
+                c.x     = n.x0 + index % n.nx;
+                c.z     = n.z0 + index / n.nx;
+                h.addI32(index).addU8(space.storedBases->hasVersion(c, r.version) ? 1 : 0);
+            }
+    }
+    if (retired && !retired->empty())
+    {
+        h.addU32(uint32_t(retired->size()));
+        for (const auto& [index, instances] : *retired)
+        {
+            h.addI32(index).addU32(uint32_t(instances.size()));
+            for (const TierOneInstance& t : instances) h.addU32(t.key.generatorSlot).addU32(t.key.counter);
+        }
+    }
     return h.value();
 }
 
@@ -68,7 +100,7 @@ int32_t FarBaseBuilder::blocksZ(const RegionId& node, int32_t sizeChunks)
 
 FarBaseBuilder::Block FarBaseBuilder::buildBlock(const SpaceGeneration& space, const RegionId& node,
                                                  const std::vector<uint16_t>& versions, const FarBase* parent,
-                                                 int32_t bx, int32_t bz)
+                                                 int32_t bx, int32_t bz, const FarRetiredBases* retired)
 {
     const FarNodeChunks n = farNodeChunks(node, space.settings.sizeChunks);
     SAIGA_ASSERT(int32_t(versions.size()) == n.count(), "FarBaseBuilder: one version per chunk of the node");
@@ -96,14 +128,42 @@ FarBaseBuilder::Block FarBaseBuilder::buildBlock(const SpaceGeneration& space, c
                 pFirst           = parent->instances.data() + parent->chunkFirst[size_t(pi)];
                 pLast            = parent->instances.data() + parent->chunkFirst[size_t(pi) + 1];
             }
+            // S27d (H16): a retired chunk's instances from its received far base or its stored base (never generated
+            // when one exists)
+            const std::vector<TierOneInstance>* stored = nullptr;
+            ChunkPlacement storedPlacement;
+            if (space.retirement.retired(v))
+            {
+                if (retired)
+                    if (auto it = retired->find(bc.index); it != retired->end()) stored = &it->second;
+                // (the plan checked as generatePlacement does; CodeRabbit round 3)
+                if (!stored && storedPlacementOf(space, c, v, storedPlacement)) stored = &storedPlacement.instances;
+            }
             for (uint32_t s = 0; s < slots; ++s)
             {
                 const uint32_t lo = parent ? g.keptCount(v, s, level + 1) : 0;
                 const uint32_t hi = g.keptCount(v, s, level);
+                if (stored)
+                {
+                    // A stored or received base holds the chunk's whole prefix [0, hi): taken alone, not on top of the
+                    // parent's (CodeRabbit: a parent without the chunk's base, e.g. omitted from a coarse snapshot,
+                    // left out the counters below kept(L + 1))
+                    for (const TierOneInstance& t : *stored)
+                        if (t.key.generatorSlot == s && t.key.counter < hi) bc.instances.push_back(t);
+                    continue;
+                }
                 if (parent)
                     for (const TierOneInstance* t = pFirst; t != pLast; ++t)
                         if (t->key.generatorSlot == s) bc.instances.push_back(*t);
-                if (hi > lo) generateFarBand(in, c, v, s, lo, hi, bc.instances);
+                if (hi <= lo) continue;
+                if (!space.retirement.callable(v))
+                {
+                    // A retired chunk without a far base on this peer (a client: the host leaves the far bases out
+                    // beyond a snapshot's byte budget, HostRegionSubscriptions::farBasesOf): nothing at this level
+                    // (S27 review: the band of a version this build cannot generate)
+                }
+                else
+                    generateFarBand(in, c, v, s, lo, hi, bc.instances);
             }
             out.push_back(std::move(bc));
         }
@@ -144,7 +204,7 @@ FarBase FarBaseBuilder::assemble(const SpaceGeneration& space, const RegionId& n
 }
 
 FarBase FarBaseBuilder::build(const SpaceGeneration& space, const RegionId& node, const std::vector<VersionRun>& runs,
-                              uint64_t farHash, const FarBase* parent)
+                              uint64_t farHash, const FarBase* parent, const FarRetiredBases* retired)
 {
     const std::vector<uint16_t> versions = expandVersionRuns(runs);
     const int32_t size                   = space.settings.sizeChunks;
@@ -152,8 +212,8 @@ FarBase FarBaseBuilder::build(const SpaceGeneration& space, const RegionId& node
     std::vector<Block> blocks;
     for (int32_t bz = 0; bz < blocksZ(node, size); ++bz)
         for (int32_t bx = 0; bx < blocksX(node, size); ++bx)
-            blocks.push_back(buildBlock(space, node, versions, parent, bx, bz));
-    return assemble(space, node, versions, key(space, node, runs, farHash), std::move(blocks));
+            blocks.push_back(buildBlock(space, node, versions, parent, bx, bz, retired));
+    return assemble(space, node, versions, key(space, node, runs, farHash, retired), std::move(blocks));
 }
 
 uint64_t FarBaseBuilder::contentHash(const FarBase& b)

@@ -134,6 +134,10 @@ bool encodeRecord(const RecordContent& c, int zstdLevel, std::vector<uint8_t>& o
                             w.write(k.counter);
                         }
                     });
+        // S27d: the stored base's frame (the section's length is the frame's)
+        if (c.storedBase)
+            section(payload, kTagRecStoredBase, kRecBaseVersion,
+                    [&](BinaryWriter&) { payload.insert(payload.end(), c.storedBase->begin(), c.storedBase->end()); });
         if (!c.groups.empty())
             section(payload, kTagRecGroups, kRecGroupsVersion,
                     [&](BinaryWriter& w)
@@ -250,9 +254,10 @@ bool decodeRecord(const uint8_t* data, size_t size, RecordContent& out, std::str
         return false;
     }
     BinaryReader r(payload.data(), payload.size());
-    // The fixed order: RTER, RREC, RGRP (kind 0) or RSPC (kind 1); each at most once
-    const uint32_t order[]      = {kTagRecTerrain, kTagRecRecord, kTagRecGroups, kTagRecSpace};
-    const uint32_t maxVersion[] = {kRecTerrainVersion, kRecRecordVersion, kRecGroupsVersion, kRecSpaceVersion};
+    // The fixed order: RTER, RREC, RBAS, RGRP (kind 0) or RSPC (kind 1); each at most once
+    const uint32_t order[]      = {kTagRecTerrain, kTagRecRecord, kTagRecStoredBase, kTagRecGroups, kTagRecSpace};
+    const uint32_t maxVersion[] = {kRecTerrainVersion, kRecRecordVersion, kRecBaseVersion, kRecGroupsVersion,
+                                   kRecSpaceVersion};
     int next                    = 0;
     while (!r.atEnd())
     {
@@ -267,14 +272,14 @@ bool decodeRecord(const uint8_t* data, size_t size, RecordContent& out, std::str
             return false;
         }
         int slot = -1;
-        for (int i = 0; i < 4; ++i)
+        for (int i = 0; i < 5; ++i)
             if (order[i] == tag) slot = i;
         if (slot < 0)
         {
             error = where + ": the unknown section " + tagName(tag);
             return false;
         }
-        const bool kindOk = h.kind == kRecordKindSpace ? slot == 3 : slot < 3;
+        const bool kindOk = h.kind == kRecordKindSpace ? slot == 4 : slot < 4;
         if (!kindOk || slot < next)
         {
             error = where + ": the section " + tagName(tag) + " is out of order, repeated or of the other record kind";
@@ -344,6 +349,14 @@ bool decodeRecord(const uint8_t* data, size_t size, RecordContent& out, std::str
                 k.generatorSlot = slotIndex;
             }
             if (!s.ok()) return sectionFail(s.error());
+        }
+        else if (tag == kTagRecStoredBase)
+        {
+            // S27d: the frame (decoded and checked by the loader); a record with a stored base has its record entry
+            if (!out.hasRecord) return sectionFail("a stored base without a record entry");
+            if (length == 0) return sectionFail("an empty stored base");
+            out.storedBase = std::make_shared<const std::vector<uint8_t>>(sbase, sbase + length);
+            s.skip(length);
         }
         else if (tag == kTagRecGroups)
         {
@@ -425,6 +438,8 @@ void encodeIndex(const ChunkIndex& index, std::vector<uint8_t>& out)
         if (s.deltas) w.write(s.deltaHash);
         if (s.record) w.write(s.placementVersion);
         w.write(s.tombstones);
+        // Format 2 (S27d)
+        w.write(uint8_t(s.storedBase ? 1 : 0));
         w.write(uint32_t(s.groups.size()));
         for (const IndexSummary::Group& g : s.groups)
         {
@@ -511,10 +526,23 @@ bool decodeIndex(const uint8_t* data, size_t size, ChunkIndex& out, std::string&
         if (e.summary.deltas) r.read(e.summary.deltaHash);
         if (e.summary.record) r.read(e.summary.placementVersion);
         r.read(e.summary.tombstones);
+        // Format 2 (S27d): the stored base flag (format 1: none)
+        if (format >= 2)
+        {
+            uint8_t base = 0;
+            r.read(base);
+            if (r.ok() && base > 1)
+            {
+                error = "CIDX: entry " + std::to_string(i) + " has an unknown stored base flag";
+                return false;
+            }
+            e.summary.storedBase = base == 1;
+        }
         r.read(groups);
         // Summaries the writer never produces (the open would skip state they name): deltas without a sequence,
         // tombstones without a record
-        if ((e.summary.deltas && e.summary.sequence == 0) || (e.summary.tombstones > 0 && !e.summary.record))
+        if ((e.summary.deltas && e.summary.sequence == 0) ||
+            ((e.summary.tombstones > 0 || e.summary.storedBase) && !e.summary.record))
         {
             error = "CIDX: entry " + std::to_string(i) + " has an inconsistent summary";
             return false;

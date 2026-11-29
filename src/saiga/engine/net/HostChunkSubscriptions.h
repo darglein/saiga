@@ -35,7 +35,7 @@ class SAIGA_ENGINE_API HostChunkSubscriptions
     struct Stats
     {
         uint64_t interestMessages = 0, adds = 0, removes = 0, droppedEpoch = 0, snapshotsSent = 0, snapshotBytes = 0,
-                 indexesSent = 0, partsFiltered = 0, entriesFiltered = 0;
+                 indexesSent = 0, partsFiltered = 0, entriesFiltered = 0, basesSent = 0, deferredForBase = 0;
     };
 
     explicit HostChunkSubscriptions(World& world);
@@ -68,8 +68,10 @@ class SAIGA_ENGINE_API HostChunkSubscriptions
     void removePeer(uint8_t peer);
 
     // The snapshot of a chunk from the World's current modification state (also the benchmark): sequence, the record
-    // when it has tombstones or another placement version than the current one, the dense deltas when it has any
-    static void snapshotOf(const World& world, uint32_t epoch, uint32_t ticket, const ChunkId& chunk,
+    // when it has tombstones or another placement version than the current one, the dense deltas when it has any;
+    // S27d: the stored base of a record at a retired version (false: its conversion has not finished, the snapshot
+    // waits)
+    static bool snapshotOf(const World& world, uint32_t epoch, uint32_t ticket, const ChunkId& chunk,
                            ChunkSnapshotMessage& out);
     // The chunks of a space whose snapshot carries something (sequence > 0 or a record as above), in ChunkId order
     static std::vector<ChunkId> chunksWithState(const World& world, SpaceId space);
@@ -91,6 +93,8 @@ class SAIGA_ENGINE_API HostChunkSubscriptions
     size_t walked      = 0;
     size_t servedBytes = 0;
     std::vector<std::pair<std::pair<uint8_t, ChunkId>, uint32_t>> served;
+    // S27d: the walked entries whose chunk waits for its stored base (re-queued at the end by commit)
+    std::vector<std::pair<uint8_t, ChunkId>> deferred;
     std::vector<std::pair<uint8_t, std::vector<ChunkId>>> indexed;
     size_t indexesStaged = 0;
     Stats statistics;

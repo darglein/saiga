@@ -16,6 +16,8 @@
 //                  without a sample grid); the body (zstd with bit 0): [record: placement version (u16), key count
 //                  (varint), keys ascending as varint differences of slot << 24 | counter (the first absolute)]
 //                  [deltas: encoded length (varint), the dense N x N deltas in TerrainDeltaCodec]
+//                  S27d: flag bit 3 base present (with the record, its version retired on the host): [base: length
+//                  (varint), the stored base in the codec's uncompressed form (StoredBaseCodec.h)]
 //
 // Bounds: an interest of 1..4096 entries (none with all), an index of at most 262144 chunks, ascending and unique;
 // snapshot keys at most kMaxChunkTombstones, strictly ascending, slot <= 255, counter < 2^24; N <= 257; the codec's
@@ -25,6 +27,7 @@
 #pragma once
 
 #include "saiga/core/math/ChunkId.h"
+#include "saiga/engine/content/StoredBaseCodec.h"
 #include "saiga/export.h"
 
 #include <cstdint>
@@ -38,10 +41,15 @@ namespace Engine
 constexpr size_t kMaxInterestEntries   = 4096;
 constexpr size_t kMaxIndexChunks       = 262144;
 constexpr size_t kMaxChunkSnapshotBody = size_t(8) << 20;
-constexpr uint8_t kSnapshotZstd        = 1;
-constexpr uint8_t kSnapshotDeltas      = 2;
-constexpr uint8_t kSnapshotRecord      = 4;
-constexpr uint8_t kInterestAll         = 1;
+// The body limit of a snapshot with a stored base (the raw base, up to kMaxStoredBaseBytes, on top of the record and
+// the deltas); one limit for the compressed and the raw body (CodeRabbit: a compressible base above 8 MB was rejected
+// only when compressed)
+constexpr size_t kMaxChunkSnapshotBodyWithBase = kMaxChunkSnapshotBody + kMaxStoredBaseBytes + 16;
+constexpr uint8_t kSnapshotZstd                = 1;
+constexpr uint8_t kSnapshotDeltas              = 2;
+constexpr uint8_t kSnapshotRecord              = 4;
+constexpr uint8_t kSnapshotBase                = 8;
+constexpr uint8_t kInterestAll                 = 1;
 
 struct ChunkInterestMessage
 {
@@ -76,6 +84,9 @@ struct ChunkSnapshotMessage
     std::vector<InstanceKey> keys;  // ascending
     bool hasDeltas = false;
     std::vector<int32_t> deltas;  // N * N with deltas
+    // S27d: the stored base of a retired record version (uncompressed codec form; decoded by the handler)
+    bool hasBase = false;
+    std::vector<uint8_t> storedBase;
 };
 
 SAIGA_ENGINE_API void encodeChunkInterest(const ChunkInterestMessage& m, std::vector<uint8_t>& out);

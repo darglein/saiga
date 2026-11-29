@@ -11,8 +11,9 @@
 //
 //   seed (u64), generator count (u16); per generator in name order: name (string: varint length + bytes), pinned
 //   version (u16), current placement version (u16), slot count (u16), per slot the name (string) and the flags (u32),
-//   S27b (protocol 2): the far hash (u64: farThinningRangeHash over pinned..current and the slots); then the space
-//   count (u32) and the combined plan hash (u64)
+//   S27b (protocol 2): the far hash (u64: farThinningRangeHash over pinned..current and the slots), S27d (protocol
+//   3): storeBelow (u16: Generator::retirement, equal on both sides); then the space count (u32) and the combined plan
+//   hash (u64)
 
 #pragma once
 
@@ -45,10 +46,12 @@ struct GenerationInfo
         std::vector<Slot> slots;
         // S27b: the thinning of the versions pinned..current (farThinningRangeHash)
         uint64_t farHash = 0;
+        // S27d: the placement versions below it are retired (stored bases; a client never generates them)
+        uint16_t storeBelow = 0;
         bool operator==(const Generator& o) const
         {
             return name == o.name && pinned == o.pinned && current == o.current && slots == o.slots &&
-                   farHash == o.farHash;
+                   farHash == o.farHash && storeBelow == o.storeBelow;
         }
     };
     std::vector<Generator> generators;

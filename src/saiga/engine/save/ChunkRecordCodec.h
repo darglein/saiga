@@ -55,6 +55,8 @@ struct RecordContent
     uint16_t placementVersion = 0;
     bool stamped              = false;
     std::vector<InstanceKey> tombstones;
+    // RBAS (S27d; a chunk with a stored base): the zstd frame of the stored base codec (null: none)
+    GroupBytes storedBase;
     // RGRP: the groups in stored order (oldest first)
     std::vector<RecordGroup> groups;
     // RSPC (kind 1): the space-state entity as one group (absent: the world has no space-state components)
@@ -88,6 +90,8 @@ struct IndexSummary
     uint64_t deltaHash        = 0;
     uint16_t placementVersion = 0;
     uint32_t tombstones       = 0;
+    // S27d (CIDX format 2): the record holds the chunk's stored base (RBAS)
+    bool storedBase = false;
     struct Group
     {
         uint32_t schema = 0;
@@ -95,7 +99,7 @@ struct IndexSummary
     };
     std::vector<Group> groups;
     // The record is needed to load the chunk's state
-    bool needsRecord() const { return deltas || tombstones > 0; }
+    bool needsRecord() const { return deltas || tombstones > 0 || storedBase; }
     bool empty() const { return sequence == 0 && !record && !stamped && groups.empty(); }
 };
 struct IndexEntry

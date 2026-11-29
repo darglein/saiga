@@ -77,6 +77,7 @@ struct ParsedSave
     std::optional<Range> terrain;                    // TERR (parseTerrainSection)
     std::optional<GenerationSection> generation;     // GENR (S23a)
     std::optional<ChunkRecordSection> chunkRecords;  // CREC (S23a)
+    std::optional<Range> storedBases;                // BASE (S27d; parseStoredBaseSection)
     std::optional<Range> storedGroups;               // EGRP (S25; parseStoredGroups)
 };
 
@@ -111,6 +112,11 @@ SAIGA_ENGINE_API bool parseStoredGroups(const uint8_t* data, size_t size, uint32
                                         StoredGroupsSection& out, std::string& error);
 
 SAIGA_ENGINE_API bool parseSave(const std::vector<uint8_t>& data, ParsedSave& out, std::string& error);
+// BASE format 1 (S27d): the section's bytes after its version (ParsedSave::storedBases' range). Structure only:
+// ascending unique spaces and chunks (ChunkId order), at least one chunk per space, frame lengths that fit; no bytes
+// left over. The loader decodes the frames and checks them against the records and the plans
+SAIGA_ENGINE_API bool parseStoredBaseSection(const uint8_t* data, size_t size, uint32_t version, StoredBaseSection& out,
+                                             std::string& error);
 // SPCE format 1 (the one signature of the optional-section parsers: parseX(BinaryReader&, version, X&, error)): at
 // most 65535 rows, names of at most 256 bytes, a known kind; no bytes left over
 SAIGA_ENGINE_API bool parseSpaceTable(BinaryReader& r, uint32_t version, SpaceTable& out, std::string& error);

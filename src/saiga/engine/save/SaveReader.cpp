@@ -10,6 +10,7 @@
 
 #include "saiga/engine/content/ChunkRecords.h"
 #include "saiga/engine/ecs/Registry.h"
+#include "saiga/engine/net/WireFormat.h"
 #include "saiga/engine/save/EntityGroup.h"
 #include "saiga/engine/save/SaveFormat.h"
 #include "saiga/engine/terrain/TerrainDeltaCodec.h"
@@ -17,6 +18,7 @@
 #include <cmath>
 #include <cstring>
 #include <tuple>
+#include <utility>
 
 namespace Saiga
 {
@@ -214,6 +216,63 @@ bool parseGenerationSection(BinaryReader& r, uint32_t version, GenerationSection
     if (r.remaining() != 0)
     {
         error = std::to_string(r.remaining()) + " bytes left over";
+        return false;
+    }
+    return true;
+}
+
+bool parseStoredBaseSection(const uint8_t* data, size_t size, uint32_t version, StoredBaseSection& out,
+                            std::string& error)
+{
+    out = StoredBaseSection();
+    if (version != kStoredBaseSectionVersion)
+    {
+        error = "BASE: unknown version " + std::to_string(version);
+        return false;
+    }
+    WireReader r(data, size);
+    const uint32_t spaces = r.u32();
+    if (!r.ok || spaces == 0 || spaces > 65535 || uint64_t(spaces) * 6 > r.remaining())
+    {
+        error = "BASE: the space count is not in 1..65535 or does not fit";
+        return false;
+    }
+    out.spaces.resize(spaces);
+    for (uint32_t si = 0; si < spaces; ++si)
+    {
+        StoredBaseSection::Space& sp = out.spaces[si];
+        sp.space                     = r.u16();
+        const uint32_t n             = r.u32();
+        if (!r.ok || (si > 0 && sp.space <= out.spaces[si - 1].space) || n == 0 || uint64_t(n) * 12 > r.remaining())
+        {
+            error =
+                "BASE: space " + std::to_string(sp.space) + ": not ascending, or the chunk count is 0 or does not fit";
+            return false;
+        }
+        sp.chunks.resize(n);
+        for (uint32_t k = 0; k < n; ++k)
+        {
+            StoredBaseSection::Chunk& c = sp.chunks[k];
+            c.x                         = r.i32();
+            c.z                         = r.i32();
+            const uint32_t length       = r.u32();
+            const uint8_t* bytes        = r.bytes(length);
+            if (!r.ok || length == 0)
+            {
+                error = "BASE: space " + std::to_string(sp.space) + ": a chunk does not fit";
+                return false;
+            }
+            if (k > 0 && !(std::make_pair(sp.chunks[k - 1].x, sp.chunks[k - 1].z) < std::make_pair(c.x, c.z)))
+            {
+                error = "BASE: space " + std::to_string(sp.space) + ": the chunks are not ascending and unique";
+                return false;
+            }
+            c.frame.assign(bytes, bytes + length);
+        }
+    }
+    if (!r.atEnd())
+    {
+        error = "BASE: bytes left over";
         return false;
     }
     return true;
@@ -475,6 +534,17 @@ bool parseSave(const std::vector<uint8_t>& data, ParsedSave& out, std::string& e
                         range.end     = base + size_t(length);
                         out.terrain   = range;
                         ok            = r.ok() && r.skip(r.remaining());
+                        break;
+                    }
+                case kTagStoredBases:
+                    // S27d: a raw range, parsed by the loader (parseStoredBaseSection) and diffSaves
+                    {
+                        ParsedSave::Range range;
+                        range.version   = version;
+                        range.begin     = base + r.position();
+                        range.end       = base + size_t(length);
+                        out.storedBases = range;
+                        ok              = r.ok() && r.skip(r.remaining());
                         break;
                     }
                 case kTagStoredGroups:

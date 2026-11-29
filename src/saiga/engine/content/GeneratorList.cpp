@@ -31,11 +31,12 @@ void GeneratorList::add(GeneratorId id, std::shared_ptr<const Generator> generat
     if (findByName(name))
         SAIGA_EXIT_ERROR("WorldSetup::generators: the generator name '" + name + "' is registered twice");
     Entry e;
-    e.id        = id;
-    e.slots     = generator->slots();
-    e.farHash   = farThinningHash(*generator, uint32_t(e.slots.size()));
-    e.generator = std::move(generator);
-    byId[id]    = std::move(e);
+    e.id         = id;
+    e.slots      = generator->slots();
+    e.farHash    = farThinningHash(*generator, uint32_t(e.slots.size()));
+    e.retirement = generator->retirement();
+    e.generator  = std::move(generator);
+    byId[id]     = std::move(e);
 }
 
 const GeneratorList::Entry* GeneratorList::find(GeneratorId id) const
@@ -69,6 +70,15 @@ void GeneratorList::validate(const std::vector<SpaceTemplate>& templates) const
         if (e.slots.size() > 200)
             SAIGA_EXIT_ERROR(what + std::to_string(e.slots.size()) +
                              " slots (at most 200; slot values 200-255 are reserved for engine keys)");
+        // S27d (H16): the retirement
+        const GeneratorRetirement& r = e.retirement;
+        if (r.storeBelow == 0 ? r.callableFrom != 1
+                              : (r.callableFrom < 1 || r.callableFrom > r.storeBelow || r.storeBelow > g.version()))
+            SAIGA_EXIT_ERROR(what + "retirement storeBelow " + std::to_string(r.storeBelow) + ", callableFrom " +
+                             std::to_string(r.callableFrom) + " (needs 1 <= callableFrom <= storeBelow <= version " +
+                             std::to_string(g.version()) + ", or storeBelow 0 and callableFrom 1)");
+        if (r.storeBelow > 0 && g.legacyTerrain())
+            SAIGA_EXIT_ERROR(what + "a legacyTerrain generator retires no versions (it has no placement)");
         if (g.legacyTerrain() && !e.slots.empty())
             SAIGA_EXIT_ERROR(what + "a legacyTerrain generator has no slots (it writes no generation state)");
         std::set<std::string> names;

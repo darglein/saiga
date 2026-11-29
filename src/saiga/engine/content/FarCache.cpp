@@ -8,6 +8,7 @@
 
 #include "saiga/engine/content/FarSummary.h"
 #include "saiga/engine/content/GenerationPipeline.h"
+#include "saiga/engine/content/StoredBaseCodec.h"
 #include "saiga/engine/core/Hash.h"
 #include "saiga/engine/core/Log.h"
 #include "saiga/engine/net/Varint.h"
@@ -88,28 +89,8 @@ std::vector<uint8_t> FarCache::encode(const FarBase& b)
     std::vector<uint8_t> payload;
     payload.reserve(b.instances.size() * 14 + size_t(b.chunkCount()));
     for (int32_t k = 0; k < b.chunkCount(); ++k)
-    {
-        const uint32_t first = b.chunkFirst[size_t(k)], last = b.chunkFirst[size_t(k) + 1];
-        writeVarint(payload, last - first);
-        std::map<uint32_t, uint32_t> previous;  // per slot: the previous counter
-        int32_t previousY = 0;
-        for (uint32_t i = first; i < last; ++i)
-        {
-            const TierOneInstance& t = b.instances[i];
-            putU8(payload, uint8_t(t.key.generatorSlot));
-            auto it = previous.find(t.key.generatorSlot);
-            writeVarint(payload, it == previous.end() ? t.key.counter : t.key.counter - it->second);
-            previous[t.key.generatorSlot] = t.key.counter;
-            writeVarint(payload, t.meshSlot);
-            putU16(payload, uint16_t(t.x));
-            putU16(payload, uint16_t(t.z));
-            writeVarint(payload, zigzag(int64_t(t.y) - previousY));
-            previousY = t.y;
-            putU16(payload, t.yaw);
-            putU16(payload, t.scale);
-            writeVarint(payload, t.flags);
-        }
-    }
+        encodeChunkInstances(b.instances.data() + b.chunkFirst[size_t(k)],
+                             b.instances.data() + b.chunkFirst[size_t(k) + 1], payload);
     std::vector<uint8_t> compressed;
     zstdCompress(payload.data(), payload.size(), 3, compressed);
     std::vector<uint8_t> out;
@@ -169,45 +150,12 @@ bool FarCache::decode(const std::vector<uint8_t>& file, uint64_t key, const Regi
     for (int32_t k = 0; k < n.count() && r.ok; ++k)
     {
         b.chunkFirst.push_back(uint32_t(b.instances.size()));
-        const uint64_t m = r.varint();
-        if (m > count - b.instances.size()) return fail("too many instances in a chunk");
-        std::map<uint32_t, uint32_t> previous;
-        int64_t previousY = 0;
-        for (uint64_t i = 0; i < m && r.ok; ++i)
-        {
-            TierOneInstance inst;
-            inst.key.generatorSlot = r.u8();
-            const uint64_t c       = r.varint();
-            // The delta before the sum (an unsigned wrap passed the check after it)
-            if (c >= (uint64_t(1) << 24)) return fail("a counter beyond 2^24");
-            auto it                = previous.find(inst.key.generatorSlot);
-            const uint64_t counter = it == previous.end() ? c : uint64_t(it->second) + c;
-            if (counter >= (uint64_t(1) << 24)) return fail("a counter beyond 2^24");
-            inst.key.counter                 = uint32_t(counter);
-            previous[inst.key.generatorSlot] = inst.key.counter;
-            const uint64_t mesh              = r.varint();
-            if (mesh > 0xFFFF) return fail("a mesh slot beyond 65535");
-            inst.meshSlot = uint16_t(mesh);
-            inst.x        = r.u16();
-            inst.z        = r.u16();
-            // The delta against the interval before the sum (a signed overflow)
-            const int64_t dy = unzigzag(r.varint());
-            if (dy > kTerrainHeightLimit - previousY || dy < -kTerrainHeightLimit - previousY)
-                return fail("a height beyond the limit");
-            const int64_t y   = previousY + dy;
-            inst.y            = int32_t(y);
-            previousY         = y;
-            inst.yaw          = r.u16();
-            inst.scale        = r.u16();
-            const uint64_t fl = r.varint();
-            if (fl > 0xFFFFFFFFull) return fail("flags beyond 32 bits");
-            inst.flags = uint32_t(fl);
-            // In (slot, counter) order within the chunk (the binary searches of the far system), each slot in the
-            // generator's table (CodeRabbit #97: convertTier indexes it)
-            if (i > 0 && !(b.instances.back().key < inst.key)) return fail("the instances are not in key order");
-            if (inst.key.generatorSlot >= slotCount) return fail("a slot beyond the generator's table");
-            b.instances.push_back(inst);
-        }
+        std::string ie;
+        const size_t first = b.instances.size();
+        if (!decodeChunkInstances(r, count - b.instances.size(), b.instances, ie)) return fail(ie);
+        // Each slot in the generator's table (CodeRabbit #97: convertTier indexes it)
+        for (size_t i = first; i < b.instances.size(); ++i)
+            if (b.instances[i].key.generatorSlot >= slotCount) return fail("a slot beyond the generator's table");
     }
     if (!r.ok || !r.atEnd() || b.instances.size() != count) return fail("the payload does not decode");
     b.chunkFirst.push_back(uint32_t(b.instances.size()));

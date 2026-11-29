@@ -38,6 +38,7 @@
 #include "saiga/core/math/ChunkId.h"
 #include "saiga/core/math/Types.h"
 #include "saiga/engine/content/ChunkContent.h"
+#include "saiga/engine/content/FarBaseBuilder.h"
 #include "saiga/engine/content/gen/FarThinning.h"
 #include "saiga/engine/sync/RenderSink.h"
 #include "saiga/engine/terrain/SampleRect.h"
@@ -114,6 +115,9 @@ class SAIGA_ENGINE_API FarContentSystem
     // World::onRecordChanged: another version marks the nodes containing the chunk for a rebuild, tombstones are
     // diffed at once
     void recordChanged(const ChunkId& chunk);
+    // A stored base of the chunk was set (a client's chunk snapshot): the nodes whose far key changed with it (a
+    // retired chunk this build cannot generate, without a received base) are rebuilt (CodeRabbit, S27d round 3)
+    void storedBaseChanged(const ChunkId& chunk);
     // World::onTerrainChanged: the re-snap queue of the installed nodes
     void terrainChanged(SpaceId space, const SampleRect& box);
     // S27b: the received summary of a node changed (ClientRegionSync; the indices of the chunks whose state changed):
@@ -205,6 +209,7 @@ class SAIGA_ENGINE_API FarContentSystem
     {
         uint64_t counter = 0;
         std::vector<VersionRun> runs;
+        uint64_t key = 0;  // the base's far key (with the received far bases)
         std::shared_ptr<FarBuildRequest> request;
     };
     struct Built
@@ -239,6 +244,8 @@ class SAIGA_ENGINE_API FarContentSystem
     // S27b: a streaming client's node of level >= 1 (its inputs come from the region summary)
     bool remoteNode(const RegionId& id) const;
     // The version runs of a node (false: a remote node without its summary)
+    // S27d: the far bases of a remote node's retired chunks (its received summary; null: none)
+    std::shared_ptr<const FarRetiredBases> retiredBasesOf(const RegionId& node) const;
     bool runsOf(const RegionId& node, std::vector<VersionRun>& out) const;
     // The summary of a node: the received one of a remote node (null: none), else derived into scratch
     const FarSummary* summaryFor(const RegionId& node, FarSummary& scratch) const;

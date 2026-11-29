@@ -8,6 +8,7 @@
 
 #include "saiga/engine/save/SaveDiff.h"
 
+#include "saiga/engine/core/Hash.h"
 #include "saiga/engine/ecs/Registry.h"
 #include "saiga/engine/save/EntityGroup.h"
 #include "saiga/engine/save/GenericDecode.h"
@@ -244,6 +245,41 @@ void diffChunkRecords(const ChunkRecordSection& a, const ChunkRecordSection& b, 
     }
 }
 
+// BASE (S27d): per chunk with a stored base, one-sided bases and differing frames ("stored_base space 0 chunk (4, 5):
+// {bytes, hash}")
+template <class Add>
+void diffStoredBases(const StoredBaseSection& a, const StoredBaseSection& b, Add& add)
+{
+    using Key = std::tuple<SpaceId, int32_t, int32_t>;
+    std::map<Key, const StoredBaseSection::Chunk*> ca, cb;
+    for (const auto& sp : a.spaces)
+        for (const auto& c : sp.chunks) ca[Key(sp.space, c.x, c.z)] = &c;
+    for (const auto& sp : b.spaces)
+        for (const auto& c : sp.chunks) cb[Key(sp.space, c.x, c.z)] = &c;
+    std::set<Key> keys;
+    for (const auto& kv : ca) keys.insert(kv.first);
+    for (const auto& kv : cb) keys.insert(kv.first);
+    auto state = [](const StoredBaseSection::Chunk* c)
+    {
+        if (!c) return Json();
+        return Json(Json::object{{"bytes", double(c->frame.size())},
+                                 {"hash", std::to_string(fnv1a64Bytes(c->frame.data(), c->frame.size()))}});
+    };
+    for (const Key& k : keys)
+    {
+        const auto* x = ca.count(k) ? ca[k] : nullptr;
+        const auto* y = cb.count(k) ? cb[k] : nullptr;
+        if (x && y && x->frame == y->frame) continue;
+        SaveDifference d;
+        d.kind      = "stored_base";
+        d.component = "space " + std::to_string(std::get<0>(k)) + " chunk (" + std::to_string(std::get<1>(k)) + ", " +
+                      std::to_string(std::get<2>(k)) + ")";
+        d.a = state(x);
+        d.b = state(y);
+        add(std::move(d));
+    }
+}
+
 // EGRP (S25): per chunk with groups the group count and per differing group (by bytes) its position, root class and
 // entity count ("stored_group space 0 chunk (4, 5) group 0: ..."); the unloaded spaces
 template <class Add>
@@ -412,7 +448,7 @@ std::string SaveDifference::describe() const
         return e + " " + component + " only in " + kind.substr(18);
     if (kind == "terrain")
         return "terrain " + component + (field.empty() ? "" : " " + field) + ": " + short_(a) + " != " + short_(b);
-    if (kind == "generation" || kind == "record" || kind == "stored_group")
+    if (kind == "generation" || kind == "record" || kind == "stored_group" || kind == "stored_base")
         return kind + " " + component + (field.empty() ? "" : " " + field) + ": " + short_(a) + " != " + short_(b);
     if (kind == "space")
         return "space " + field + ": " + (a.is_string() ? a.string_value() : "none") + " vs " +
@@ -531,6 +567,28 @@ SaveDiff diffSaves(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b,
             return result;
         }
         diffTerrain(ta, tb, add);
+    }
+    // BASE (S27d): stored bases on one side or with other frames
+    section(kTagStoredBases, pa.storedBases.has_value(), pb.storedBases.has_value());
+    if (pa.storedBases || pb.storedBases)
+    {
+        StoredBaseSection ba, bb;
+        std::string e;
+        if (pa.storedBases &&
+            !parseStoredBaseSection(a.data() + pa.storedBases->begin, pa.storedBases->end - pa.storedBases->begin,
+                                    pa.storedBases->version, ba, e))
+        {
+            result.error = "a: " + e;
+            return result;
+        }
+        if (pb.storedBases &&
+            !parseStoredBaseSection(b.data() + pb.storedBases->begin, pb.storedBases->end - pb.storedBases->begin,
+                                    pb.storedBases->version, bb, e))
+        {
+            result.error = "b: " + e;
+            return result;
+        }
+        diffStoredBases(ba, bb, add);
     }
     // EGRP (S25): chunks with groups on one side, group count differences, per differing group its position, root class
     // and entity count; unloaded space differences

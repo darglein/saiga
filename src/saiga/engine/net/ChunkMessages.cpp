@@ -6,6 +6,7 @@
 
 #include "saiga/engine/net/ChunkMessages.h"
 
+#include "saiga/core/util/assert.h"
 #include "saiga/engine/content/ChunkRecords.h"
 #include "saiga/engine/net/WireFormat.h"
 #include "saiga/engine/terrain/TerrainDeltaCodec.h"
@@ -19,7 +20,7 @@ namespace Engine
 namespace
 {
 constexpr size_t kZstdBodyBytes  = 1024;
-constexpr uint8_t kSnapshotFlags = kSnapshotZstd | kSnapshotDeltas | kSnapshotRecord;
+constexpr uint8_t kSnapshotFlags = kSnapshotZstd | kSnapshotDeltas | kSnapshotRecord | kSnapshotBase;
 
 uint64_t keyValue(const InstanceKey& k)
 {
@@ -144,6 +145,13 @@ void encodeChunkSnapshot(const ChunkSnapshotMessage& m, std::vector<uint8_t>& ou
         writeVarint(body, e.size());
         body.insert(body.end(), e.begin(), e.end());
     }
+    if (m.hasBase)
+    {
+        writeVarint(body, m.storedBase.size());
+        body.insert(body.end(), m.storedBase.begin(), m.storedBase.end());
+    }
+    SAIGA_ASSERT(body.size() <= (m.hasBase ? kMaxChunkSnapshotBodyWithBase : kMaxChunkSnapshotBody),
+                 "encodeChunkSnapshot: the body exceeds the receivers' limit");
     bool zstd = false;
     std::vector<uint8_t> packed;
     if (body.size() >= kZstdBodyBytes)
@@ -157,7 +165,7 @@ void encodeChunkSnapshot(const ChunkSnapshotMessage& m, std::vector<uint8_t>& ou
         }
     }
     putU8(out, uint8_t((zstd ? kSnapshotZstd : 0) | (m.hasDeltas ? kSnapshotDeltas : 0) |
-                       (m.hasRecord ? kSnapshotRecord : 0)));
+                       (m.hasRecord ? kSnapshotRecord : 0) | (m.hasBase ? kSnapshotBase : 0)));
     putU32(out, m.epoch);
     putU32(out, m.ticket);
     putU16(out, m.chunk.space);
@@ -185,23 +193,29 @@ bool decodeChunkSnapshot(const uint8_t* data, size_t size, ChunkSnapshotMessage&
     if (flags & ~kSnapshotFlags) return (error = "ChunkSnapshot: unknown flags", false);
     out.hasDeltas = (flags & kSnapshotDeltas) != 0;
     out.hasRecord = (flags & kSnapshotRecord) != 0;
+    out.hasBase   = (flags & kSnapshotBase) != 0;
+    if (out.hasBase && !out.hasRecord) return (error = "ChunkSnapshot: a stored base without a record", false);
     if (out.N > 257) return (error = "ChunkSnapshot: N above 257", false);
     if (out.hasDeltas && out.N == 0) return (error = "ChunkSnapshot: deltas without a sample grid", false);
     // The body
     std::vector<uint8_t> unpacked;
     const uint8_t* body = data + r.pos;
     size_t bodySize     = r.remaining();
+    // The same limit for the raw and the compressed body
+    const size_t limit = out.hasBase ? kMaxChunkSnapshotBodyWithBase : kMaxChunkSnapshotBody;
     if (flags & kSnapshotZstd)
     {
         const unsigned long long content = ZSTD_getFrameContentSize(body, bodySize);
-        if (content == ZSTD_CONTENTSIZE_ERROR || content == ZSTD_CONTENTSIZE_UNKNOWN || content > kMaxChunkSnapshotBody)
-            return (error = "ChunkSnapshot: a compressed body of unknown size or above 8 MB", false);
+        if (content == ZSTD_CONTENTSIZE_ERROR || content == ZSTD_CONTENTSIZE_UNKNOWN || content > limit)
+            return (error = "ChunkSnapshot: a compressed body of unknown size or above the limit", false);
         unpacked.resize(size_t(content));
         const size_t n = ZSTD_decompress(unpacked.data(), unpacked.size(), body, bodySize);
         if (ZSTD_isError(n) || n != unpacked.size()) return (error = "ChunkSnapshot: a corrupt compressed body", false);
         body     = unpacked.data();
         bodySize = unpacked.size();
     }
+    else if (bodySize > limit)
+        return (error = "ChunkSnapshot: a body above the limit", false);
     WireReader b(body, bodySize);
     if (out.hasRecord)
     {
@@ -234,6 +248,13 @@ bool decodeChunkSnapshot(const uint8_t* data, size_t size, ChunkSnapshotMessage&
         std::string codecError;
         if (!TerrainDeltaCodec::decode(e, size_t(len), false, out.deltas.size(), out.deltas.data(), &codecError))
             return (error = "ChunkSnapshot: " + codecError, false);
+    }
+    if (out.hasBase)
+    {
+        const uint64_t len = b.varint();
+        const uint8_t* e   = b.bytes(len);
+        if (!b.ok || len == 0) return (error = "ChunkSnapshot: a truncated stored base", false);
+        out.storedBase.assign(e, e + len);
     }
     if (!b.atEnd()) return (error = "ChunkSnapshot: bytes left over", false);
     return true;

@@ -3,8 +3,8 @@
 Status: planned (plan written 2026-11-28 on branch `stage-s27`, based on `master` at 84b2209f7 with S24, S25 and S26
 merged; two review rounds applied (cited as "review round N, finding X"); open questions answered by the user (defaults
 accepted; frame-time and GPU budgets are reported, not gates: the games are tech demos); S27a implemented on branch
-`stage-s27a`, S27b on branch `stage-s27b`, S27c on branch `stage-s27c` (Deviations and Results below), S27d-S27e not
-implemented).
+`stage-s27a`, S27b on branch `stage-s27b`, S27c on branch `stage-s27c`, S27d on branch `stage-s27d` (Deviations and
+Results below), S27e not implemented).
 
 Sections follow the stage plan template of S05; "Interfaces used", "Decisions", "Budget estimate", "Implementation
 steps", "Risks", "Open questions" and "Design-doc amendments" are added for this stage, as in S24-S26 and S36. Decision
@@ -1510,6 +1510,65 @@ Each step builds with the CI recipe and passes `ctest`.
   `tests/test_engine_app.cpp`; minus `RenderSceneTypes.cpp`, `PrototypeForest.cpp`, `tests/forest_reference.h`,
   `tests/render_scene_test_context.h`).
 
+- S27d: the test generator's retirement variant is a wrapper in the test file (`RetiringGenerator` around
+  `TestTerrainGenerator` with a fixed `GeneratorRetirement` per build and a process-wide counter of the `candidate()` /
+  `grassMask()` calls below v2) instead of a variant in `content_test_generator.h` (a counter is no content code; the
+  header is linted); `content_test_generator.h` is unchanged. The builds: v1 `{0, 1}` (the save's), the converting
+  `{storeBelow 2, callableFrom 1}`, the one without the v1 code `{2, 2}`, and v2 `{0, 1}`.
+- S27d: `SpaceGeneration` gains `retirement` and `storedBases` (`shared_ptr<const StoredBases>`); the
+  `GenerationPipeline` attaches the World's `StoredBases` to every space of its plans (a copy of each `SpaceGeneration`
+  with the pointer, also in `replacePlans`), so `generatePlacement`, `ContentSource` jobs and `FarBaseBuilder` reach them
+  without the World. `generatePlacement` decodes a stored base of the requested version into the `ContentCache` before
+  it would generate (counted as a placement generation of the cache's statistics; `ContentCache.cpp` is unchanged) and
+  stops the program in every build with the load error's text for a version below `callableFrom` without a base; the
+  assert "never called below `callableFrom`" is a `SAIGA_ASSERT` in `evaluateCandidate` and before `grassMask` in
+  `generateChunkPlacement` through the new `ChunkInputs::callableFrom` (`gen/`, linted; 3 files more).
+- S27d: the check `current >= storeBelow` is `GenerationPipeline::checkRetirement(plans)` called by the World
+  constructor, the load (`stageStoredBases`) and the client's adoption (`Replication::adoptGeneration`), not inside
+  `build` (`checkContentHashes` pins lower current versions on purpose). `storeBelow` is in the generation info (the
+  client's adoption compares it) and in `JoinRequest::Generator` (the host's join check: `JoinReject{Generators}` "X
+  retires the placement versions below ..."), both after the far hash.
+- S27d: the conversion (`StoredBaseConversion`, `World::storedBaseConversion()`) starts after every committed load in
+  `WorldLoader::run` (the directory open goes through it: `WorldSaveDirectory.cpp` and `ChunkStore.cpp` are unchanged);
+  `update()` runs between steps next to `SaveDirectory::afterStep` (`World::step` / `advance`, also paused) and drains
+  the streaming pool while its jobs are in flight; the budget is `setJobsPerUpdate(n)` (jobs in flight, default 4; 0
+  pauses the background queue, `requestNow` still converts; not a `StreamingSettings` field); `complete(timeout)` for
+  tests. Priorities: 1 000 000 in the background (behind the residency, the terrain tiles and the masks, ahead of the far
+  nodes), -200 000 on demand. Its progress: `converted`, `remaining`, `inFlight`, `requested`.
+- S27d: `BASE` is a raw range of the parser (`ParsedSave::storedBases`, `parseStoredBaseSection` in
+  `SaveReader.{h,cpp}`, 2 files more; also used by `diffSaves`); the loader decodes every frame and also compares the
+  stamp and static hashes with the plan's (the heights hash is not checked: it would generate the chunk's base). `RBAS`
+  holds the zstd frame as its whole section body and needs the record's `RREC` entry; `RecordContent::storedBase`,
+  `IndexSummary::storedBase`, `DirectoryLoad::storedBases` (`ChunkStore.h`). `kRecordFormat` stays 1: an older build
+  refuses a record with `RBAS` as an unknown section naming the chunk (and the index by its format 2). `diffSaves`'
+  `stored_base` difference shows `{bytes, hash}` of the frames.
+- S27d: a chunk or region snapshot whose stored base is not converted yet goes to the queue's end at the commit (both
+  hosts' subscriptions; `HostChunkSubscriptions::snapshotOf` returns false; statistics `basesSent`,
+  `deferredForBase`; the region side `farBases`, `deferredForBase`). The client recompresses a received base (zstd level
+  3) for its `StoredBases`. The far bases of a region snapshot live in `FarSummary::farBases` (kept by partial resends)
+  and reach the build as `FarRetiredBases` (`FarBaseBuilder.h`) through a new last parameter of
+  `ContentSource::requestFarBase` / `FarBaseBuilder::build` / `buildBlock` (`FarContentSystem::retiredBasesOf`);
+  `FarSummary.h` gains `FarChunkBase`, `encodeFarBases` and the optional far-bases output of `decodeFarSummary`.
+- S27d: the far cache's per-chunk instance form moved into `StoredBaseCodec` (`encodeChunkInstances`,
+  `decodeChunkInstances`), used by `FarCache.cpp` (1 file more), the stored base codec and the far bases.
+- S27d tests (`test_engine_retired_versions`, 16 tests): `.StoredBaseCodecRoundTripAndBounds` is added;
+  `.RegionSnapshotCarriesFarBases` runs at the message and builder level (the host's far bases of a level-1 node with
+  four retired chunks through `encodeRegionSnapshot` / `decodeFarSummary`, far bases in a partial snapshot refused, the
+  client's build from the received far bases without the v1 code equal to the host's) instead of a full host + client
+  far-content run; `.ReadersUseStoredBase` covers `tierOnePosition`, `checkTombstone` and `tombstone`, the pool form of
+  the residency (`placementInJob`), a far node and `chunk_info`; the content render sets read the same
+  `generatePlacement` and are not run separately. `.OnDemandConversionForSubscribedChunk` pauses the background queue
+  (`setJobsPerUpdate(0)`); `.DirectoryRoundTripAndCompaction` opens the v1 world's directory with the converting build
+  (the conversion's dirty chunks written by the next commit), rewrites one chunk's record (tombstones) until its region
+  file is compacted and opens the result with the build without the code; `.Index1Reads` decodes `save_dir_s25/`'s
+  format-1 index (its open stays `SaveDirectory.CommittedDirectoryOpens`'). The S25 test `SaveSections.OrderErrors`
+  names `BASE` in its expected sections (`test_engine_save.cpp`, 1 file more).
+- S27d: file count: 63 files changed against `stage-s27c` (the plan's 51, plus `FarCache.cpp`, `FarBaseBuilder.h`,
+  `FarContentSystem.h`, `FarSummary.h`, `gen/ChunkGeneration.{h,cpp}`, `gen/FarGeneration.cpp`, `ClientChunkSync.h`,
+  `HostChunkSubscriptions.h`, `HostRegionSubscriptions.h`, `GenerationInfo.h`, `JoinMessages.cpp`, `Replication.cpp`,
+  `SaveDirectory.cpp`, `SaveReader.{h,cpp}`, `test_engine_save.cpp`; minus `ContentCache.cpp`, `ChunkStore.cpp`,
+  `WorldSaveDirectory.cpp`, `content_test_generator.h`).
+
 ## Results
 
 (The measured generation and GPU costs, the benchmark numbers before and after each part, the crossing acceptance,
@@ -1572,3 +1631,19 @@ the screenshots; per part.)
   after: `cull_ms` 0.0705 / 0.0691 -> 0.0682 / 0.0660 (-3 to -5 %; with a copy of the 128-byte record 0.0793 / 0.0782,
   +13 %, see Deviations), `draw_ms` 1.332 / 1.289 -> 1.342 / 1.288, `scene_ms` 1.382 / 1.334 -> 1.391 / 1.333: within
   5 %. `game_world --benchmark flyover|forest` need a window: not run (the user's runs).
+
+**S27d** (RelWithDebInfo build, GCC 15 and Clang 19, RTX 5080 Laptop GPU and lavapipe; 2026-11-28):
+
+- Tests: `ctest --parallel 8` 103 / 103 passed on the GPU, `ctest -R 'test_(vulkan|engine)'` 61 / 61 on lavapipe; Clang
+  19 (`build-clang`, `SAIGA_WARNINGS_AS_ERRORS`) builds without warnings and `test_engine_retired_versions`,
+  `test_engine_world_net`, `test_engine_far_net`, `test_engine_save`, `test_engine_save_directory`, `test_engine_net`,
+  `test_engine_content` and `test_engine_far_content` pass. `save_dir_s25/`, `save_s23a.bin`, `save_s23b.bin` and
+  `save_v1.bin` load and open unchanged (their tests pass); the engine schema golden is unchanged. Runtime alone:
+  `test_engine_retired_versions` 0.35 s (16 tests; `LoadStoresBasesOnce` 0.13-0.2 s with the v1 world's generations,
+  the rest share the per-build caches).
+- Stored base size per chunk (zstd level 3): the test generator v1 at 2 m 31 KB (35 KB raw: 1 326 instances, a 128^2
+  grass mask); flight v1 at 1 m 33.5 KB on average over 64 chunks of the world's centre (69.7 KB raw: 289 instances,
+  a 256^2 grass mask; measured with a temporary local scenario, not committed). The grass mask dominates and compresses
+  poorly (value noise), unlike the plan's estimate of 2-6 KB; a fully visited 32 km flight world of 16 384 chunks would
+  store about 550 MB if all of them were retired (the plan estimated 70-230 MB), which confirms that only retired
+  versions are stored.

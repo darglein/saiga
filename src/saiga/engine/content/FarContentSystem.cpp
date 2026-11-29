@@ -331,7 +331,7 @@ std::shared_ptr<const FarBase> FarContentSystem::parentBase(const RegionId& node
     if (!runsOf(parent, runs)) return nullptr;
     const SpaceGeneration& g = w.generation().space(node.space);
     const uint64_t farHash   = w.generators().find(g.generatorId)->farHash;
-    return w.generation().cache().findFar(FarBaseBuilder::key(g, parent, runs, farHash));
+    return w.generation().cache().findFar(FarBaseBuilder::key(g, parent, runs, farHash, retiredBasesOf(parent).get()));
 }
 
 std::shared_ptr<const FarBase> FarContentSystem::farBaseNow(const RegionId& node)
@@ -341,12 +341,21 @@ std::shared_ptr<const FarBase> FarContentSystem::farBaseNow(const RegionId& node
     std::vector<VersionRun> runs;
     const bool ready = runsOf(node, runs);
     SAIGA_ASSERT(ready, "FarContentSystem::farBaseNow: a far node without its region summary");
-    const uint64_t key                   = FarBaseBuilder::key(g, node, runs, farHash);
-    std::shared_ptr<const FarBase> found = w.generation().cache().findFar(key);
+    // S27d: a streaming client's received far bases of retired chunks (part of the key)
+    const std::shared_ptr<const FarRetiredBases> retired = retiredBasesOf(node);
+    const uint64_t key                                   = FarBaseBuilder::key(g, node, runs, farHash, retired.get());
+    std::shared_ptr<const FarBase> found                 = w.generation().cache().findFar(key);
     if (found) return found;
     const std::shared_ptr<const FarBase> parent = parentBase(node);
     return w.generation().cache().insertFar(
-        std::make_shared<const FarBase>(FarBaseBuilder::build(g, node, runs, farHash, parent.get())));
+        std::make_shared<const FarBase>(FarBaseBuilder::build(g, node, runs, farHash, parent.get(), retired.get())));
+}
+
+std::shared_ptr<const FarRetiredBases> FarContentSystem::retiredBasesOf(const RegionId& node) const
+{
+    if (!remoteNode(node)) return nullptr;
+    const FarSummary* s = w.replication().regionSync().summary(node);
+    return s ? s->farBases : nullptr;
 }
 
 bool FarContentSystem::request(const RegionId& node)
@@ -355,7 +364,8 @@ bool FarContentSystem::request(const RegionId& node)
     const uint64_t farHash   = w.generators().find(g.generatorId)->farHash;
     std::vector<VersionRun> runs;
     if (!runsOf(node, runs)) return false;
-    const uint64_t key = FarBaseBuilder::key(g, node, runs, farHash);
+    const std::shared_ptr<const FarRetiredBases> retired = retiredBasesOf(node);
+    const uint64_t key                                   = FarBaseBuilder::key(g, node, runs, farHash, retired.get());
     statistics.requests++;
     if (std::shared_ptr<const FarBase> b = w.generation().cache().findFar(key))
     {
@@ -370,6 +380,7 @@ bool FarContentSystem::request(const RegionId& node)
     Pending& p                                  = pending[node];
     p.counter                                   = counter;
     p.runs                                      = runs;
+    p.key                                       = key;
     p.request                                   = w.generation()
                     .contentSource(node.space)
                     .requestFarBase(
@@ -389,7 +400,7 @@ bool FarContentSystem::request(const RegionId& node)
                             if (r && r->fromDisk) statistics.diskHits++;
                             if (r) statistics.buildMs += r->buildMs;
                         },
-                        jobHookForTests);
+                        jobHookForTests, retired);
     statistics.maxPending = std::max(statistics.maxPending, int(pending.size()));
     return true;
 }
@@ -656,19 +667,48 @@ void FarContentSystem::recordChanged(const ChunkId& chunk)
     }
 }
 
+void FarContentSystem::storedBaseChanged(const ChunkId& chunk)
+{
+    if (!haveSpace || chunk.space != space || !sink) return;
+    const SpaceGeneration& g = w.generation().space(space);
+    const uint64_t farHash   = w.generators().find(g.generatorId)->farHash;
+    const int top            = w.spaceTemplate(space).farLevels;
+    for (int level = 0; level <= top; ++level)
+    {
+        const RegionId id = farNodeOf(chunk, level);
+        std::vector<VersionRun> runs;
+        if (!runsOf(id, runs)) continue;
+        const uint64_t key = FarBaseBuilder::key(g, id, runs, farHash, retiredBasesOf(id).get());
+        auto p             = pending.find(id);
+        if (p != pending.end() && p->second.key != key) cancelPending(id);
+        auto b = built.find(id);
+        if (b != built.end() && b->second.base->key != key) built.erase(b);
+        auto n = nodes.find(id);
+        if (n != nodes.end() && n->second.base->key != key && !n->second.stale)
+        {
+            statistics.rebuilds++;
+            n->second.stale = true;
+        }
+    }
+}
+
 void FarContentSystem::summaryChanged(const RegionId& node, const std::vector<int32_t>& chunks)
 {
     if (!haveSpace || node.space != space || !sink) return;
     std::vector<VersionRun> runs;
     if (!runsOf(node, runs)) return;
+    // The key with the received far bases (CodeRabbit: a change of only the far bases kept the base built without them)
+    const SpaceGeneration& g = w.generation().space(node.space);
+    const uint64_t key =
+        FarBaseBuilder::key(g, node, runs, w.generators().find(g.generatorId)->farHash, retiredBasesOf(node).get());
     auto p = pending.find(node);
-    if (p != pending.end() && p->second.runs != runs) cancelPending(node);
+    if (p != pending.end() && (p->second.runs != runs || p->second.key != key)) cancelPending(node);
     auto b = built.find(node);
-    if (b != built.end() && b->second.runs != runs) built.erase(b);
+    if (b != built.end() && (b->second.runs != runs || b->second.base->key != key)) built.erase(b);
     auto it = nodes.find(node);
     if (it == nodes.end()) return;
     Node& n = it->second;
-    if (n.runs != runs)
+    if (n.runs != runs || n.base->key != key)
     {
         // Another placement: rebuilt (the installed node stays until the new one is built)
         if (!n.stale) statistics.rebuilds++;

@@ -11,6 +11,7 @@
 #include "saiga/engine/content/ContentHash.h"
 #include "saiga/engine/content/FarCache.h"
 #include "saiga/engine/content/FarSummary.h"
+#include "saiga/engine/content/StoredBases.h"
 #include "saiga/engine/content/gen/ChunkGeneration.h"
 #include "saiga/engine/core/Hash.h"
 #include "saiga/engine/core/StreamingPool.h"
@@ -142,6 +143,7 @@ struct Builder
         s->pinned                     = out.pinned[s->generatorName];
         s->current                    = out.current[s->generatorName];
         s->openWorld                  = s->settings.kind == SpaceKind::OpenWorld;
+        s->retirement                 = e->retirement;
         s->hasTerrain                 = s->generator->hasTerrain() && s->openWorld;
 
         const GenerationTemplate view = viewOf(s->settings, instance.templateIndex);
@@ -410,10 +412,12 @@ std::string GenerationPipeline::validateEntities(const World& world, const Gener
 
 // ---- the pipeline
 
-GenerationPipeline::GenerationPipeline(GenerationPlans plans, std::shared_ptr<ContentCache> cache)
-    : state(std::move(plans)), contentCache(std::move(cache))
+GenerationPipeline::GenerationPipeline(GenerationPlans plans, std::shared_ptr<ContentCache> cache,
+                                       std::shared_ptr<const StoredBases> stored)
+    : state(std::move(plans)), contentCache(std::move(cache)), storedBases(std::move(stored))
 {
     SAIGA_ASSERT(state.ok() && contentCache);
+    attachStoredBases();
 }
 
 void GenerationPipeline::replacePlans(GenerationPlans plans)
@@ -421,8 +425,34 @@ void GenerationPipeline::replacePlans(GenerationPlans plans)
     SAIGA_ASSERT(plans.ok());
     std::lock_guard<std::mutex> lock(listMutex);
     state = std::move(plans);
+    attachStoredBases();
     stampLists.clear();
     staticLists.clear();
+}
+
+void GenerationPipeline::attachStoredBases()
+{
+    if (!storedBases) return;
+    for (std::shared_ptr<const SpaceGeneration>& s : state.spaces)
+    {
+        if (s->storedBases == storedBases) continue;
+        auto copy         = std::make_shared<SpaceGeneration>(*s);
+        copy->storedBases = storedBases;
+        s                 = std::move(copy);
+    }
+}
+
+std::string GenerationPipeline::checkRetirement(const GenerationPlans& plans)
+{
+    for (const auto& [id, e] : plans.generators->entries())
+    {
+        const std::string name = e.generator->name();
+        auto it                = plans.current.find(name);
+        if (it != plans.current.end() && e.retirement.storeBelow > 0 && it->second < e.retirement.storeBelow)
+            return "generator '" + name + "': the current placement version " + std::to_string(it->second) +
+                   " is retired (storeBelow " + std::to_string(e.retirement.storeBelow) + ")";
+    }
+    return {};
 }
 
 const SpaceGeneration& GenerationPipeline::space(SpaceId space) const
@@ -467,12 +497,30 @@ std::shared_ptr<const ChunkBase> generateBase(ContentCache& cache, const SpaceGe
     return inJob ? cache.baseInJob(key, make) : cache.base(key, make);
 }
 
+bool storedPlacementOf(const SpaceGeneration& space, ChunkId chunk, uint16_t placementVersion, ChunkPlacement& out)
+{
+    // (a base of another pin, kept by a client across a resync, is not this space's; nor one of another plan:
+    // CodeRabbit, a job that began under the previous plan read the store a commit had replaced)
+    return space.storedBases && space.storedBases->placement(chunk, placementVersion, out) &&
+           out.pinnedVersion == space.pinned && out.hashes.stamps == hashStamps(computeStampList(space, chunk)) &&
+           out.hashes.statics == hashStatics(computeStaticList(space, chunk));
+}
+
 std::shared_ptr<const ChunkPlacement> generatePlacement(ContentCache& cache, const SpaceGeneration& space,
                                                         ChunkId chunk, uint16_t placementVersion, bool inJob)
 {
     const ContentCache::ChunkKey key{space.generatorName, placementVersion, space.planHash, chunk};
     auto make = [&]()
     {
+        // S27d (H16): the chunk's stored base of the version (a retired version: never generated again)
+        ChunkPlacement stored;
+        if (storedPlacementOf(space, chunk, placementVersion, stored)) return stored;
+        if (!space.retirement.callable(placementVersion))
+            SAIGA_EXIT_ERROR("chunk (" + std::to_string(chunk.space) + ", " + std::to_string(chunk.x) + ", " +
+                             std::to_string(chunk.z) + ") needs placement version " + std::to_string(placementVersion) +
+                             " of generator '" + space.generatorName +
+                             "', which this build no longer generates: open the world once with a build that stores "
+                             "it");
         // In a job the base of a running generation of the same chunk is waited for (S24: the residency's job)
         std::shared_ptr<const ChunkBase> base = generateBase(cache, space, chunk, inJob);
         return generateChunkPlacement(chunkInputsOf(space), *base, placementVersion,
@@ -506,6 +554,7 @@ ChunkInputs chunkInputsOf(const SpaceGeneration& s)
     in.space         = s.id;
     in.sites         = &s.siteContent;
     in.openWorld     = s.openWorld;
+    in.callableFrom  = s.retirement.callableFrom;
     return in;
 }
 
@@ -643,7 +692,8 @@ void submitFarBlocks(StreamingPool& pool, std::shared_ptr<const SpaceGeneration>
                      std::shared_ptr<ContentCache> cache, std::shared_ptr<FarCache> disk, const RegionId& node,
                      std::shared_ptr<const std::vector<uint16_t>> versions, uint64_t key,
                      std::shared_ptr<const FarBase> parent, int priority, std::shared_ptr<FarBuildRequest> request,
-                     std::function<void(std::shared_ptr<const FarBase>)> done, std::function<void()> hook)
+                     std::function<void(std::shared_ptr<const FarBase>)> done, std::function<void()> hook,
+                     std::shared_ptr<const FarRetiredBases> retired)
 {
     const int32_t size = space->settings.sizeChunks;
     if (parent && !FarBaseBuilder::parentUsable(*parent, node, *versions, size)) parent = nullptr;
@@ -663,7 +713,7 @@ void submitFarBlocks(StreamingPool& pool, std::shared_ptr<const SpaceGeneration>
                     if (cancelled || request->cancelled) return;
                     const auto start = std::chrono::steady_clock::now();
                     FarBaseBuilder::Block block =
-                        FarBaseBuilder::buildBlock(*space, node, *versions, parent.get(), x, z);
+                        FarBaseBuilder::buildBlock(*space, node, *versions, parent.get(), x, z, retired.get());
                     const double ms =
                         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
                     bool last = false;
@@ -708,17 +758,18 @@ std::shared_ptr<FarBuildRequest> ContentSource::requestFarBase(StreamingPool& po
                                                                std::shared_ptr<const FarBase> parent,
                                                                std::shared_ptr<FarCache> disk, int priority,
                                                                std::function<void(std::shared_ptr<const FarBase>)> done,
-                                                               std::function<void()> hook) const
+                                                               std::function<void()> hook,
+                                                               std::shared_ptr<const FarRetiredBases> retired) const
 {
     auto request                                 = std::make_shared<FarBuildRequest>();
     std::shared_ptr<const SpaceGeneration> space = sp;
     std::shared_ptr<ContentCache> c              = cache;
     auto versions      = std::make_shared<const std::vector<uint16_t>>(expandVersionRuns(runs));
-    const uint64_t key = FarBaseBuilder::key(*space, node, runs, farHash);
+    const uint64_t key = FarBaseBuilder::key(*space, node, runs, farHash, retired.get());
     if (!disk || !disk->enabled())
     {
         submitFarBlocks(pool, space, c, nullptr, node, versions, key, std::move(parent), priority, request,
-                        std::move(done), std::move(hook));
+                        std::move(done), std::move(hook), std::move(retired));
         return request;
     }
     // The disk first: a hit delivers, a miss submits the blocks from the completion (main thread)
@@ -746,7 +797,8 @@ std::shared_ptr<FarBuildRequest> ContentSource::requestFarBase(StreamingPool& po
                 if (done) done(r);
                 return;
             }
-            submitFarBlocks(*poolPtr, space, c, disk, node, versions, key, parent, priority, request, done, hook);
+            submitFarBlocks(*poolPtr, space, c, disk, node, versions, key, parent, priority, request, done, hook,
+                                 retired);
         });
     std::lock_guard<std::mutex> lock(request->mutex);
     request->jobs.push_back(id);

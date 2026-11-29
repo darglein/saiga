@@ -18,6 +18,7 @@
 #include "saiga/engine/components/RenderPose.h"
 #include "saiga/engine/content/ChunkRecords.h"
 #include "saiga/engine/content/GenerationPipeline.h"
+#include "saiga/engine/content/StoredBases.h"
 #include "saiga/engine/core/Hash.h"
 #include "saiga/engine/core/Log.h"
 #include "saiga/engine/gameplay/Behaviour.h"
@@ -718,6 +719,9 @@ bool Replication::adoptGeneration(const GenerationInfo& host, std::string& error
         // E11: the plans of the host's pins (phase A and B), with this client's space table
         GenerationPlans plans = GenerationPipeline::build(w.generationSetup, pins, w.pipeline->cache());
         if (!plans.ok()) return (error = "the plans of the host's generator versions: " + plans.error, false);
+        // S27d: the host's current versions are not retired here
+        const std::string retired = GenerationPipeline::checkRetirement(plans);
+        if (!retired.empty()) return (error = retired, false);
         const std::string entities = GenerationPipeline::validateEntities(w, plans);
         if (!entities.empty()) return (error = entities, false);
         bool sameTable = plans.spaces.size() == cur.spaces.size();
@@ -2492,6 +2496,8 @@ void Replication::clearReplicatedChunkState()
     w.reserveTerrainChange(cleared.size());
     st.clear();
     records.clear();
+    // S27d: the received stored bases stay (queued jobs may read them; a base of another pin is ignored by its readers,
+    // generatePlacement and FarBaseBuilder; S27 review)
     for (const ChunkId& c : cleared) w.onTerrainChanged(c.space, chunkBox(st, c));
     for (const ChunkId& c : clearedRecords) w.onRecordChanged(c);
 }

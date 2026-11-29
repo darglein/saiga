@@ -8,6 +8,9 @@
 
 #include "saiga/engine/content/ChunkRecords.h"
 #include "saiga/engine/content/GenerationPipeline.h"
+#include "saiga/engine/content/StoredBaseCodec.h"
+#include "saiga/engine/content/StoredBaseConversion.h"
+#include "saiga/engine/content/StoredBases.h"
 #include "saiga/engine/net/Replication.h"
 #include "saiga/engine/terrain/TerrainEditStore.h"
 #include "saiga/engine/world/World.h"
@@ -205,7 +208,7 @@ std::vector<ChunkId> HostChunkSubscriptions::chunksWithState(const World& world,
     return out;
 }
 
-void HostChunkSubscriptions::snapshotOf(const World& world, uint32_t epoch, uint32_t ticket, const ChunkId& chunk,
+bool HostChunkSubscriptions::snapshotOf(const World& world, uint32_t epoch, uint32_t ticket, const ChunkId& chunk,
                                         ChunkSnapshotMessage& out)
 {
     out                        = ChunkSnapshotMessage();
@@ -227,7 +230,18 @@ void HostChunkSubscriptions::snapshotOf(const World& world, uint32_t epoch, uint
             out.hasRecord        = true;
             out.placementVersion = r->placementVersion;
             out.keys             = r->tombstones;
+            // S27d (H16): a retired version's stored base (a client never generates it)
+            if (world.generation().space(chunk.space).retirement.retired(r->placementVersion))
+            {
+                std::optional<StoredBase> b = world.storedBases().find(chunk);
+                if (!b || b->version != r->placementVersion) return false;
+                std::string error;
+                const bool ok = storedBaseRaw(b->frame->data(), b->frame->size(), out.storedBase, error);
+                SAIGA_ASSERT(ok, error);
+                out.hasBase = true;
+            }
         }
+    return true;
 }
 
 size_t HostChunkSubscriptions::serve(uint32_t epoch)
@@ -254,6 +268,7 @@ size_t HostChunkSubscriptions::serve(uint32_t epoch)
     size_t total        = 0;
     walked              = 0;
     served.clear();
+    deferred.clear();
     // The (peer, chunk) pairs served in this call (a set: the queue can hold thousands of entries per step)
     std::set<std::pair<uint8_t, ChunkId>> servedPairs;
     ChunkSnapshotMessage snapshot;
@@ -267,7 +282,13 @@ size_t HostChunkSubscriptions::serve(uint32_t epoch)
         auto qt = pt->second.queued.find(chunk);
         if (qt == pt->second.queued.end()) continue;
         if (servedPairs.count({peer, chunk})) continue;
-        snapshotOf(w, epoch, qt->second, chunk, snapshot);
+        if (!snapshotOf(w, epoch, qt->second, chunk, snapshot))
+        {
+            // S27d: converted on demand; the entry goes to the queue's end (commit) and keeps its ticket
+            w.storedBaseConversionForUpdate().requestNow(chunk);
+            deferred.push_back({peer, chunk});
+            continue;
+        }
         bytes.clear();
         encodeChunkSnapshot(snapshot, bytes);
         // A snapshot that would exceed the budget waits for the next step (it stays outside the walked prefix); the
@@ -278,6 +299,7 @@ size_t HostChunkSubscriptions::serve(uint32_t epoch)
             break;
         }
         servedPairs.insert({peer, chunk});
+        if (snapshot.hasBase) statistics.basesSent++;
         w.sendRaw(peer, MessageId(EngineMessage::ChunkSnapshot), bytes.data(), bytes.size());
         total += bytes.size();
         served.push_back({{peer, chunk}, qt->second});
@@ -289,6 +311,12 @@ size_t HostChunkSubscriptions::serve(uint32_t epoch)
 void HostChunkSubscriptions::commit()
 {
     for (size_t i = 0; i < walked && !queue.empty(); ++i) queue.pop_front();
+    for (const auto& d : deferred)
+    {
+        statistics.deferredForBase++;
+        queue.push_back(d);
+    }
+    deferred.clear();
     for (const auto& s : served)
     {
         auto pt = table.find(s.first.first);
@@ -312,6 +340,7 @@ void HostChunkSubscriptions::commit()
     indexesStaged = 0;
     served.clear();
     indexed.clear();
+    deferred.clear();
 }
 
 void HostChunkSubscriptions::abort()
@@ -321,6 +350,7 @@ void HostChunkSubscriptions::abort()
     indexesStaged = 0;
     served.clear();
     indexed.clear();
+    deferred.clear();
 }
 
 void HostChunkSubscriptions::clear()

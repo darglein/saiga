@@ -28,7 +28,8 @@ JoinRequest joinRequestOf(const World& w)
         g.name    = e->generator->name();
         g.version = e->generator->version();
         for (const GeneratorSlot& s : e->slots) g.slots.push_back(s.name);
-        g.farHash = e->farHash;
+        g.farHash    = e->farHash;
+        g.storeBelow = e->retirement.storeBelow;
         r.generators.push_back(std::move(g));
     }
     return r;
@@ -97,6 +98,12 @@ std::optional<std::pair<JoinRejectReason, std::string>> checkJoinRequest(const W
         if (r.generators[i].version == hostGens[i]->generator->version() &&
             r.generators[i].slots.size() == slots.size() && r.generators[i].farHash != hostGens[i]->farHash)
             return Result{JoinRejectReason::Generators, "generators: far thinning of generator " + name + " differs"};
+        // S27d (H16): the same retired versions (a client never generates them; it receives their stored bases)
+        if (r.generators[i].storeBelow != hostGens[i]->retirement.storeBelow)
+            return Result{JoinRejectReason::Generators,
+                          "generators: " + name + " retires the placement versions below " +
+                              std::to_string(hostGens[i]->retirement.storeBelow) + " on the host, below " +
+                              std::to_string(r.generators[i].storeBelow) + " on this client"};
     }
     return std::nullopt;
 }
@@ -132,6 +139,12 @@ bool adoptablePins(const World& client, const GenerationInfo& host, GenerationPi
         // S27b (H4): the thinning of the host's versions with the host's slots
         if (farThinningRangeHash(*gens[i]->generator, uint32_t(h.slots.size()), h.pinned, h.current) != h.farHash)
             return (error = "far thinning of generator " + name + " differs", false);
+        // S27d: the same retired versions
+        if (h.storeBelow != gens[i]->retirement.storeBelow)
+            return (error = "generator " + name + ": the host retires the placement versions below " +
+                            std::to_string(h.storeBelow) + ", this client below " +
+                            std::to_string(gens[i]->retirement.storeBelow),
+                    false);
         pins.pinned[name]  = h.pinned;
         pins.current[name] = h.current;
     }
