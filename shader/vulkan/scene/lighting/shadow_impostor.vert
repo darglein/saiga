@@ -72,7 +72,14 @@ void main()
     // S27f: the card moved by the fragment shader's bias (away from the light, as the surface), so the reconstructed
     // depth (never in front of the card) is >= the card's: the fragment shader declares depth_greater and keeps early
     // depth (the impostor casters' pipelines have no rasterizer depth bias)
-    gl_Position   = pc.viewProj * vec4(p - normalize(lighting.shadowFitLight.xyz) * pc.bias, 1.0);
+    float back = pc.bias;
+#ifdef IMPOSTOR_CARD
+    // S27f, the cheap caster: the card's depth is the caster's; the card (at the front of the sphere) moved back to the
+    // sphere's centre plane, the boundary of a round canopy's lit half (at the front, the impostor's lit faces behind it
+    // were shadowed by its own card)
+    back += meshes[mi].sphere.w * inst.scale;
+#endif
+    gl_Position   = pc.viewProj * vec4(p - normalize(lighting.shadowFitLight.xyz) * back, 1.0);
     gl_Position.z = max(gl_Position.z, 0.0);
 #endif
 }

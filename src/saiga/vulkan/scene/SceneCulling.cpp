@@ -846,7 +846,8 @@ bool SceneCulling::impostorsReady() const
 }
 
 uint32_t SceneCulling::recordShadow(vk::CommandBuffer cmd, uint32_t frameIndex, uint32_t view, const mat4& viewProj,
-                                    float alpha, ShadowPipelineTable& table, float slopeBias, float impostorBias)
+                                    float alpha, ShadowPipelineTable& table, float slopeBias, float impostorBias,
+                                    bool cardImpostors)
 {
     Frame& f = frames[frameIndex];
     if (!f.culled || view >= f.viewCount) return 0;
@@ -858,7 +859,7 @@ uint32_t SceneCulling::recordShadow(vk::CommandBuffer cmd, uint32_t frameIndex, 
         const bool impostor = c == impostorOctahedralClass || c == impostorBillboardClass;
         if (impostor && !impostorsReady()) continue;
         if (!table.bind(cmd, c, f.set, lightingSet->shadowSet(frameIndex), viewProj, alpha, slopeBias,
-                        impostor ? impostorAtlas->set(frameIndex) : vk::DescriptorSet(), impostorBias))
+                        impostor ? impostorAtlas->set(frameIndex) : vk::DescriptorSet(), impostorBias, cardImpostors))
             continue;
         calls += drawRange(cmd, frameIndex, c, view);
     }

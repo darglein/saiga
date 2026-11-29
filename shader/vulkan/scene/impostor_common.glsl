@@ -226,6 +226,38 @@ bool impostorInShell(uint mi, uint k, vec3 h, vec3 X, vec3 Y, vec3 d, float R, f
     return height <= depth && height >= -depth;
 }
 
+// S27f: the cheap caster's coverage: the ray against frame k's plane through the centre, its uv, one coverage fetch (no
+// parallax step, no other frame; the card's own depth is the caster's). Gradients taken in uniform control flow
+float impostorCardCoverage(uint mi, vec3 o, vec3 w, uint k)
+{
+    vec3 c  = meshes[mi].sphere.xyz;
+    float R = meshes[mi].sphere.w;
+    vec3 d  = impostorFrameDirection(mi, k);
+    vec3 X, Y;
+    impostorFrameBasis(d, X, Y);
+    float t           = dot(c - o, d) / min(dot(w, d), -1e-4);
+    vec3 h            = o + t * w - c;
+    vec2 uv           = vec2(dot(h, X), dot(h, Y)) / (2.0 * R) + 0.5;
+    vec2 gx           = dFdx(uv) * meshes[mi].padding.w;
+    vec2 gy           = dFdy(uv) * meshes[mi].padding.w;
+    if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return 0.0;
+    // The mip limited to frames of at least 4 texels and the inset of the selected mip, as impostorReconstruct (a
+    // coarser mip blends the neighbouring frames: the far cascade's texels cover whole frames)
+    float texels      = float(textureSize(impostorAlbedo, 0).x);
+    float frameTexels = max(meshes[mi].padding.w * texels, 1.0);
+    float maxLod      = max(log2(frameTexels) - 2.0, 0.0);
+    float lod         = log2(max(max(length(gx), length(gy)) * texels, 1e-8));
+    if (lod > maxLod)
+    {
+        float sc = exp2(maxLod - lod);
+        gx *= sc;
+        gy *= sc;
+        lod = maxLod;
+    }
+    float inset = 0.5 * exp2(max(lod, 0.0)) / frameTexels;
+    return textureGrad(impostorAlbedo, impostorLayerUv(mi, k, uv, inset), gx, gy).a;
+}
+
 // Per frame a: the ray against the frame plane through the centre (t_a, uv_a), the baked depth there, one parallax step
 // t'_a = t_a + depth R / dot(w, d_a) (dot(w, d_a) < 0 clamped to <= -0.25: a positive height moves the point towards
 // the viewer), the frame's values at uv'_a with the screen gradients of uv_a (explicit: uv'_a depends on a texture

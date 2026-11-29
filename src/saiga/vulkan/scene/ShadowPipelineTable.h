@@ -63,9 +63,11 @@ class SAIGA_VULKAN_API ShadowPipelineTable
     // interpolation) and the slope bias; false without an entry
     // S27c: impostorSet the set 2 of an entry with impostorSet (the impostor atlas), impostorBias the depth offset of
     // the impostor casters along the light (m; the push constant's pad0)
+    // S27f: card, for an impostor class, the cheap variant (IMPOSTOR_CARD: the dominant frame's coverage tested on the
+    // light-facing card, its own depth: one fetch, early depth); ignored for other classes
     bool bind(vk::CommandBuffer cmd, int klass, vk::DescriptorSet sceneSet, vk::DescriptorSet shadowSet,
               const mat4& viewProj, float alpha, float slopeBias, vk::DescriptorSet impostorSet = {},
-              float impostorBias = 0);
+              float impostorBias = 0, bool card = false);
     // S36b: the atlas variant (the linear depth distance / range; light: xyz camera-relative, w 1 / range)
     bool bindAtlas(vk::CommandBuffer cmd, int klass, vk::DescriptorSet sceneSet, vk::DescriptorSet shadowSet,
                    const mat4& viewProj, float alpha, const vec4& light, vk::DescriptorSet impostorSet = {});
@@ -74,9 +76,15 @@ class SAIGA_VULKAN_API ShadowPipelineTable
    private:
     VulkanBase* base = nullptr;
     std::array<std::optional<Entry>, pipelineClassCount> entries;
-    std::array<std::unique_ptr<Pipeline>, pipelineClassCount> pipelines, atlasPipelines;
+    std::array<std::unique_ptr<Pipeline>, pipelineClassCount> pipelines, atlasPipelines, cardPipelines;
     uint64_t creations = 0;
-    void createVariant(int klass, bool atlas);
+    enum class Variant
+    {
+        Cascade,
+        Atlas,
+        Card
+    };
+    void createVariant(int klass, Variant v);
 };
 
 }  // namespace Vulkan

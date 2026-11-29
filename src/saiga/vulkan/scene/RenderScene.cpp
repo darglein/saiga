@@ -725,8 +725,10 @@ void SceneFrameRenderer::render(const FrameInfo& frame)
             cmd.setScissor(0, info.renderArea);
             const ShadowView& v = s.shadowViews[size_t(c)];
             // S27c: the impostor casters' depth offset (impostorShadowBias texels of the cascade)
+            // S27f: the cheap card casters of the impostors from cheapImpostorCastersFrom on
             s.culling->recordShadow(cmd, frame.frameIndex, uint32_t(c) + 1, v.viewProj, camera.alpha, *s.shadowTable,
-                                    slopeBias, s.params.impostorShadowBias * lighting.cascadeParams[size_t(c)](0));
+                                    slopeBias, s.params.impostorShadowBias * lighting.cascadeParams[size_t(c)](0),
+                                    c >= s.params.lighting.cheapImpostorCastersFrom);
             subBegin(cascadeSections[c][1], cmd);
             if (s.params.lighting.terrainCastsInCascades)
                 s.terrain->renderShadow(cmd, frame.frameIndex, size_t(c), v.viewProj, slopeBias, proto);

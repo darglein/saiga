@@ -107,9 +107,11 @@ class SAIGA_VULKAN_API SceneCulling
     // S36a2: inside a cascade's depth pass, the casters of view (1..) with the classes' shadow pipelines (a class
     // without an entry casts nothing; the PrototypeFoliage class only with the foliage texture); returns the number of
     // indirect draw calls
-    // impostorBias (S27c): the depth offset of the impostor casters along the light (m)
+    // impostorBias (S27c): the depth offset of the impostor casters along the light (m); S27f: cardImpostors, the
+    // impostor casters' cheap card variant (ShadowPipelineTable::bind)
     uint32_t recordShadow(vk::CommandBuffer cmd, uint32_t frameIndex, uint32_t view, const mat4& viewProj, float alpha,
-                          ShadowPipelineTable& table, float slopeBias, float impostorBias = 0);
+                          ShadowPipelineTable& table, float slopeBias, float impostorBias = 0,
+                          bool cardImpostors = false);
     // S36b: inside an atlas face's pass (D16), the casters of view with the classes' atlas pipelines (the linear depth;
     // light: xyz camera-relative, w 1 / range)
     uint32_t recordAtlas(vk::CommandBuffer cmd, uint32_t frameIndex, uint32_t view, const mat4& viewProj, float alpha,

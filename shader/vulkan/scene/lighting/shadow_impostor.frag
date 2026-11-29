@@ -34,7 +34,7 @@ layout(location = 3) flat in vec4 inOriginScale;
 layout(location = 4) flat in uvec3 inFrames;
 layout(location = 5) flat in vec3 inWeights;
 layout(location = 6) flat in vec3 inViewObject;
-#ifndef ATLAS_DEPTH
+#if !defined(ATLAS_DEPTH) && !defined(IMPOSTOR_CARD)
 // S27f: the reconstructed depth is never in front of the card (the vertex shader biases the card like the surface)
 layout(depth_greater) out float gl_FragDepth;
 #endif
@@ -52,6 +52,12 @@ void main()
     vec3 o = rotateQuatInverse(inRotation, inCardPos - inOriginScale.xyz) / scale;
     vec3 w = rotateQuatInverse(inRotation, -L);
 #endif
+#ifdef IMPOSTOR_CARD
+    // S27f: the cheap caster: the dominant frame's coverage on the card, the card's own depth (no gl_FragDepth: early
+    // depth)
+    uint a = inWeights.x >= inWeights.y ? (inWeights.x >= inWeights.z ? 0u : 2u) : (inWeights.y >= inWeights.z ? 1u : 2u);
+    if (impostorCardCoverage(mi, o, w, inFrames[a]) < 0.5) discard;
+#else
     ImpostorSurface s;
     if (!impostorReconstruct(mi, o, w, inFrames, inWeights, inViewObject, s) || s.coverage < 0.5) discard;
     vec3 p = inOriginScale.xyz + rotateQuat(inRotation, (o + s.t * w) * scale);
@@ -61,5 +67,6 @@ void main()
     vec4 clip    = pc.viewProj * vec4(p - L * pc.bias, 1.0);
     // Never in front of the (biased) card: max with its depth keeps the depth_greater promise (rounding only)
     gl_FragDepth = clamp(max(max(clip.z / clip.w, 0.0), gl_FragCoord.z), 0.0, 1.0);
+#endif
 #endif
 }

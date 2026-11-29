@@ -361,6 +361,7 @@ const std::vector<LightingKey>& lightingKeys()
         k.push_back(floatKey("normal_offset_texels", true, 0, 20, pf(&P::normalOffsetTexels)));
         k.push_back(floatKey("cascade_blend", true, 0, 0.5, pf(&P::cascadeBlend)));
         k.push_back(intKey("shadow_lod_bias", true, 0, 3, pi(&P::shadowLodBias)));
+        k.push_back(intKey("cheap_impostor_casters_from", true, 0, 4, pi(&P::cheapImpostorCastersFrom)));
         k.push_back(floatKey("small_caster_texels", true, 0, 100, pf(&P::smallCasterTexels)));
         k.push_back(floatKey("max_caster_height", true, 0, 10000, pf(&P::maxCasterHeight)));
         k.push_back(floatKey("min_shadow_elevation_deg", true, 0.5, 45, pf(&P::minShadowElevationDeg)));

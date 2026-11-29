@@ -242,3 +242,27 @@ ctest passes on lavapipe.
 The remaining cost is the impostor shader (reconstruction and shading of up to a million few-pixel cards) and, at a
 low sun, the alpha-tested casters of cascades 0-2. These are Tier 2's targets: small-impostor simplification, coarser
 far casters, and the 4-tap PCF.
+
+### Tier 2, first item: cheap impostor casters (switchable)
+
+`LightingParameters::cheapImpostorCastersFrom` (environment file `cheapImpostorCastersFrom`, `set_lighting`
+`cheap_impostor_casters_from`, the Lighting tab's Cascades section "cheap impostor casters"; 0..4, default 4 = off):
+from that cascade on, impostor casters draw the card variant of `shadow_impostor` (`IMPOSTOR_CARD`, a third pipeline
+set of `ShadowPipelineTable`). It discards by the coverage of the dominant frame only. It does not reconstruct the
+surface or write `gl_FragDepth`, so the pass keeps early depth. The card's depth is the bounding sphere's centre
+plane, which is the boundary of a round canopy's lit half. At the sphere's front, the card shadowed the impostor's own
+lit faces: in the test tower's case 1448 pixels instead of 403. The atlas faces keep the full caster.
+
+The flight demo at 16:00, paused (1920 x 1080, RTX 5080 Laptop, means over 300 frames):
+
+| from cascade | GPU | `shadow` | c0 / c1 / c2 / c3 |
+|---|---|---|---|
+| 4 (off) | 6.03 | 2.42 | 0.88 / 0.48 / 0.68 / 0.38 |
+| 3 | 5.79 | 2.19 | 0.88 / 0.48 / 0.68 / 0.15 |
+| 2 | 5.33 | 1.73 | 0.88 / 0.48 / 0.23 / 0.15 |
+| 1 | 5.00 | 1.42 | 0.87 / 0.17 / 0.23 / 0.15 |
+| 0 | 4.33 | 0.79 | 0.25 / 0.17 / 0.22 / 0.15 |
+
+Image difference from the full casters (0 vs 4, the same frame): a mean of 0.57/255. 1.8 % of the pixels differ by
+more than 8/255 and 0.5 % by more than 16/255, scattered over the near forest's shadow edges. The far part shows no
+visible difference. New test: `ImpostorShadows.CheapCasterInFarCascade`.
