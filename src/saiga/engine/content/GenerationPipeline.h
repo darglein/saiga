@@ -139,7 +139,8 @@ class SAIGA_ENGINE_API ContentSource
     // S27a (H7, H8, H9): the far base of a node on the pool: the far cache file (disk set and enabled), else built
     // from the parent's base (null or unusable: directly) in one job per 4 x 4-chunk block, the last assembling it,
     // inserting it into the ContentCache and writing the file; done(base) runs at the pool's drain on the main thread
-    // (never after cancel; a null base: the build threw nothing but was cancelled). hook (tests) runs in every job
+    // with the non-null base on success and is never called after a cancel (the caller drops its own pending state).
+    // hook (tests) runs in every job
     std::shared_ptr<FarBuildRequest> requestFarBase(StreamingPool& pool, const RegionId& node,
                                                     const std::vector<VersionRun>& runs, uint64_t farHash,
                                                     std::shared_ptr<const FarBase> parent,

@@ -593,6 +593,7 @@ void FarContentSystem::terrainChanged(SpaceId s, const SampleRect& box)
         const int64_t i0 = int64_t(c.x0) * S - grow, i1 = int64_t(c.x0 + c.nx) * S + grow;
         const int64_t k0 = int64_t(c.z0) * S - grow, k1 = int64_t(c.z0 + c.nz) * S + grow;
         if (box.i1 < i0 || box.i0 > i1 || box.k1 < k0 || box.k0 > k1) continue;
+        n.resnapCursor = 0;
         if (n.dirty.empty())
             n.dirty.push_back(box);
         else
@@ -617,8 +618,7 @@ void FarContentSystem::drainResnaps(bool all)
     {
         if (n.dirty.empty() || n.stale) continue;
         if (budget <= 0) break;
-        const SampleRect box = n.dirty.front();
-        n.dirty.clear();
+        const SampleRect box     = n.dirty.front();
         const FarSummary summary = deriveFarSummary(w, id);
         const int64_t cell       = int64_t(t.baseSpacing) * 256;
         const int64_t grow       = int64_t(farDeltaStep(t.baseSpacing, id.level)) * 256;
@@ -626,8 +626,12 @@ void FarContentSystem::drainResnaps(bool all)
         const int64_t z0 = box.k0 * cell - grow, z1 = box.k1 * cell + grow;
         const FarBase& b = *n.base;
         std::vector<std::pair<uint32_t, uint32_t>> ranges(n.sets.size(), {UINT32_MAX, 0});
-        for (int32_t k = 0; k < b.chunkCount(); ++k)
+        // The budget counts instances (CodeRabbit #97: it was checked per node only); an unfinished node keeps its
+        // area and resumes at the cursor in the next update
+        bool finished = true;
+        for (int32_t k = 0; k < b.chunkCount() && finished; ++k)
         {
+            if (b.chunkFirst[size_t(k) + 1] <= n.resnapCursor) continue;
             const Chunk& ch = n.chunks[size_t(k)];
             if (ch.set < 0 || ch.tier == 0) continue;
             const ChunkId c = b.chunk(k);
@@ -635,12 +639,18 @@ void FarContentSystem::drainResnaps(bool all)
                 int64_t(c.z) * 65536 > z1)
                 continue;
             Set& s = n.sets[size_t(ch.set)];
-            for (uint32_t i = b.chunkFirst[size_t(k)]; i < b.chunkFirst[size_t(k) + 1]; ++i)
+            for (uint32_t i = std::max(b.chunkFirst[size_t(k)], n.resnapCursor); i < b.chunkFirst[size_t(k) + 1]; ++i)
             {
                 const TierOneInstance& ti = b.instances[i];
                 if (!(slots[ti.key.generatorSlot].flags & ReSnapOnEdit)) continue;
                 const int64_t gx = int64_t(c.x) * 65536 + ti.x, gz = int64_t(c.z) * 65536 + ti.z;
                 if (gx < x0 || gx > x1 || gz < z0 || gz > z1) continue;
+                if (budget <= 0)
+                {
+                    n.resnapCursor = i;
+                    finished       = false;
+                    break;
+                }
                 budget--;
                 const uint32_t pos      = ch.first + (i - b.chunkFirst[size_t(k)]);
                 const bool dead         = std::binary_search(ch.applied.begin(), ch.applied.end(), ti.key);
@@ -660,6 +670,11 @@ void FarContentSystem::drainResnaps(bool all)
                 std::vector<StaticInstance>(s.current.begin() + std::ptrdiff_t(ranges[si].first),
                                             s.current.begin() + std::ptrdiff_t(ranges[si].second + 1)));
             statistics.resnapped += ranges[si].second - ranges[si].first + 1;
+        }
+        if (finished)
+        {
+            n.dirty.clear();
+            n.resnapCursor = 0;
         }
     }
 }
@@ -686,17 +701,25 @@ void FarContentSystem::swap(bool complete)
     size_t budget = complete ? std::numeric_limits<size_t>::max() : config.installBytesPerUpdate;
     bool any      = false;
     bool late     = false;
-    auto cost     = [&](const std::vector<RegionId>& ids)
+    // The instances an install submits: the base's tier-1 instances and the plan's static parts of its chunks
+    // (CodeRabbit #97: the budgets and the cap counted only the tier-1 instances)
+    auto nodeInstances = [&](const RegionId& id)
+    {
+        const FarBase& base = *built.at(id).base;
+        uint64_t c          = base.instances.size();
+        for (int32_t k = 0; k < base.chunkCount(); ++k) c += w.generation().staticList(base.chunk(k)).size();
+        return c;
+    };
+    auto cost = [&](const std::vector<RegionId>& ids)
     {
         size_t c = 0;
-        for (const RegionId& id : ids) c += built.at(id).base->instances.size() * sizeof(StaticInstance);
+        for (const RegionId& id : ids) c += size_t(nodeInstances(id)) * sizeof(StaticInstance);
         return c;
     };
     auto allowed = [&](size_t c) { return complete || !any || c <= budget; };
     // The resident cap (H6): a swap that adds instances must stay below effectiveCap (the sink's device limit), else
     // the replaced node stays (a refinement) or the area stays empty (a new area, nearest first); a refused desired
-    // node counts as done for allInstalled. The instances of a built node: its base's tier-1 instances (the static
-    // parts are in the cap's margin)
+    // node counts as done for allInstalled (also a refused rebuild: its stale node is the best content within the cap)
     uint64_t resident = 0;
     for (const auto& kv : nodes) resident += kv.second.instances;
     const uint64_t cap = effectiveCap();
@@ -704,7 +727,7 @@ void FarContentSystem::swap(bool complete)
     auto builtInstances = [&](const std::vector<RegionId>& ids)
     {
         uint64_t c = 0;
-        for (const RegionId& id : ids) c += built.at(id).base->instances.size();
+        for (const RegionId& id : ids) c += nodeInstances(id);
         return c;
     };
     auto fits = [&](uint64_t removed, uint64_t added, const std::vector<RegionId>& ids)
@@ -871,6 +894,13 @@ bool FarContentSystem::viewUpdate(SpaceId s, const Vec3& camera, bool complete, 
     {
         update(s, camera, false);
         return true;
+    }
+    // Past the deadline: a budgeted update only (CodeRabbit #97: the complete update requested and installed every
+    // missing node before the deadline was checked); an already complete view still succeeds
+    if (nowSeconds() >= deadline)
+    {
+        update(s, camera, false);
+        return allInstalled();
     }
     update(s, camera, true);
     StreamingPool& pool = w.terrain().streamingPool();

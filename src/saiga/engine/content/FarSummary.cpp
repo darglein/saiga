@@ -138,10 +138,18 @@ int32_t farDeltaAt(const FarSummary& summary, const FarChunkState& state, int32_
     const int32_t M  = summary.samples;
     const auto& d    = state.deltas;
     const size_t i00 = size_t(j) * size_t(M) + size_t(i);
-    // Deltas lie within twice the height limit; the surface rule takes them as heights (both within its bounds)
-    auto clampH = [](int32_t v) { return clampTerrainHeight(v); };
-    return terrainSurfaceUnits(clampH(d[i00]), clampH(d[i00 + 1]), clampH(d[i00 + size_t(M)]),
-                               clampH(d[i00 + size_t(M) + 1]), fx, fz, fracBits);
+    // Deltas lie within twice the height limit; the surface rule takes heights within it. A delta beyond the limit
+    // (CodeRabbit #97: it was clamped, a +16384 m edit moved an instance by +8192 m) is interpolated as two halves
+    // within the limit; deltas within it keep the exact single rule. The caller clamps the final height
+    const int32_t a = d[i00], b = d[i00 + 1], c = d[i00 + size_t(M)], e = d[i00 + size_t(M) + 1];
+    auto inside = [](int32_t v) { return v >= -kTerrainHeightLimit && v <= kTerrainHeightLimit; };
+    if (inside(a) && inside(b) && inside(c) && inside(e)) return terrainSurfaceUnits(a, b, c, e, fx, fz, fracBits);
+    auto half         = [](int32_t v) { return v / 2; };
+    auto rest         = [](int32_t v) { return v - v / 2; };
+    const int64_t sum = int64_t(terrainSurfaceUnits(half(a), half(b), half(c), half(e), fx, fz, fracBits)) +
+                        int64_t(terrainSurfaceUnits(rest(a), rest(b), rest(c), rest(e), fx, fz, fracBits));
+    return int32_t(
+        std::min<int64_t>(std::max<int64_t>(sum, -2 * int64_t(kTerrainHeightLimit)), 2 * int64_t(kTerrainHeightLimit)));
 }
 
 }  // namespace Engine

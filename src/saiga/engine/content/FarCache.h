@@ -9,11 +9,11 @@
 // <generator>/<pinned>/<planHash as 16 hex digits>/<space>/<level>/<x>.<z>.sgfar under the directory, written as a
 // unique temporary file (".<pid>.<counter>.tmp") and renamed. A file with a wrong magic, format, key or checksum is a
 // miss (counted, logged once); the caller regenerates and overwrites it. Each plan directory holds the stamp file
-// last_used (a u64 counter of world creations); openWorld stamps the world's plan directories and removes other plan
-// directories, lowest stamp first, while the cache exceeds maxBytes. IO goes through SaveFileSystem (tests: a
-// MemorySaveFileSystem), serialised by one mutex (SaveFileSystem is not specified as thread safe); read and write run
-// in the far pool jobs. Without a directory and file system the cache is off (memory only: the ContentCache's far
-// entries).
+// last_used (a u64 counter of world creations; a directory without it is not a plan); openWorld stamps the world's plan
+// directories and removes other plan directories, lowest stamp first, while the cache exceeds maxBytes. IO goes through
+// SaveFileSystem (tests: a MemorySaveFileSystem), serialised by one mutex (SaveFileSystem is not specified as thread
+// safe); read and write run in the far pool jobs. Without a directory and file system the cache is off (memory only:
+// the ContentCache's far entries).
 //
 // File format 1:
 //   magic "SGFC" (u32), format (u32) = 1, key (u64), chunk count (u32), instance count (u32), payload length (u32),
@@ -68,9 +68,10 @@ class SAIGA_ENGINE_API FarCache
     // The file form of a base (pure)
     static std::vector<uint8_t> encode(const FarBase& base);
     // A file of the node with the expected key (false with the error: magic, format, key, counts, checksum, payload);
-    // versions: per chunk of the node (the key covers them)
+    // versions: per chunk of the node (the key covers them); slotCount: the generator's slots (an instance beyond them
+    // is refused)
     static bool decode(const std::vector<uint8_t>& file, uint64_t key, const RegionId& node, int32_t sizeChunks,
-                       const std::vector<uint16_t>& versions, FarBase& out, std::string& error);
+                       const std::vector<uint16_t>& versions, uint32_t slotCount, FarBase& out, std::string& error);
 
     // A hit (true) or a miss (a missing or invalid file); thread safe
     bool read(const SpaceGeneration& space, const RegionId& node, uint64_t key, const std::vector<uint16_t>& versions,

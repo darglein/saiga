@@ -187,7 +187,9 @@ class SAIGA_ENGINE_API FarContentSystem
         std::vector<Set> sets;
         std::vector<Chunk> chunks;  // per chunk index of the base
         std::vector<SampleRect> dirty;
-        uint64_t instances = 0;
+        // The next base instance of the dirty area's re-snap (the budget stops inside a node; a new edit restarts)
+        uint32_t resnapCursor = 0;
+        uint64_t instances    = 0;
     };
     struct Pending
     {

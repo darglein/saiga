@@ -53,7 +53,8 @@ class SAIGA_ENGINE_API SaveFileSystem
 
     // Reads a whole file
     bool readAll(const std::string& path, std::vector<uint8_t>& out, std::string* error);
-    // S27a (the far cache): removes a directory with everything in it (list and remove; "" empties the root)
+    // S27a (the far cache): removes a directory with everything in it (list and remove; "" empties the root but keeps
+    // its lock file). Symbolic links are removed, never followed (isDirectory is false for a link)
     bool removeTree(const std::string& dir, std::string* error);
 };
 

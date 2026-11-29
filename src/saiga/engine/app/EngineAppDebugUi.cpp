@@ -879,8 +879,9 @@ void EngineApp::farContentSection()
         DebugUiStyle::endProperties();
     }
     // The settings (runtime, not saved): a change selects every node again
-    FarContentSettings settings = f.settings();
-    bool changed                = false;
+    const FarContentSettings before = f.settings();
+    FarContentSettings settings     = before;
+    bool changed                    = false;
     if (DebugUiStyle::beginProperties("##farSettings"))
     {
         DebugUiStyle::property("enabled");
@@ -917,8 +918,23 @@ void EngineApp::farContentSection()
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Draws the installed far nodes' squares, coloured by level");
         DebugUiStyle::endProperties();
     }
-    // Applied between steps (the world's settings)
-    if (changed) queueBetweenSteps([this, settings]() { gameWorld->setFarContentSettings(settings); });
+    // Applied between steps: only the fields this frame's UI changed, onto the settings current then (CodeRabbit #97:
+    // the whole snapshot reverted a change an MCP call made in the poll before the queue ran)
+    if (changed)
+        queueBetweenSteps(
+            [this, before, settings]()
+            {
+                FarContentSettings now = gameWorld->farContent().settings();
+                if (settings.enabled != before.enabled) now.enabled = settings.enabled;
+                if (settings.fullDistance != before.fullDistance) now.fullDistance = settings.fullDistance;
+                if (settings.levelRatio != before.levelRatio) now.levelRatio = settings.levelRatio;
+                if (settings.viewDistance != before.viewDistance) now.viewDistance = settings.viewDistance;
+                if (settings.render.minPixels != before.render.minPixels)
+                    now.render.minPixels = settings.render.minPixels;
+                if (settings.render.compensationStrength != before.render.compensationStrength)
+                    now.render.compensationStrength = settings.render.compensationStrength;
+                gameWorld->setFarContentSettings(now);
+            });
 }
 
 void EngineApp::drawFarNodeBounds()

@@ -138,8 +138,10 @@ void main()
         float c       = farCompensation(farFlags, m.padding.y > 0.5, dOrigin);
         farFadeValue  = farFade(farFlags, dOrigin, m.sphere.w * pose.scale, c);
         farVisible    = farFadeValue > 0.0;
-        farCenter     = placePoint(pose.position, o, rotateQuat(pose.rotation, m.sphere.xyz * (pose.scale * c)));
-        farRadius     = radius * c;
+        // The draw scales the mesh by c * fade (farInstanceScale): the sphere's centre with it (CodeRabbit #97), the
+        // radius by c only (it encloses the faded sphere)
+        farCenter = placePoint(pose.position, o, rotateQuat(pose.rotation, m.sphere.xyz * (pose.scale * c * farFadeValue)));
+        farRadius = radius * c;
     }
 
     uint base = scratchBase[c];

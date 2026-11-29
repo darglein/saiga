@@ -127,7 +127,7 @@ std::vector<uint8_t> FarCache::encode(const FarBase& b)
 }
 
 bool FarCache::decode(const std::vector<uint8_t>& file, uint64_t key, const RegionId& node, int32_t sizeChunks,
-                      const std::vector<uint16_t>& versions, FarBase& out, std::string& error)
+                      const std::vector<uint16_t>& versions, uint32_t slotCount, FarBase& out, std::string& error)
 {
     auto fail = [&](const std::string& e)
     {
@@ -151,8 +151,10 @@ bool FarCache::decode(const std::vector<uint8_t>& file, uint64_t key, const Regi
     std::string e;
     if (!zstdDecompress(file.data() + kFarHeaderSize, payloadLength, payload, e)) return fail(e);
     if (payload.size() != rawLength) return fail("another payload length");
-    // Every instance takes at least 11 bytes
-    if (uint64_t(count) > payload.size()) return fail("too many instances");
+    // A count byte per chunk, every instance at least 13 bytes (CodeRabbit #97: one byte per instance let a malformed
+    // file reserve far more than its payload)
+    if (payload.size() < size_t(n.count()) || uint64_t(count) > (payload.size() - size_t(n.count())) / 13)
+        return fail("too many instances");
     FarBase b;
     b.node     = node;
     b.chunkX0  = n.x0;
@@ -176,6 +178,8 @@ bool FarCache::decode(const std::vector<uint8_t>& file, uint64_t key, const Regi
             TierOneInstance inst;
             inst.key.generatorSlot = r.u8();
             const uint64_t c       = r.varint();
+            // The delta before the sum (an unsigned wrap passed the check after it)
+            if (c >= (uint64_t(1) << 24)) return fail("a counter beyond 2^24");
             auto it                = previous.find(inst.key.generatorSlot);
             const uint64_t counter = it == previous.end() ? c : uint64_t(it->second) + c;
             if (counter >= (uint64_t(1) << 24)) return fail("a counter beyond 2^24");
@@ -183,11 +187,14 @@ bool FarCache::decode(const std::vector<uint8_t>& file, uint64_t key, const Regi
             previous[inst.key.generatorSlot] = inst.key.counter;
             const uint64_t mesh              = r.varint();
             if (mesh > 0xFFFF) return fail("a mesh slot beyond 65535");
-            inst.meshSlot   = uint16_t(mesh);
-            inst.x          = r.u16();
-            inst.z          = r.u16();
-            const int64_t y = previousY + unzigzag(r.varint());
-            if (y > kTerrainHeightLimit || y < -kTerrainHeightLimit) return fail("a height beyond the limit");
+            inst.meshSlot = uint16_t(mesh);
+            inst.x        = r.u16();
+            inst.z        = r.u16();
+            // The delta against the interval before the sum (a signed overflow)
+            const int64_t dy = unzigzag(r.varint());
+            if (dy > kTerrainHeightLimit - previousY || dy < -kTerrainHeightLimit - previousY)
+                return fail("a height beyond the limit");
+            const int64_t y   = previousY + dy;
             inst.y            = int32_t(y);
             previousY         = y;
             inst.yaw          = r.u16();
@@ -195,6 +202,10 @@ bool FarCache::decode(const std::vector<uint8_t>& file, uint64_t key, const Regi
             const uint64_t fl = r.varint();
             if (fl > 0xFFFFFFFFull) return fail("flags beyond 32 bits");
             inst.flags = uint32_t(fl);
+            // In (slot, counter) order within the chunk (the binary searches of the far system), each slot in the
+            // generator's table (CodeRabbit #97: convertTier indexes it)
+            if (i > 0 && !(b.instances.back().key < inst.key)) return fail("the instances are not in key order");
+            if (inst.key.generatorSlot >= slotCount) return fail("a slot beyond the generator's table");
             b.instances.push_back(inst);
         }
     }
@@ -220,7 +231,8 @@ bool FarCache::read(const SpaceGeneration& space, const RegionId& node, uint64_t
         statistics.bytesRead += file.size();
     }
     std::string error;
-    if (!decode(file, key, node, space.settings.sizeChunks, versions, out, error))
+    const uint32_t slots = uint32_t(space.generator->slots().size());
+    if (!decode(file, key, node, space.settings.sizeChunks, versions, slots, out, error))
     {
         std::lock_guard<std::mutex> lock(mutex);
         statistics.misses++;
@@ -323,9 +335,12 @@ void FarCache::openWorld(const std::vector<std::string>& planDirectories)
                 Plan plan;
                 plan.dir = g + "/" + p + "/" + h;
                 if (!fs->isDirectory(plan.dir)) continue;
+                // Only a directory with the cache's stamp is a plan (CodeRabbit #97: anything else at this depth was
+                // counted and could be removed first); it is neither counted nor removed
                 std::vector<uint8_t> stamp;
-                if (fs->exists(plan.dir + "/" + kStampName) &&
-                    fs->readAll(plan.dir + "/" + kStampName, stamp, nullptr) && stamp.size() == 8)
+                if (!fs->exists(plan.dir + "/" + kStampName) ||
+                    !fs->readAll(plan.dir + "/" + kStampName, stamp, nullptr) || stamp.size() != 8)
+                    continue;
                 {
                     WireReader r(stamp.data(), stamp.size());
                     plan.stamp = r.u64();

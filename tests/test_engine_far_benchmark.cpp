@@ -120,8 +120,8 @@ TEST(FarBenchmark, BandsBuildsAndPath)
     const double encodeMs              = nowMs() - t0;
     FarBase decoded;
     std::string error;
-    t0                  = nowMs();
-    const bool ok       = FarCache::decode(file, base.key, n, sp.settings.sizeChunks, base.versions, decoded, error);
+    t0            = nowMs();
+    const bool ok = FarCache::decode(file, base.key, n, sp.settings.sizeChunks, base.versions, 256, decoded, error);
     const double readMs = nowMs() - t0;
     EXPECT_TRUE(ok) << error;
     std::printf(

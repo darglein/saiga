@@ -1917,7 +1917,15 @@ ApiResult WorldApi::farContent(const Json& a)
     {
         double d = out;
         if (!number(key, lo, hi, openLo, d)) return false;
-        out = float(d);
+        // The float must keep the bounds (CodeRabbit #97: 1e-50 became 0 for the open (0, 1] and the setter exited)
+        const float f = float(d);
+        if (!std::isfinite(f) || (openLo ? !(double(f) > lo) : !(double(f) >= lo)) || !(double(f) <= hi))
+        {
+            error = std::string(key) + ": a number in " + (openLo ? "(" : "[") + std::to_string(lo) + ", " +
+                    std::to_string(hi) + "] (as a float)";
+            return false;
+        }
+        out = f;
         return true;
     };
     int64_t nodes = s.nodesPerUpdate, resnaps = s.resnapsPerUpdate, installBytes = int64_t(s.installBytesPerUpdate),

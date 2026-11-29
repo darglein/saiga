@@ -144,6 +144,8 @@ class SAIGA_ENGINE_API ContentCache
     std::map<uint64_t, FarEntry> farBases;
     std::list<uint64_t> farLru;  // most recent first
     size_t farBudgetBytes = size_t(256) << 20;
+    // Evicts the least recently used far bases above the budget (the mutex held)
+    void trimFarLocked();
 };
 
 }  // namespace Engine

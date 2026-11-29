@@ -301,7 +301,13 @@ std::shared_ptr<const FarBase> ContentCache::insertFar(std::shared_ptr<const Far
     statistics.farInserts++;
     std::shared_ptr<const FarBase> result = e.base;
     farBases.emplace(result->key, std::move(e));
-    // Keep at least the newest entry
+    trimFarLocked();
+    return result;
+}
+
+void ContentCache::trimFarLocked()
+{
+    // Keep at least the newest entry (installed nodes hold their own references)
     while (statistics.farBytes > farBudgetBytes && farLru.size() > 1)
     {
         auto old = farBases.find(farLru.back());
@@ -310,13 +316,14 @@ std::shared_ptr<const FarBase> ContentCache::insertFar(std::shared_ptr<const Far
         farLru.pop_back();
         statistics.farEvictions++;
     }
-    return result;
 }
 
 void ContentCache::setFarBudget(size_t bytes)
 {
     std::lock_guard<std::mutex> lock(mutex);
     farBudgetBytes = bytes;
+    // A lower budget trims at once (CodeRabbit #97: only the next insert trimmed)
+    trimFarLocked();
 }
 
 size_t ContentCache::farBudget() const

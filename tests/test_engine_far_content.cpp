@@ -369,7 +369,7 @@ TEST(FarCache, RoundTrip)
     const std::vector<uint8_t> bytes = FarCache::encode(*base);
     FarBase decoded;
     std::string error;
-    ASSERT_TRUE(FarCache::decode(bytes, base->key, base->node, 32, base->versions, decoded, error)) << error;
+    ASSERT_TRUE(FarCache::decode(bytes, base->key, base->node, 32, base->versions, 256, decoded, error)) << error;
     EXPECT_TRUE(sameBase(*base, decoded));
     // Through a file system: the path of the plan and the node, a hit after the write
     FarCacheSetup setup;
@@ -405,11 +405,15 @@ TEST(FarCache, CorruptOrForeignFileIsRegenerated)
     {
         std::vector<uint8_t> bad = bytes;
         bad[at] ^= 0x41;
-        EXPECT_FALSE(FarCache::decode(bad, base->key, base->node, 32, base->versions, out, error)) << at;
+        EXPECT_FALSE(FarCache::decode(bad, base->key, base->node, 32, base->versions, 256, out, error)) << at;
     }
-    EXPECT_FALSE(FarCache::decode(bytes, base->key + 1, base->node, 32, base->versions, out, error));
+    EXPECT_FALSE(FarCache::decode(bytes, base->key + 1, base->node, 32, base->versions, 256, out, error));
     EXPECT_FALSE(FarCache::decode(std::vector<uint8_t>(bytes.begin(), bytes.end() - 3), base->key, base->node, 32,
-                                  base->versions, out, error));
+                                  base->versions, 256, out, error));
+    // Regression (CodeRabbit #97): a slot beyond the generator's table passed and convertTier indexed it
+    ASSERT_FALSE(base->instances.empty());
+    EXPECT_FALSE(FarCache::decode(bytes, base->key, base->node, 32, base->versions, 0, out, error));
+    EXPECT_NE(error.find("slot"), std::string::npos) << error;
 
     // Through requestFarBase: the corrupt file is a miss, the base is built and the file rewritten
     FarCacheSetup setup;
@@ -1084,6 +1088,45 @@ TEST(FarSet, ResnapUsesLevelDeltas)
         lk.chunk = c;
         lk.key   = 1u << 24 | t.key.counter;
         EXPECT_EQ(zero.at(lk).position[1], float(tierOneSurface(w, c, t.x, t.z)) / 1024.0f);
+    }
+}
+
+// Regression (CodeRabbit #97): resnapsPerUpdate was checked per node, so one update re-snapped every instance of a
+// node's dirty area; now each update re-snaps at most the budget, the rest resumes, and the result equals a full drain
+TEST(FarSet, ResnapBudgetPerInstance)
+{
+    FarWorld fw(16, 140);
+    World& w = *fw.w;
+    fw.settings([](FarContentSettings& f) { f.resnapsPerUpdate = 1; });
+    const RegionId n = node(1, 2, 2);
+    ASSERT_TRUE(fw.complete(levelCam(1)));
+    ASSERT_TRUE(fw.far().installed(n));
+    TerrainBrush b;
+    b.op       = TerrainBrush::Subtract;
+    b.center   = Vec3(1350, 0, 1350);
+    b.radius   = 30;
+    b.strength = 4;
+    w.editTerrain(0, b);
+    // An unchanged instance also takes its budget (resnapped counts the changed ones)
+    int moving = 0;
+    for (int u = 0; u < 150; ++u)
+    {
+        const uint64_t before = fw.far().stats().resnapped;
+        fw.update(levelCam(1));
+        const uint64_t done = fw.far().stats().resnapped - before;
+        ASSERT_LE(done, 1u) << "update " << u;
+        moving += int(done);
+    }
+    EXPECT_GT(moving, 2) << "the edit moves several instances, one per update";
+    const auto budgeted = live(fw.sink);
+    // A complete drain from scratch: the same instances
+    fw.settings([](FarContentSettings& f) { f.resnapsPerUpdate = 1; });
+    ASSERT_TRUE(fw.complete(levelCam(1)));
+    const auto full = live(fw.sink);
+    for (const auto& [key, si] : full)
+    {
+        ASSERT_TRUE(budgeted.count(key));
+        EXPECT_EQ(std::memcmp(&budgeted.at(key), &si, sizeof(StaticInstance)), 0);
     }
 }
 

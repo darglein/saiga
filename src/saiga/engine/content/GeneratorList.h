@@ -59,8 +59,10 @@ class SAIGA_ENGINE_API GeneratorList
     std::map<GeneratorId, Entry> byId;
 };
 
-// The far hash of a generator with its slot table (GeneratorList::Entry::farHash)
-SAIGA_ENGINE_API uint64_t farThinningHash(const Generator& generator, uint32_t slotCount);
+// The far hash of a generator with its slot table (GeneratorList::Entry::farHash): the thinning of the versions 1 ..
+// upTo (0: the generator's version). A committed hash entry bounds it by its placement version, so a new version does
+// not change the hashes of the released ones
+SAIGA_ENGINE_API uint64_t farThinningHash(const Generator& generator, uint32_t slotCount, uint32_t upTo = 0);
 
 // FlatGenerator as 0, then the game's generators (null: none); validated against the templates
 SAIGA_ENGINE_API GeneratorList makeGeneratorList(void (*games)(GeneratorList&),

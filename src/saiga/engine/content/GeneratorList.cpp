@@ -106,12 +106,13 @@ void GeneratorList::validate(const std::vector<SpaceTemplate>& templates) const
                              " is not registered (WorldSetup::generators)");
 }
 
-uint64_t farThinningHash(const Generator& g, uint32_t slotCount)
+uint64_t farThinningHash(const Generator& g, uint32_t slotCount, uint32_t upTo)
 {
+    const uint32_t last = upTo == 0 ? g.version() : std::min<uint32_t>(upTo, g.version());
     Hasher h(fnv1a64("saiga.far.thinning.v1"));
     h.addString(g.name() ? g.name() : "");
-    h.addU32(g.version()).addU32(slotCount);
-    for (uint32_t v = 1; v <= g.version(); ++v)
+    h.addU32(last).addU32(slotCount);
+    for (uint32_t v = 1; v <= last; ++v)
         for (uint32_t s = 0; s < slotCount; ++s)
             for (int level = 0; level < kMaxFarLevels; ++level) h.addU32(g.keptCount(uint16_t(v), s, level));
     return h.value();

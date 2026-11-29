@@ -516,7 +516,10 @@ ContentHashReport checkFarHashes(const WorldSetup& setup, const std::string& fil
         s.seed          = seed;
         s.sharedContent = nullptr;
         GenerationPins pins;
-        bool pinsOk = true;
+        // CodeRabbit #97: a generators value that is not an object gave no pins and the build's versions
+        bool pinsOk = entry["generators"].is_object();
+        if (!pinsOk)
+            c.problem(w + ".generators: expected an object of {plan_version, placement_version} per generator");
         for (const auto& [name, g] : entry["generators"].object_items())
         {
             int64_t plan = 0, place = 0;
@@ -546,8 +549,12 @@ ContentHashReport checkFarHashes(const WorldSetup& setup, const std::string& fil
                 c.problem(w + ".thinning." + kv.first + ": the generator is not registered");
                 continue;
             }
-            thinning[kv.first] = c.compare(kv.second, g->farHash, w + ".thinning." + kv.first);
-            digest.addU64(g->farHash);
+            // Bounded by the entry's placement version (CodeRabbit #97: a new version changed a released entry)
+            auto pc            = pins.current.find(kv.first);
+            const uint64_t fh  = farThinningHash(*g->generator, uint32_t(g->slots.size()),
+                                                pc == pins.current.end() ? 0u : uint32_t(pc->second));
+            thinning[kv.first] = c.compare(kv.second, fh, w + ".thinning." + kv.first);
+            digest.addU64(fh);
         }
         farOut["thinning"] = thinning;
         // The nodes, the coarsest first (each from its parent's base where it is built)
@@ -557,6 +564,7 @@ ContentHashReport checkFarHashes(const WorldSetup& setup, const std::string& fil
             RegionId node;
         };
         std::vector<NodeEntry> nodes;
+        std::set<RegionId> seenNodes;
         for (const auto& kv : farBlock["nodes"].object_items())
         {
             int64_t v[4] = {0, 0, 0, 0};
@@ -569,8 +577,10 @@ ContentHashReport checkFarHashes(const WorldSetup& setup, const std::string& fil
                 if (!ok) break;
                 const std::string part = kv.first.substr(pos, end - pos);
                 auto r                 = std::from_chars(part.data(), part.data() + part.size(), v[k]);
-                ok                     = !part.empty() && r.ec == std::errc() && r.ptr == part.data() + part.size();
-                pos                    = end + 1;
+                // Canonical decimals (CodeRabbit #97: "00:1:2:3" and "0:1:2:3" named the same node)
+                ok = !part.empty() && r.ec == std::errc() && r.ptr == part.data() + part.size() &&
+                     std::to_string(v[k]) == part;
+                pos = end + 1;
             }
             RegionId n;
             ok = ok && v[0] >= 0 && size_t(v[0]) < plans.spaces.size() && v[1] >= 0 && v[1] < 10 && v[2] >= 0 &&
@@ -583,6 +593,18 @@ ContentHashReport checkFarHashes(const WorldSetup& setup, const std::string& fil
                 n.z     = int32_t(v[3]);
                 ok      = farNodeChunks(n, plans.spaces[n.space]->settings.sizeChunks).count() > 0 &&
                      plans.spaces[n.space]->openWorld;
+                // The space's generator needs its explicit pins (not the build's versions)
+                if (ok && !pins.current.count(plans.spaces[n.space]->generatorName))
+                {
+                    c.problem(w + ".nodes." + kv.first + ": the entry has no pins of generator '" +
+                              plans.spaces[n.space]->generatorName + "'");
+                    continue;
+                }
+                if (ok && !seenNodes.insert(n).second)
+                {
+                    c.problem(w + ".nodes." + kv.first + ": a second key of the same node");
+                    continue;
+                }
             }
             if (!ok)
             {

@@ -45,6 +45,8 @@ class SAIGA_VULKAN_API InstanceBuffer
         // (RenderScene::setMeshLodDistances) without visiting the instances
         Vec3 spheresMin = Vec3::Zero(), spheresMax = Vec3::Zero();
         double maxScale = 0;
+        // S27a: an instance of the set may grow by the far size compensation (the padding grows with it)
+        bool compensated = false;
         std::vector<MeshId> meshes;
         // Region-relative AABB of the padded bounding spheres: the unpadded AABB grown by the largest padding of its
         // meshes times maxScale (empty: hasBounds false)
