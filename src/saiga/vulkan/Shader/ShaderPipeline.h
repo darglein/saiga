@@ -35,6 +35,11 @@ class SAIGA_VULKAN_API ShaderPipelineBase
     // From GLSL source code in memory (no #include, not reloaded). Returns false if a shader does not compile.
     bool loadGLSLStrings(vk::Device device,
                          const std::vector<std::pair<vk::ShaderStageFlagBits, std::string>>& shaders);
+    // A shader in the single-file format of the OpenGL module: one module per stage of the file, in its order. The file
+    // is reloaded as the GLSL files are. See GLSLANG::loadGLSLStage for the format.
+    bool loadGLSLFile(vk::Device device, const std::string& file, const std::string& injection = {});
+    // The same from source code in memory whose includes are already resolved (not reloaded).
+    bool loadGLSLSource(vk::Device device, const std::string& source, const std::string& name = "shader");
 
 
     // Destroys the shader modules. Pipelines created from them stay valid.

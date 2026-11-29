@@ -6,7 +6,12 @@
 
 #include "ShaderPipeline.h"
 
+#include "saiga/core/rendering/ShaderParser.h"
+#include "saiga/core/util/fileChecker.h"
+
 #include "GLSL.h"
+
+#include <iostream>
 
 namespace Saiga
 {
@@ -53,6 +58,50 @@ bool ShaderPipelineBase::loadGLSLStrings(vk::Device device,
         }
         modules.emplace_back();
         modules.back().createSPIRV(device, p.first, spirv);
+    }
+    if (!valid) destroy();
+    return valid;
+}
+
+bool ShaderPipelineBase::loadGLSLFile(vk::Device device, const std::string& file, const std::string& injection)
+{
+    destroy();
+    auto path = SearchPathes::shader(file);
+    if (path.empty())
+    {
+        std::cout << "Could not find " << file << std::endl;
+        return false;
+    }
+    // The stages after resolving the includes, as the OpenGL module reads them
+    std::string source;
+    for (auto& line : LoadFileAndResolveIncludes(path, false).code) source += line + "\n";
+    std::vector<vk::ShaderStageFlagBits> stages;
+    if (!GLSLANG::singleFileStages(source, stages) || stages.empty()) return false;
+    bool valid = true;
+    for (auto stage : stages)
+    {
+        modules.emplace_back();
+        valid &= modules.back().loadGLSLStage(device, stage, file, injection);
+    }
+    return valid;
+}
+
+bool ShaderPipelineBase::loadGLSLSource(vk::Device device, const std::string& source, const std::string& name)
+{
+    destroy();
+    std::vector<vk::ShaderStageFlagBits> stages;
+    if (!GLSLANG::singleFileStages(source, stages) || stages.empty()) return false;
+    bool valid = true;
+    for (auto stage : stages)
+    {
+        auto spirv = GLSLANG::compileGLSLStage(source, stage, name);
+        if (spirv.empty())
+        {
+            valid = false;
+            continue;
+        }
+        modules.emplace_back();
+        modules.back().createSPIRV(device, stage, spirv);
     }
     if (!valid) destroy();
     return valid;

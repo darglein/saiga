@@ -79,6 +79,9 @@ class SAIGA_VULKAN_API ShaderModule
     bool loadSPIRV(vk::Device device, vk::ShaderStageFlagBits _stage, const std::string& file);
     bool loadGLSL(vk::Device device, vk::ShaderStageFlagBits _stage, const std::string& file,
                   const std::string& injection = {});
+    // One stage of a file in the single-file format of the OpenGL module (see GLSLANG::loadGLSLStage).
+    bool loadGLSLStage(vk::Device device, vk::ShaderStageFlagBits _stage, const std::string& file,
+                       const std::string& injection = {});
 
 
 
@@ -118,6 +121,8 @@ class SAIGA_VULKAN_API ShaderModule
     std::string file;
     std::string injection;
     bool isSpirv = false;
+    // Loaded with loadGLSLStage
+    bool singleFile = false;
     // The SPIR-V until the module is created (handle())
     std::vector<uint32_t> code;
     // The file followed by all included files and their last write times.
@@ -126,6 +131,9 @@ class SAIGA_VULKAN_API ShaderModule
     std::chrono::steady_clock::time_point lastCheck;
 
     void createModule(vk::Device device, vk::ShaderStageFlagBits _stage, const void* data, size_t size);
+    bool loadFile(vk::Device device, vk::ShaderStageFlagBits _stage, const std::string& file,
+                  const std::string& injection, bool singleFile);
+    std::vector<uint32_t> compileFile(std::vector<std::string>& includes) const;
     std::vector<std::filesystem::file_time_type> getWriteTimes() const;
 };
 

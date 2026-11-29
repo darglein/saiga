@@ -6,6 +6,7 @@
 
 #include "GLSL.h"
 
+#include "saiga/core/rendering/ShaderParser.h"
 #include "saiga/core/util/file.h"
 #include "saiga/core/util/fileChecker.h"
 #include "saiga/core/util/tostring.h"
@@ -13,13 +14,18 @@
 // From submodules/glslang. Not <glslang/SPIRV/...>, the layout of an installed glslang: that would pick up the headers
 // of a system-wide glslang, which do not match the library saiga links.
 #include "SPIRV/GlslangToSpv.h"
+#include "glslang/Include/Types.h"
 #include "glslang/Public/ShaderLang.h"
 
+#include <algorithm>
 #include <cstring>
 #include <deque>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <mutex>
+#include <optional>
+#include <sstream>
 #include <tuple>
 
 namespace Saiga
@@ -160,6 +166,8 @@ struct MyIncluder : public glslang::TShader::Includer
 // device of the process: an app creates its pipelines once, but tests create a device and its renderer per test.
 struct SpirvCache
 {
+    // The SPIR-V of the stages of single-file shaders by (stage source with all includes, stage)
+    std::map<std::pair<std::string, int>, std::vector<uint32_t>> singleFile;
     struct Entry
     {
         std::string source;
@@ -458,6 +466,371 @@ static const TBuiltInResource& GetResources()
         return r;
     }();
     return resources;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The single-file format
+
+static const std::pair<const char*, vk::ShaderStageFlagBits> singleFileStageNames[] = {
+    {"GL_COMPUTE_SHADER", vk::ShaderStageFlagBits::eCompute},
+    {"GL_VERTEX_SHADER", vk::ShaderStageFlagBits::eVertex},
+    {"GL_TESS_CONTROL_SHADER", vk::ShaderStageFlagBits::eTessellationControl},
+    {"GL_TESS_EVALUATION_SHADER", vk::ShaderStageFlagBits::eTessellationEvaluation},
+    {"GL_GEOMETRY_SHADER", vk::ShaderStageFlagBits::eGeometry},
+    {"GL_FRAGMENT_SHADER", vk::ShaderStageFlagBits::eFragment},
+};
+
+std::string singleFileStageName(vk::ShaderStageFlagBits stage)
+{
+    for (auto& [name, s] : singleFileStageNames)
+    {
+        if (s == stage) return name;
+    }
+    return {};
+}
+
+static std::optional<vk::ShaderStageFlagBits> singleFileStage(std::string marker)
+{
+    while (!marker.empty() && (marker.back() == ' ' || marker.back() == '\t')) marker.pop_back();
+    for (auto& [name, s] : singleFileStageNames)
+    {
+        if (marker == name) return s;
+    }
+    return std::nullopt;
+}
+
+static ShaderCode parseSingleFile(const std::string& source)
+{
+    ShaderCode code;
+    code.valid = true;
+    std::stringstream stream(source);
+    std::string line;
+    while (std::getline(stream, line))
+    {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        code.code.push_back(line);
+    }
+    code.DetectParts();
+    return code;
+}
+
+// As the OpenGL module: the part before the first marker and empty parts are skipped.
+static bool stagesOf(const ShaderCode& code, std::vector<vk::ShaderStageFlagBits>& stages, std::string* error)
+{
+    stages.clear();
+    for (auto& part : code.parts)
+    {
+        if (part.type.empty() || part.end == part.start) continue;
+        auto stage = singleFileStage(part.type);
+        if (!stage)
+        {
+            if (error) *error = "unknown shader stage ##" + part.type;
+            return false;
+        }
+        stages.push_back(*stage);
+    }
+    return true;
+}
+
+bool singleFileStages(const std::string& source, std::vector<vk::ShaderStageFlagBits>& stages)
+{
+    std::string error;
+    bool ok = stagesOf(parseSingleFile(source), stages, &error);
+    if (!ok) std::cout << error << std::endl;
+    return ok;
+}
+
+// The source of the stage and the line of the source where it starts (1-based); empty if the code has no such stage.
+static std::pair<std::string, int> stageSource(const ShaderCode& code, vk::ShaderStageFlagBits stage)
+{
+    for (auto& part : code.parts)
+    {
+        if (part.type.empty() || part.end == part.start || singleFileStage(part.type) != stage) continue;
+        std::string source;
+        for (int i = part.start; i < part.end; ++i) source += code.code[i] + "\n";
+        return {source, part.start + 1};
+    }
+    return {};
+}
+
+enum class GLSLTarget
+{
+    OpenGL,
+    Vulkan
+};
+
+// One stage compiled into its own program. The program refers to the shader, so it is destroyed first.
+struct StageCompile
+{
+    std::unique_ptr<glslang::TShader> shader;
+    std::unique_ptr<glslang::TProgram> program;
+    std::string log;
+};
+
+static std::string targetName(GLSLTarget target)
+{
+    return target == GLSLTarget::Vulkan ? "Vulkan" : "OpenGL";
+}
+
+// Compiles and links one stage. firstLine is the line of the source where the stage starts, for the error messages.
+static bool compileStage(std::string source, int firstLine, vk::ShaderStageFlagBits stage, GLSLTarget target,
+                         const std::string& name, const std::string& injection, StageCompile& out)
+{
+    init();
+    const std::string where = name + " (" + singleFileStageName(stage) + ", " + targetName(target) + ")";
+
+    // After the #version line: the line directives with file names (Saiga::LoadFileAndResolveIncludes writes them),
+    // the injection, and a line directive that keeps the numbers of the following lines those of the source.
+    size_t version = source.find("#version");
+    if (version == std::string::npos)
+    {
+        out.log = where + ": no #version line\n";
+        return false;
+    }
+    const int versionLine = firstLine + int(std::count(source.begin(), source.begin() + version, '\n'));
+    std::string after     = "#extension GL_GOOGLE_cpp_style_line_directive : require";
+    if (!injection.empty()) after += "\n" + injection;
+    after += "\n#line " + std::to_string(versionLine + 1);
+    addInjectionAfterVersion(source, after);
+
+    EShLanguage language = FindLanguage(stage);
+    out.shader           = std::make_unique<glslang::TShader>(language);
+    EShMessages messages = EShMsgDefault;
+    if (target == GLSLTarget::Vulkan)
+    {
+        SetTarget(*out.shader, language);
+        out.shader->setShiftBinding(glslang::EResSampler, vulkanBindingBase(GLSLResource::Texture));
+        out.shader->setShiftBinding(glslang::EResTexture, vulkanBindingBase(GLSLResource::Texture));
+        out.shader->setShiftBinding(glslang::EResCombinedSampler, vulkanBindingBase(GLSLResource::Texture));
+        out.shader->setShiftBinding(glslang::EResImage, vulkanBindingBase(GLSLResource::Image));
+        out.shader->setShiftBinding(glslang::EResUbo, vulkanBindingBase(GLSLResource::UniformBlock));
+        out.shader->setShiftBinding(glslang::EResSsbo, vulkanBindingBase(GLSLResource::StorageBlock));
+        messages = (EShMessages)(EShMsgSpvRules | EShMsgVulkanRules);
+    }
+    else
+    {
+        // GLSL as an OpenGL driver reads it (not SPIR-V for OpenGL)
+        out.shader->setEnvInput(glslang::EShSourceGlsl, language, glslang::EShClientNone, 0);
+    }
+
+    const char* strings[1] = {source.c_str()};
+    const char* names[1]   = {name.c_str()};
+    out.shader->setStringsWithLengthsAndNames(strings, nullptr, names, 1);
+    if (!out.shader->parse(&GetResources(), 100, false, messages))
+    {
+        out.log = where + ":\n" + out.shader->getInfoLog() + out.shader->getInfoDebugLog();
+        return false;
+    }
+
+    out.program = std::make_unique<glslang::TProgram>();
+    out.program->addShader(out.shader.get());
+    // mapIO moves the bindings (setShiftBinding)
+    if (!out.program->link(messages) || !out.program->mapIO())
+    {
+        out.log = where + ":\n" + out.program->getInfoLog() + out.program->getInfoDebugLog();
+        return false;
+    }
+    return true;
+}
+
+static std::vector<uint32_t> compileSingleFileStage(const ShaderCode& code, vk::ShaderStageFlagBits stage,
+                                                    const std::string& injection, const std::string& name)
+{
+    auto [source, firstLine] = stageSource(code, stage);
+    if (source.empty())
+    {
+        std::cout << name << " has no stage ##" << singleFileStageName(stage) << std::endl;
+        return {};
+    }
+
+    auto& cache    = spirvCache();
+    const auto key = std::make_pair(injection + "\n" + std::to_string(firstLine) + "\n" + source, int(stage));
+    {
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        auto it = cache.singleFile.find(key);
+        if (it != cache.singleFile.end()) return it->second;
+    }
+
+    StageCompile compiled;
+    if (!compileStage(source, firstLine, stage, GLSLTarget::Vulkan, name, injection, compiled))
+    {
+        std::cout << compiled.log << std::endl;
+        return {};
+    }
+    std::vector<uint32_t> spirv;
+    spv::SpvBuildLogger logger;
+    glslang::GlslangToSpv(*compiled.program->getIntermediate(FindLanguage(stage)), spirv, &logger);
+    auto messages = logger.getAllMessages();
+    if (!messages.empty()) std::cout << messages << std::endl;
+    if (spirv.empty()) return {};
+
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    cache.singleFile[key] = spirv;
+    return spirv;
+}
+
+std::vector<uint32_t> loadGLSLStage(const std::string& _file, vk::ShaderStageFlagBits stage,
+                                    const std::string& injection, std::vector<std::string>* includedFiles)
+{
+    if (includedFiles) includedFiles->clear();
+    auto file = SearchPathes::shader(_file);
+    if (file.empty())
+    {
+        std::cout << "Could not find " << _file << std::endl;
+        return {};
+    }
+    ShaderCode code = LoadFileAndResolveIncludes(file, true);
+    if (!code.valid)
+    {
+        std::cout << "Could not load " << file.string() << std::endl;
+        return {};
+    }
+    if (includedFiles)
+    {
+        for (size_t i = 1; i < code.dependent_files.size(); ++i)
+        {
+            includedFiles->push_back(code.dependent_files[i].string());
+        }
+    }
+    return compileSingleFileStage(code, stage, injection, file.string());
+}
+
+std::vector<uint32_t> compileGLSLStage(const std::string& source, vk::ShaderStageFlagBits stage,
+                                       const std::string& name)
+{
+    return compileSingleFileStage(parseSingleFile(source), stage, {}, name);
+}
+
+// The base name of an input or output: an array of the inputs of a geometry or tessellation stage has the name of the
+// output of the previous stage.
+static std::string ioName(const glslang::TObjectReflection& object)
+{
+    return object.name.substr(0, object.name.find('['));
+}
+
+// The inputs of stage to the outputs of previous, in the Vulkan compiles.
+static void checkInterface(const StageCompile& previous, vk::ShaderStageFlagBits previousStage,
+                           const StageCompile& current, vk::ShaderStageFlagBits stage, const std::string& name,
+                           std::string& log)
+{
+    std::map<std::string, const glslang::TObjectReflection*> outputs;
+    for (int i = 0; i < previous.program->getNumPipeOutputs(); ++i)
+    {
+        auto& output            = previous.program->getPipeOutput(i);
+        outputs[ioName(output)] = &output;
+    }
+    for (int i = 0; i < current.program->getNumPipeInputs(); ++i)
+    {
+        auto& input             = current.program->getPipeInput(i);
+        const std::string iname = ioName(input);
+        if (iname.rfind("gl_", 0) == 0) continue;
+        const std::string where = name + " (" + singleFileStageName(stage) + "): input " + iname;
+        auto it                 = outputs.find(iname);
+        if (it == outputs.end())
+        {
+            log += where + " has no output of the same name in " + singleFileStageName(previousStage) +
+                   " (OpenGL matches them by name)\n";
+            continue;
+        }
+        const auto& inQualifier  = input.getType()->getQualifier();
+        const auto& outQualifier = it->second->getType()->getQualifier();
+        if (inQualifier.layoutLocation != outQualifier.layoutLocation)
+        {
+            log += where + " is at location " + std::to_string(inQualifier.layoutLocation) + ", the output of " +
+                   singleFileStageName(previousStage) + " at " + std::to_string(outQualifier.layoutLocation) +
+                   " (Vulkan matches them by location)\n";
+        }
+    }
+}
+
+// The offsets of the members of all uniform and storage blocks by their names
+static std::map<std::string, int> blockOffsets(glslang::TProgram& program)
+{
+    std::map<std::string, int> offsets;
+    for (int i = 0; i < program.getNumUniformVariables(); ++i)
+    {
+        auto& variable = program.getUniform(i);
+        if (variable.index >= 0)
+            offsets[program.getUniformBlock(variable.index).name + "." + variable.name] = variable.offset;
+    }
+    for (int i = 0; i < program.getNumBufferVariables(); ++i)
+    {
+        auto& variable = program.getBufferVariable(i);
+        if (variable.index >= 0)
+            offsets[program.getBufferBlock(variable.index).name + "." + variable.name] = variable.offset;
+    }
+    return offsets;
+}
+
+static GLSLCrossCompileResult crossCompile(const ShaderCode& code, const std::string& name)
+{
+    GLSLCrossCompileResult result;
+    std::vector<vk::ShaderStageFlagBits> stages;
+    std::string error;
+    if (!stagesOf(code, stages, &error) || stages.empty())
+    {
+        result.log = name + ": " + (error.empty() ? "no shader stage" : error) + "\n";
+        return result;
+    }
+
+    const int reflection = EShReflectionIntermediateIO | EShReflectionAllIOVariables | EShReflectionSeparateBuffers |
+                           EShReflectionAllBlockVariables;
+    std::vector<StageCompile> openGL(stages.size()), vulkan(stages.size());
+    result.openGL = result.vulkan = true;
+    for (size_t i = 0; i < stages.size(); ++i)
+    {
+        auto [source, firstLine] = stageSource(code, stages[i]);
+        if (!compileStage(source, firstLine, stages[i], GLSLTarget::OpenGL, name, {}, openGL[i]))
+        {
+            result.openGL = false;
+            result.log += openGL[i].log;
+        }
+        if (!compileStage(source, firstLine, stages[i], GLSLTarget::Vulkan, name, {}, vulkan[i]))
+        {
+            result.vulkan = false;
+            result.log += vulkan[i].log;
+        }
+    }
+    if (!result.openGL || !result.vulkan) return result;
+
+    std::string consistency;
+    for (size_t i = 0; i < stages.size(); ++i)
+    {
+        openGL[i].program->buildReflection(reflection);
+        vulkan[i].program->buildReflection(reflection);
+        if (i > 0) checkInterface(vulkan[i - 1], stages[i - 1], vulkan[i], stages[i], name, consistency);
+
+        auto glOffsets = blockOffsets(*openGL[i].program);
+        for (auto& [member, offset] : blockOffsets(*vulkan[i].program))
+        {
+            auto it = glOffsets.find(member);
+            if (it != glOffsets.end() && it->second != offset)
+            {
+                consistency += name + " (" + singleFileStageName(stages[i]) + "): " + member + " is at offset " +
+                               std::to_string(it->second) + " in OpenGL and " + std::to_string(offset) + " in Vulkan\n";
+            }
+        }
+    }
+    result.consistent = consistency.empty();
+    result.log += consistency;
+    return result;
+}
+
+GLSLCrossCompileResult crossCompileGLSL(const std::string& source, const std::string& name)
+{
+    return crossCompile(parseSingleFile(source), name);
+}
+
+GLSLCrossCompileResult crossCompileGLSLFile(const std::string& _file)
+{
+    auto file = SearchPathes::shader(_file);
+    if (file.empty())
+    {
+        GLSLCrossCompileResult result;
+        result.log = "Could not find " + _file + "\n";
+        return result;
+    }
+    return crossCompile(LoadFileAndResolveIncludes(file, true), file.string());
 }
 
 void init()
