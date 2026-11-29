@@ -401,7 +401,7 @@ std::string World::dumpJson(Entity e) const
     {
         json11::Json::object components;
         components["Transform"] = toJson(reg.read<Transform>(x));
-        const ComponentMask& m  = reg.entityMask(x);
+        const ComponentMask m   = reg.entityMask(x);
         for (size_t id = 1; id < kMaxComponents; ++id)
             if (m.test(ComponentId(id)) && reg.savedComponent(ComponentId(id)))
                 components[reg.componentInfo(ComponentId(id)).name] = reg.poolById(ComponentId(id))->toJson(x.index);

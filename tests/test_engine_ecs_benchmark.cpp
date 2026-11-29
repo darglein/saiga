@@ -7,9 +7,14 @@
 // Non-gating ECS benchmark (docs/engine_design.md R-TEST-2, stage S07): 10^5 entities with three components. Prints
 // the times of the basic operations; compare before and after changes under engine/ecs/. The only checks are
 // correctness checks (the timings depend on the machine and are not compared).
+// SAIGA_ECS_BENCHMARK=full (S26b, local; a Release build without asserts, pinned with taskset): the Registry
+// operations as medians of warm repetitions (the first run reported apart) at 10^5 and 10^6 entities, in creation
+// order and shuffled, and World::step at 10^6 entities. The default run does the same at 10^4 entities.
 
+#include "saiga/core/util/env.h"
 #include "saiga/engine/components/Player.h"
 #include "saiga/engine/components/RenderInstance.h"
+#include "saiga/engine/core/Rng.h"
 #include "saiga/engine/ecs/Registry.h"
 #include "saiga/engine/gameplay/Behaviour.h"
 #include "saiga/engine/gameplay/GameObject.h"
@@ -20,9 +25,12 @@
 
 #include "gtest/gtest.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <map>
+#include <string>
 #include <vector>
 
 using namespace Saiga;
@@ -497,4 +505,154 @@ TEST(EcsBenchmark, SaveAndLoadHundredThousandEntities)
         "ECS benchmark, saves of %d entities (%d game objects, %.1f MB): save %.1f ms, load %.1f ms, load with one "
         "migrated component %.1f ms, diff %.1f ms\n",
         n, objects, double(blob.size()) / 1e6, saveMs, loadMs, migrateMs, diffMs);
+}
+
+namespace
+{
+bool fullRun()
+{
+    return GetEnv("SAIGA_ECS_BENCHMARK") == "full";
+}
+double median(std::vector<double> v)
+{
+    std::sort(v.begin(), v.end());
+    const size_t h = v.size() / 2;
+    return v.size() % 2 ? v[h] : 0.5 * (v[h - 1] + v[h]);
+}
+const char* kOperations[] = {"create + 3 adds", "view<1>",     "view<1> Simulated",    "view<Transform, 1>",
+                             "view<3>",         "random read", "remove + re-add half", "destroy"};
+
+// One repetition of the Registry workload; shuffled: a random half of the Lifetime and of the Vitality components
+// removed and re-added in another order before the views (the dense orders differ from each other and from the slots)
+void registryWorkload(int n, bool shuffled, std::map<std::string, std::vector<double>>& times, double& checksum)
+{
+    Registry r;
+    r.registerComponent<Vitality>();
+    r.registerComponent<Velocity>();
+    r.registerComponent<Lifetime>();
+    std::vector<Entity> es;
+    es.reserve(size_t(n));
+    Timer t;
+    for (int i = 0; i < n; ++i)
+    {
+        Entity e = r.create();
+        r.add<Vitality>(e);
+        r.add<Velocity>(e, Vec3(i, 0, 1));
+        r.add<Lifetime>(e);
+        es.push_back(e);
+    }
+    times["create + 3 adds"].push_back(t.ms());
+    if (shuffled)
+    {
+        Rng rng(7);
+        std::vector<size_t> order(es.size());
+        for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+        auto shuffle = [&]()
+        {
+            for (size_t i = order.size(); i > 1; --i)
+                std::swap(order[i - 1], order[size_t(rng.range(0, int64_t(i) - 1))]);
+        };
+        shuffle();
+        const std::vector<size_t> removeL(order.begin(), order.begin() + n / 2);
+        shuffle();
+        const std::vector<size_t> removeV(order.begin(), order.begin() + n / 2);
+        for (size_t i : removeL) r.remove<Lifetime>(es[i]);
+        for (size_t i : removeV) r.remove<Vitality>(es[i]);
+        for (auto it = removeL.rbegin(); it != removeL.rend(); ++it) r.add<Lifetime>(es[*it]);
+        for (auto it = removeV.rbegin(); it != removeV.rend(); ++it) r.add<Vitality>(es[*it]);
+    }
+    double sum = 0;
+    t          = Timer();
+    r.view<const Vitality>().each([&](Entity, const Vitality& h) { sum += h.hp; });
+    times["view<1>"].push_back(t.ms());
+    t = Timer();
+    r.view<const Vitality>(Registry::kSimulated).each([&](Entity, const Vitality& h) { sum += h.hp; });
+    times["view<1> Simulated"].push_back(t.ms());
+    t = Timer();
+    r.view<Transform, const Velocity>().each([](Entity, Transform& tr, const Velocity& v)
+                                             { tr.setPosition(tr.position() + v.v * (1.0 / 60.0)); });
+    times["view<Transform, 1>"].push_back(t.ms());
+    t = Timer();
+    r.view<Vitality, const Velocity, Lifetime>().each(
+        [](Entity, Vitality& h, const Velocity& v, Lifetime& l)
+        {
+            l.remaining -= 1.0 / 60.0;
+            h.hp -= v.v(2) * 0.001;
+        });
+    times["view<3>"].push_back(t.ms());
+    t          = Timer();
+    uint64_t x = 12345;
+    for (int i = 0; i < n; ++i)
+    {
+        x = x * 6364136223846793005ull + 1442695040888963407ull;
+        sum += r.read<Velocity>(es[size_t((x >> 33) % uint64_t(n))]).v(0);
+    }
+    times["random read"].push_back(t.ms());
+    t = Timer();
+    for (int i = 0; i < n; i += 2) r.remove<Lifetime>(es[size_t(i)]);
+    for (int i = 0; i < n; i += 2) r.add<Lifetime>(es[size_t(i)]);
+    times["remove + re-add half"].push_back(t.ms());
+    t = Timer();
+    for (Entity e : es) r.destroy(e);
+    times["destroy"].push_back(t.ms());
+    EXPECT_EQ(r.aliveCount(), 0u);
+    checksum += sum;
+}
+}  // namespace
+
+// S26b: the Registry operations as medians of warm repetitions, in creation order and shuffled (10^4 entities by
+// default; SAIGA_ECS_BENCHMARK=full: 10^5 and 10^6) and, with full, World::step at 10^6 entities
+TEST(EcsBenchmark, RegistryMedians)
+{
+    const bool full           = fullRun();
+    const std::vector<int> ns = full ? std::vector<int>{100000, 1000000} : std::vector<int>{10000};
+    double checksum           = 0;
+    for (int n : ns)
+    {
+        const int reps = full ? (n >= 1000000 ? 7 : 21) : 3;
+        for (int shuffled = 0; shuffled < 2; ++shuffled)
+        {
+            std::map<std::string, std::vector<double>> times;
+            for (int rep = 0; rep < reps; ++rep) registryWorkload(n, shuffled != 0, times, checksum);
+            std::printf("ECS benchmark, Registry with %d entities, %s (ms; median of %d warm runs, first run):", n,
+                        shuffled ? "shuffled" : "in creation order", reps - 1);
+            for (const char* op : kOperations)
+            {
+                // The warm median excludes the first (cold) run, which is printed apart
+                const std::vector<double> warm(times[op].begin() + 1, times[op].end());
+                std::printf(" %s %.3f (%.3f)%s", op, median(warm), times[op][0], op == kOperations[7] ? "\n" : ",");
+            }
+        }
+    }
+    EXPECT_GT(checksum, 0.0);
+    if (!full) return;
+
+    // World::step at 10^6 entities: idle (only the engine's per-step work) and with a system that moves every entity
+    const int n = 1000000;
+    WorldSetup idleSetup;
+    idleSetup.components = benchComponents;
+    World idle(idleSetup);
+    for (int i = 0; i < n; ++i) idle.create();
+    idle.step(3);
+    std::vector<double> idleMs, moveMs;
+    for (int k = 0; k < 15; ++k)
+    {
+        Timer t;
+        idle.step(4);
+        idleMs.push_back(t.ms() / 4);
+    }
+    WorldSetup moveSetup = idleSetup;
+    moveSetup.systems    = benchSystems;
+    World moving(moveSetup);
+    for (int i = 0; i < n; ++i) moving.add<Velocity>(moving.create(), Vec3(1, 0, 0));
+    moving.step(3);
+    for (int k = 0; k < 7; ++k)
+    {
+        Timer t;
+        moving.step(2);
+        moveMs.push_back(t.ms() / 2);
+    }
+    std::printf("ECS benchmark, World::step with %d entities (ms per step, median): idle %.3f, moving %.3f\n", n,
+                median(idleMs), median(moveMs));
+    EXPECT_EQ(moving.changedTransforms().size(), size_t(n));
 }

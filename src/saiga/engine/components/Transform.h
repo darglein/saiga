@@ -27,7 +27,8 @@ class ComponentPool;
  * The pose of an entity in its space (docs/engine_design.md §7.4). Every entity has one (component ID 0, stored by
  * entity index). Written only through the setters (R-STATE-3): a setter changes the value and the change flag only
  * if the new value differs bitwise, so idle entities written every step cause no work downstream. The flags are not
- * visited (not saved, not hashed); the world shifts them per step (S08).
+ * visited (not saved, not hashed); the world shifts them per step (S08). The registry tracks which Transforms may have
+ * changed by the blocks it hands mutable references out for (S26b): write a Transform in the step you got it in.
  */
 class Transform
 {

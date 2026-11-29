@@ -116,7 +116,7 @@ void writeGroup(const World& world, Entity root, const SchemaTable& schema, uint
         if (!reg.savedComponent(ComponentId(id))) continue;
         const PoolBase* pool = id == Transform::id ? nullptr : reg.poolById(ComponentId(id));
         uint32_t count       = 0;
-        for (Entity e : out.entities) count += reg.entityMask(e).test(ComponentId(id)) ? 1 : 0;
+        for (Entity e : out.entities) count += reg.hasId(e, ComponentId(id)) ? 1 : 0;
         if (count == 0) continue;
         blocks++;
         w.write(schemaIndex(reg.componentInfo(ComponentId(id)).name));
@@ -127,7 +127,7 @@ void writeGroup(const World& world, Entity root, const SchemaTable& schema, uint
         for (size_t i = 0; i < out.entities.size(); ++i)
         {
             const Entity e = out.entities[i];
-            if (!reg.entityMask(e).test(ComponentId(id))) continue;
+            if (!reg.hasId(e, ComponentId(id))) continue;
             w.write(uint32_t(i + 1));
             if (id == Transform::id)
                 w.write(reg.transformAt(e.index));

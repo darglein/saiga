@@ -160,7 +160,7 @@ bool addComponentValues(World& w, Entity e, ComponentId id, const Json& values, 
 
 bool mergeComponentValues(World& w, Entity e, ComponentId id, const Json& values, std::string& error)
 {
-    if (w.registry().entityMask(e).test(id))
+    if (w.registry().hasId(e, id))
     {
         if (id == Parent::id)
         {

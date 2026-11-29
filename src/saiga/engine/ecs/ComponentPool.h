@@ -17,10 +17,12 @@
 #include "saiga/engine/ecs/VisitJson.h"
 #include "saiga/engine/net/NetVisitors.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <new>
 #include <stdexcept>
 #include <string>
 #include <typeinfo>
@@ -44,6 +46,10 @@ class PoolBase
    public:
     static constexpr uint32_t kNone     = 0xFFFFFFFFu;
     static constexpr uint32_t kPageSize = 4096;
+    // The components live in pages of kDataPageSize elements (ComponentPool, S26b): dense index d is element
+    // d % kDataPageSize of page d / kDataPageSize, and the elements of one page are contiguous
+    static constexpr uint32_t kDataPageShift = 10;
+    static constexpr uint32_t kDataPageSize  = 1u << kDataPageShift;
 
     PoolBase(ComponentId id, const char* name, size_t elementSize, const std::type_info& type)
         : id(id), name(name), elementSize(elementSize), type(&type)
@@ -100,7 +106,16 @@ class PoolBase
     // Adds the staged components of the entities that are alive after the load (generation[index] >= 0: the entity's
     // generation; -1: dropped); they must not have one yet
     virtual void commitStage(StagedValues& stage, const std::vector<int64_t>& generation) = 0;
-    virtual void clearAll()                                                               = 0;
+    // Removes every component: detachAll forgets the memberships (has() is false for every entity, the components are
+    // still constructed), destroyDetached destroys them; clearAll does both (Registry::clearForLoad detaches every
+    // pool before it destroys any component)
+    virtual void detachAll()       = 0;
+    virtual void destroyDetached() = 0;
+    void clearAll()
+    {
+        detachAll();
+        destroyDetached();
+    }
     // Constructs and drops a default value (a load checks that the defaults it will add cannot throw)
     // A default value built before a load commits (a throwing constructor rejects the load), moved in by
     // emplaceStaged (no second construction after the world was cleared)
@@ -138,9 +153,9 @@ class PoolBase
             pages[page] = std::move(p);
         }
     }
+    // The entity's sparse page must exist (ensurePage, or the entity has a component)
     void setSparse(uint32_t entityIndex, uint32_t dense)
     {
-        ensurePage(entityIndex);
         (*pages[entityIndex / kPageSize])[entityIndex % kPageSize] = dense;
     }
 
@@ -152,27 +167,51 @@ template <class T>
 class ComponentPool final : public PoolBase
 {
    public:
+    // The components live in pages of kDataPageSize elements, constructed in place (S26b): growing never moves or
+    // copies the existing components (a std::vector's growth moved all of them)
+    // Raw aligned storage: the elements are not constructed with the page (emplace constructs each T in its own slot,
+    // remove and destroyDetached destroy them). Element addresses are computed on the byte array, never by T*
+    // arithmetic across separately constructed objects.
+    struct DataPage
+    {
+        alignas(T) unsigned char bytes[sizeof(T) * kDataPageSize];
+        // The storage of slot i (for placement new)
+        void* raw(uint32_t i) { return bytes + size_t(i) * sizeof(T); }
+        // The constructed element of slot i
+        T* element(uint32_t i) { return elementAt(bytes, i); }
+    };
+    // The constructed element i of a page's storage (views keep a page's byte pointer and index into it)
+    static T* elementAt(unsigned char* pageBytes, size_t i)
+    {
+        return std::launder(reinterpret_cast<T*>(pageBytes + i * sizeof(T)));
+    }
+
     ComponentPool() : PoolBase(T::id, T::name, sizeof(T), typeid(T)) {}
+    ~ComponentPool() override { destroyAll(); }
 
     // Aggregates are brace-initialized (add<Health>(e, 50.0, 100.0)), other types use their constructor
     template <class... A>
     T& emplace(Entity e, A&&... args)
     {
         SAIGA_ASSERT(!has(e.index));
-        // The sparse page and the entity array are prepared first; the append to data is the commit point. It has
-        // no effect if it throws (bad_alloc or the constructor; components have noexcept moves), so data, entities and
-        // the sparse pages stay consistent. data is not reserved ahead: the arguments may refer to another component
-        // of this pool (add<Health>(b, read<Health>(a))), and the insertion reads them before it reallocates.
+        SAIGA_ASSERT(detached == 0, std::string("add of ") + name + " between detachAll and destroyDetached");
+        // The sparse page, the entity array and the data page are prepared first; the construction is the commit
+        // point. It has no effect if it throws (bad_alloc or the constructor), so data, entities and the sparse pages
+        // stay consistent. The arguments may refer to another component of this pool (add<Health>(b, read<Health>(a))):
+        // existing components never move when the pool grows.
         ensurePage(e.index);
         if (entities.size() == entities.capacity()) entities.reserve(2 * entities.size() + 1);
-        uint32_t dense = uint32_t(data.size());
+        const uint32_t dense = uint32_t(entities.size());
+        ensureDataPage(dense);
+        void* storage = rawOf(dense);
+        T* p;
         if constexpr (std::is_constructible_v<T, A...>)
-            data.emplace_back(std::forward<A>(args)...);
+            p = new (storage) T(std::forward<A>(args)...);
         else
-            data.push_back(T{std::forward<A>(args)...});
+            p = new (storage) T{std::forward<A>(args)...};
         entities.push_back(e);      // no allocation (reserved)
         setSparse(e.index, dense);  // no allocation (page exists)
-        return data.back();
+        return *p;
     }
 
     // noexcept: components have noexcept moves (registerComponent), the sparse page exists
@@ -180,16 +219,18 @@ class ComponentPool final : public PoolBase
     {
         uint32_t dense = denseIndex(entityIndex);
         SAIGA_ASSERT(dense != kNone);
-        uint32_t last = uint32_t(data.size() - 1);
+        uint32_t last = uint32_t(entities.size() - 1);
+        // The membership goes first: whatever the move assignment below releases and T's destructor see has() == false
+        // for this entity
+        setSparse(entityIndex, kNone);
         if (dense != last)
         {
-            data[dense]     = std::move(data[last]);
+            *slotOf(dense)  = std::move(*slotOf(last));
             entities[dense] = entities[last];
             setSparse(entities[dense].index, dense);
         }
-        data.pop_back();
         entities.pop_back();
-        setSparse(entityIndex, kNone);
+        slotOf(last)->~T();
     }
 
     void appendBytes(uint32_t entityIndex, std::vector<uint8_t>& out) const override
@@ -245,17 +286,21 @@ class ComponentPool final : public PoolBase
     void commitStage(StagedValues& stage, const std::vector<int64_t>& generation) override
     {
         auto& s = static_cast<StagedOf<T>&>(stage);
-        data.reserve(data.size() + s.values.size());
+        SAIGA_ASSERT(detached == 0, std::string("commitStage of ") + name + " between detachAll and destroyDetached");
+        // The dense storage before the first commit: the data pages and the entity array for all staged values (a
+        // sparse page may still be allocated in the loop, ensurePage)
         entities.reserve(entities.size() + s.values.size());
+        if (!s.values.empty()) ensureDataPage(uint32_t(entities.size() + s.values.size() - 1));
         for (size_t i = 0; i < s.indices.size(); ++i)
         {
             const uint32_t index = s.indices[i];
             if (index >= generation.size() || generation[index] < 0) continue;
             SAIGA_ASSERT(!has(index), std::string("commitStage: ") + name + " is staged twice for one entity");
             ensurePage(index);
-            data.push_back(std::move(s.values[i]));
+            const uint32_t dense = uint32_t(entities.size());
+            new (rawOf(dense)) T(std::move(s.values[i]));
             entities.push_back(Entity{index, uint32_t(generation[index])});
-            setSparse(index, uint32_t(data.size() - 1));
+            setSparse(index, dense);
         }
     }
     std::unique_ptr<StagedValues> stageDefault() const override
@@ -327,24 +372,53 @@ class ComponentPool final : public PoolBase
         NetFlattener f(out, r);
         const_cast<T&>(at(entityIndex)).visit(f);
     }
-    void clearAll() override
+    void detachAll() override
     {
-        data.clear();
+        detached += uint32_t(entities.size());
         entities.clear();
         pages.clear();
     }
+    void destroyDetached() override
+    {
+        for (uint32_t d = 0; d < detached; ++d) slotOf(d)->~T();
+        detached = 0;
+        // The data pages stay (as the std::vector kept its capacity): a reload of the same size allocates none
+    }
 
     // The entity must have the component (checked by the registry)
-    T& at(uint32_t entityIndex) { return data[denseIndex(entityIndex)]; }
-    const T& at(uint32_t entityIndex) const { return data[denseIndex(entityIndex)]; }
+    T& at(uint32_t entityIndex) { return *slotOf(denseIndex(entityIndex)); }
+    const T& at(uint32_t entityIndex) const { return *slotOf(denseIndex(entityIndex)); }
     T* find(uint32_t entityIndex)
     {
         uint32_t d = denseIndex(entityIndex);
-        return d == kNone ? nullptr : &data[d];
+        return d == kNone ? nullptr : slotOf(d);
     }
+    // By dense index (views: the pool they walk, or the result of denseIndex)
+    T& atDense(uint32_t dense) { return *slotOf(dense); }
+    // The storage of the page that holds dense index d (views: elementAt(pageBytesOf(d), offset in the page))
+    unsigned char* pageBytesOf(uint32_t dense) const { return dataPages[dense >> kDataPageShift]->bytes; }
 
    private:
-    std::vector<T> data;
+    T* slotOf(uint32_t dense) const { return dataPages[dense >> kDataPageShift]->element(dense & (kDataPageSize - 1)); }
+    void* rawOf(uint32_t dense) const { return dataPages[dense >> kDataPageShift]->raw(dense & (kDataPageSize - 1)); }
+    // Allocates the data pages up to the one of dense index d (may throw; no other state changes)
+    void ensureDataPage(uint32_t d)
+    {
+        const size_t needed = (size_t(d) >> kDataPageShift) + 1;
+        if (dataPages.size() >= needed) return;
+        dataPages.reserve(std::max(needed, 2 * dataPages.size()));
+        // Default-initialized: no zeroing pass (the elements are constructed by emplace)
+        while (dataPages.size() < needed) dataPages.push_back(std::unique_ptr<DataPage>(new DataPage));
+    }
+    // Destroys every component (the data pages are released with the pool)
+    void destroyAll()
+    {
+        detachAll();
+        destroyDetached();
+    }
+
+    std::vector<std::unique_ptr<DataPage>> dataPages;
+    uint32_t detached = 0;  // components [0, detached) are still constructed after detachAll
 };
 
 }  // namespace Engine

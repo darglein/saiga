@@ -893,7 +893,7 @@ class SAIGA_ENGINE_API World
                            [&](const SpatialGrid::Item& it)
                            {
                                // Destroyed since the last update (the slot may be reused: the generation differs)
-                               if (!reg.alive(it.entity) || !reg.entityMask(it.entity).containsAll(mask)) return;
+                               if (!reg.alive(it.entity) || !reg.hasAll(it.entity, mask)) return;
                                fn(it.entity, it.position);
                            });
     }

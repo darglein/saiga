@@ -659,11 +659,8 @@ void WorldLoader::commit()
         const Entity e = reg.aliveAt(i);
         if (!e.valid()) continue;
         const ComponentMask m = reg.entityMask(e);
-        size_t n              = 0;
-        for (size_t id = 0; id < kMaxComponents; ++id) n += m.test(ComponentId(id)) ? 1 : 0;
-        auto prepared = w.log.prepare(n);
-        for (size_t id = 0; id < kMaxComponents; ++id)
-            if (m.test(ComponentId(id))) prepared.append(e, ComponentId(id), false);
+        auto prepared         = w.log.prepare(size_t(m.count()));
+        m.forEachSet([&](ComponentId id) { prepared.append(e, id, false); });
     }
     reg.clearForLoad();
 
@@ -698,11 +695,8 @@ void WorldLoader::commit()
         const Entity e = reg.aliveAt(i);
         if (!e.valid()) continue;
         const ComponentMask m = reg.entityMask(e);
-        size_t n              = 0;
-        for (size_t id = 0; id < kMaxComponents; ++id) n += m.test(ComponentId(id)) ? 1 : 0;
-        auto prepared = w.log.prepare(n);
-        for (size_t id = 0; id < kMaxComponents; ++id)
-            if (m.test(ComponentId(id))) prepared.append(e, ComponentId(id), true);
+        auto prepared         = w.log.prepare(size_t(m.count()));
+        m.forEachSet([&](ComponentId id) { prepared.append(e, id, true); });
     }
 
     const auto& queues = w.events.all();
@@ -1175,7 +1169,7 @@ void WorldLoader::restoreStateEntities()
         }
         for (size_t id = 0; id < kMaxComponents; ++id)
         {
-            if (!(reg.*is)(ComponentId(id)) || reg.entityMask(e).test(ComponentId(id))) continue;
+            if (!(reg.*is)(ComponentId(id)) || reg.hasId(e, ComponentId(id))) continue;
             w.addStateComponent(e, ComponentId(id), &defaults);
         }
     };

@@ -21,6 +21,8 @@ Registry::Registry()
     // Slot 0 is never used: {0, 0} is never alive
     slots.push_back();
     transforms.push_back();
+    hot.push_back(0);
+    transformMarks.push_back().store(0, std::memory_order_relaxed);
 
     // Transform (ID 0) is built in: stored by entity index, present on every entity
     ComponentInfo& t = infos[Transform::id];
@@ -32,7 +34,17 @@ Registry::Registry()
     registeredComponents++;
 }
 
-Registry::~Registry() = default;
+Registry::~Registry()
+{
+    // As clearForLoad: every pool's memberships first, then the components, while every pool is still alive (a
+    // component destructor that asks has() or entityMask() reads the other pools; the member destructors would destroy
+    // the pools one by one)
+    destroying = true;
+    for (auto& p : pools)
+        if (p) p->detachAll();
+    for (auto& p : pools)
+        if (p) p->destroyDetached();
+}
 
 void Registry::countRegistration()
 {
@@ -80,6 +92,8 @@ Entity Registry::create()
 Entity Registry::reserveSlot()
 {
     uint32_t index;
+    // A new element of the paged arrays has its constructed value (the Transform needs no reset)
+    bool freshTransform = false;
     if (!freeEmpty())
     {
         index = freeSlots[freeHead++];
@@ -94,26 +108,35 @@ Entity Registry::reserveSlot()
     {
         SAIGA_ASSERT(slots.size() < 0xFFFFFFFFu, "create: out of entity slots");
         index = uint32_t(slots.size());
-        // Both arrays grow together: if the second allocation throws, the first is undone. Pages never move, so this
+        // The arrays grow together: if an allocation throws, the earlier ones are undone. Pages never move, so this
         // is safe while a view holds references.
-        transforms.push_back();
+        const bool newBlock = (index >> kChangeBlockShift) >= transformMarks.size();
+        int grown           = 0;
         try
         {
+            transforms.push_back(&freshTransform);
+            grown = 1;
             // A new slot starts at generation 0 (after a load the paged array may hand back an old element)
             slots.push_back().generation = 0;
+            grown                        = 2;
+            hot.push_back(0);
+            grown = 3;
+            if (newBlock) transformMarks.push_back().store(0, std::memory_order_relaxed);
         }
         catch (...)
         {
-            transforms.pop_back();
+            if (grown >= 3) hot.pop_back();
+            if (grown >= 2) slots.pop_back();
+            if (grown >= 1) transforms.pop_back();
             throw;
         }
     }
-    Slot& s = slots[index];
-    s.state = SlotState::Reserved;
-    s.flags = 0;
-    s.mask.clear();
-    // A fresh slot: no view holds a reference to this Transform
-    transforms[index] = Transform();
+    Slot& s    = slots[index];
+    s.state    = SlotState::Reserved;
+    s.flags    = 0;
+    hot[index] = 0;
+    // A reused slot: no view holds a reference to this Transform
+    if (!freshTransform) transforms[index] = Transform();
     return Entity{index, s.generation};
 }
 
@@ -135,7 +158,7 @@ void Registry::activate(Entity e)
     Slot& s = slots[e.index];
     s.state = SlotState::Alive;
     s.flags = kSimulated;
-    s.mask.set(Transform::id);
+    setHot(e.index);
     reservedSlots--;
     aliveEntities++;
 }
@@ -152,26 +175,82 @@ void Registry::release(Entity e)
     if (nextGeneration != 0) freeSlots.push_back(e.index);
     s.state      = SlotState::Free;
     s.generation = nextGeneration;
+    hot[e.index] = 0;
 }
 
 void Registry::shiftTransformFlags(std::vector<Entity>* changedOut)
 {
-    for (uint32_t i = 1; i < uint32_t(slots.size()); ++i)
+    // Only the marked blocks can hold a flag (the invariant of the change tracking); every slot of such a block is
+    // shifted, whatever its state, as the full scan did. A block stays marked while a flag of this step remains as a
+    // flag of the previous step.
+    const uint32_t n = uint32_t(slots.size());
+    for (uint32_t b = 0; b < changeBlockCount(); ++b)
     {
-        Transform& t = transforms[i];
-        if (changedOut && t.changedThisStep && slots[i].state == SlotState::Alive)
-            changedOut->push_back(Entity{i, slots[i].generation});
-        t.changedLastStep    = t.changedThisStep;
-        t.teleportedLastStep = t.teleported;
-        t.changedThisStep    = 0;
-        t.teleported         = 0;
+        if (!blockMarked(b)) continue;
+        const uint32_t first = std::max(b << kChangeBlockShift, 1u);
+        const uint32_t last  = std::min((b + 1) << kChangeBlockShift, n);
+        uint8_t remaining    = 0;
+        for (uint32_t i = first; i < last; ++i)
+        {
+            Transform& t = transforms[i];
+            if (changedOut && t.changedThisStep && slots[i].state == SlotState::Alive)
+                changedOut->push_back(Entity{i, slots[i].generation});
+            t.changedLastStep    = t.changedThisStep;
+            t.teleportedLastStep = t.teleported;
+            t.changedThisStep    = 0;
+            t.teleported         = 0;
+            remaining |= t.changedLastStep | t.teleportedLastStep;
+        }
+        transformMarks[b].store(remaining ? 1 : 0, std::memory_order_relaxed);
     }
 }
 
 void Registry::collectChangedThisStep(std::vector<uint32_t>& out) const
 {
-    for (uint32_t i = 1; i < uint32_t(slots.size()); ++i)
-        if (slots[i].state == SlotState::Alive && transforms[i].changedInThisStep()) out.push_back(i);
+    forEachSlotInMarkedBlocks(
+        [&](uint32_t i)
+        {
+            if (slots[i].state == SlotState::Alive && transforms[i].changedInThisStep()) out.push_back(i);
+        });
+}
+
+void Registry::collectChangedRecently(std::vector<uint32_t>& out) const
+{
+    forEachSlotInMarkedBlocks(
+        [&](uint32_t i)
+        {
+            const Transform& t = transforms[i];
+            if (slots[i].state == SlotState::Alive && (t.changedInThisStep() || t.changedInLastStep()))
+                out.push_back(i);
+        });
+}
+
+bool Registry::checkDerivedState(std::string* error) const
+{
+    auto fail = [&](const std::string& message)
+    {
+        if (error) *error = message;
+        return false;
+    };
+    if (hot.size() != slots.size())
+        return fail("hot states: " + std::to_string(hot.size()) + " for " + std::to_string(slots.size()) + " slots");
+    if (changeBlockCount() < ((uint32_t(slots.size()) + 63) >> kChangeBlockShift))
+        return fail("change tracking: too few blocks");
+    for (uint32_t i = 0; i < uint32_t(slots.size()); ++i)
+    {
+        const Slot& s           = slots[i];
+        const uint16_t expected = uint16_t((s.state == SlotState::Alive ? kAliveBit : 0) | s.flags);
+        if (hot[i] != expected)
+            return fail("hot state of slot " + std::to_string(i) + ": " + std::to_string(int(hot[i])) + ", expected " +
+                        std::to_string(int(expected)));
+        const Transform& t = transforms[i];
+        if ((t.changedThisStep | t.changedLastStep | t.teleported | t.teleportedLastStep) &&
+            !blockMarked(i >> kChangeBlockShift))
+            return fail("change tracking: the Transform of slot " + std::to_string(i) +
+                        " has a change flag, but its block is not marked (a write that bypassed get<Transform> or a "
+                        "writable view)");
+    }
+    return true;
 }
 
 void Registry::ensureFreeCapacity(size_t extra)
@@ -192,12 +271,13 @@ void Registry::hashInto(Hasher& h) const
         BinaryWriter w(bytes);
         w.write(transforms[i]);
         // The saved components in ID order, each with its ID
-        for (size_t id = 1; id < kMaxComponents; ++id)
-        {
-            if (!s.mask.test(ComponentId(id)) || !savedComponent(ComponentId(id))) continue;
-            bytes.push_back(uint8_t(id));
-            pools[id]->appendBytes(i, bytes);
-        }
+        pooledIds.forEachSet(
+            [&](ComponentId id)
+            {
+                if (!savedComponent(id) || !pools[id]->has(i)) return;
+                bytes.push_back(uint8_t(id));
+                pools[id]->appendBytes(i, bytes);
+            });
         h.addU32(i).addU32(s.generation).addU64(uint64_t(bytes.size())).add(bytes.data(), bytes.size());
     }
     // The free list decides the indices and generations of future entities
@@ -219,21 +299,21 @@ void Registry::destroy(Entity e)
         ensureFreeCapacity(1);
         freeSlots.push_back(e.index);
     }
-    // Components in ID order (deterministic; the order matters for the structural log of S08). Cannot throw:
-    // components have noexcept moves and the sparse pages exist.
+    // Components in ascending ID order (deterministic: the component destructors run in this order; the World appends
+    // the structural-log records from its own snapshot, entityMask). One membership test per registered pool. Cannot
+    // throw: components have noexcept moves and the sparse pages exist. A component leaves its pool before its
+    // destructor runs: a destructor sees has() == false for its own and every earlier component.
     destroying = true;
-    for (size_t id = 1; id < kMaxComponents; ++id)
-    {
-        if (!s.mask.test(ComponentId(id))) continue;
-        // The bit goes with the component: a destructor of a later component sees has() == false for this one
-        s.mask.reset(ComponentId(id));
-        pools[id]->remove(e.index);
-    }
-    destroying = false;
-    s.mask.clear();
+    pooledIds.forEachSet(
+        [&](ComponentId id)
+        {
+            if (pools[id]->has(e.index)) pools[id]->remove(e.index);
+        });
+    destroying   = false;
     s.state      = SlotState::Free;
     s.flags      = 0;
     s.generation = nextGeneration;
+    hot[e.index] = 0;
     aliveEntities--;
 }
 
@@ -241,13 +321,20 @@ void Registry::clearForLoad()
 {
     checkNotIterating("load");
     SAIGA_ASSERT(reservedSlots == 0, "load with reserved entities (inside a step)");
-    // The membership bits first (a component destructor that asks has() sees a consistent state: nothing), then the
-    // components, then the slots
-    for (uint32_t i = 0; i < uint32_t(slots.size()); ++i) slots[i].mask.clear();
+    // The memberships of every pool first (a component destructor that asks has() sees a consistent state: nothing),
+    // then the components, then the slots
+    // Structural changes from a component destructor assert meanwhile (as during destroy): an add between the two
+    // passes would construct over a detached component
+    destroying = true;
     for (auto& p : pools)
-        if (p) p->clearAll();
+        if (p) p->detachAll();
+    for (auto& p : pools)
+        if (p) p->destroyDetached();
+    destroying = false;
     slots.clear();
     transforms.clear();
+    hot.clear();
+    transformMarks.clear();
     freeSlots.clear();
     freeHead      = 0;
     aliveEntities = 0;
@@ -261,16 +348,15 @@ void Registry::restoreSlots(const std::vector<SlotRecord>& table, const std::vec
     {
         transforms.push_back() = Transform();
         slots.push_back();
+        hot.push_back(0);
+        // The paged arrays hand back old elements after clearForLoad: every element is reset
+        if ((i & 63) == 0) transformMarks.push_back().store(0, std::memory_order_relaxed);
         Slot& s      = slots[i];
         s.generation = table[i].generation;
         s.state      = table[i].state;
         s.flags      = table[i].flags;
-        s.mask.clear();
-        if (s.state == SlotState::Alive)
-        {
-            s.mask.set(Transform::id);
-            aliveEntities++;
-        }
+        if (s.state == SlotState::Alive) aliveEntities++;
+        setHot(uint32_t(i));
     }
     for (size_t k = 0; k < stagedTransforms.indices.size(); ++k)
     {
@@ -287,14 +373,13 @@ void Registry::commitStage(ComponentId id, StagedValues& stage, const std::vecto
 {
     SAIGA_ASSERT(id != Transform::id && pools[id], "commitStage: not a pooled component");
     pools[id]->commitStage(stage, generation);
-    for (uint32_t index : stage.indices)
-        if (index < generation.size() && generation[index] >= 0) slots[index].mask.set(id);
 }
 
 void Registry::markAllTransformsChanged()
 {
     for (uint32_t i = 1; i < uint32_t(slots.size()); ++i)
         if (slots[i].state == SlotState::Alive) transforms[i].changedThisStep = 1;
+    for (uint32_t b = 0; b < changeBlockCount(); ++b) transformMarks[b].store(1, std::memory_order_relaxed);
 }
 
 void Registry::debugSetGeneration(uint32_t index, uint32_t generation)
@@ -315,20 +400,46 @@ void Registry::setFlags(Entity e, uint8_t f)
 {
     checkAlive(e, "setFlags");
     slots[e.index].flags = f;
+    setHot(e.index);
 }
 
-const ComponentMask& Registry::entityMask(Entity e) const
+ComponentMask Registry::entityMask(Entity e) const
 {
     checkAlive(e, "entityMask");
-    return slots[e.index].mask;
+    ComponentMask m;
+    m.set(Transform::id);
+    pooledIds.forEachSet(
+        [&](ComponentId id)
+        {
+            if (pools[id]->has(e.index)) m.set(id);
+        });
+    return m;
 }
 
-void Registry::checkAlive(Entity e, const char* operation) const
+bool Registry::hasAll(Entity e, const ComponentMask& m) const
+{
+    checkAlive(e, "hasAll");
+    const auto& words = m.words();
+    for (size_t w = 0; w < words.size(); ++w)
+    {
+        uint64_t bits = words[w];
+        while (bits)
+        {
+            const ComponentId id = ComponentId(w * 64 + size_t(countTrailingZeros64(bits)));
+            bits &= bits - 1;
+            if (id == Transform::id) continue;
+            if (!pools[id] || !pools[id]->has(e.index)) return false;
+        }
+    }
+    return true;
+}
+
+void Registry::failNotAlive(Entity e, const char* operation) const
 {
     SAIGA_ASSERT(alive(e), std::string(operation) + ": " + describe(e) + " is not alive");
 }
 
-void Registry::checkNotIterating(const char* operation) const
+void Registry::failIterating(const char* operation) const
 {
     SAIGA_ASSERT(iterationDepth == 0, std::string(operation) +
                                           " while a view iterates (structural changes move "
@@ -366,7 +477,6 @@ void Registry::addDefault(Entity e, ComponentId id)
     SAIGA_ASSERT(id != Transform::id && infos[id].registered && pools[id], "addDefault: not a registered pool");
     SAIGA_ASSERT(!pools[id]->has(e.index), "add: " + describe(e) + " already has " + infos[id].name);
     pools[id]->emplaceDefault(e);
-    slots[e.index].mask.set(id);
 }
 
 void Registry::addStaged(Entity e, ComponentId id, StagedValues& stage)
@@ -376,7 +486,6 @@ void Registry::addStaged(Entity e, ComponentId id, StagedValues& stage)
     SAIGA_ASSERT(id != Transform::id && infos[id].registered && pools[id], "addStaged: not a registered pool");
     SAIGA_ASSERT(!pools[id]->has(e.index), "add: " + describe(e) + " already has " + infos[id].name);
     pools[id]->emplaceStaged(e, stage);
-    slots[e.index].mask.set(id);
 }
 
 void Registry::addStagedAt(Entity e, ComponentId id, StagedValues& stage, size_t i)
@@ -386,7 +495,6 @@ void Registry::addStagedAt(Entity e, ComponentId id, StagedValues& stage, size_t
     SAIGA_ASSERT(id != Transform::id && infos[id].registered && pools[id], "addStagedAt: not a registered pool");
     SAIGA_ASSERT(!pools[id]->has(e.index), "add: " + describe(e) + " already has " + infos[id].name);
     pools[id]->emplaceStagedAt(e, stage, i);
-    slots[e.index].mask.set(id);
 }
 
 void Registry::removeById(Entity e, ComponentId id)
@@ -396,7 +504,6 @@ void Registry::removeById(Entity e, ComponentId id)
     SAIGA_ASSERT(id != Transform::id && infos[id].registered && pools[id], "removeById: not a registered pool");
     SAIGA_ASSERT(pools[id]->has(e.index), "remove: " + describe(e) + " has no " + infos[id].name);
     pools[id]->remove(e.index);
-    slots[e.index].mask.reset(id);
 }
 
 }  // namespace Engine

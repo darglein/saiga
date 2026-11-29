@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include "saiga/core/util/BitOps.h"
 #include "saiga/engine/ecs/Ids.h"
 
 #include <array>
@@ -32,6 +33,16 @@ class ComponentMask
     }
     bool any() const { return (bits[0] | bits[1] | bits[2] | bits[3]) != 0; }
     void clear() { bits = {}; }
+    // The number of set bits
+    int count() const { return popCount64(bits[0]) + popCount64(bits[1]) + popCount64(bits[2]) + popCount64(bits[3]); }
+    // Calls fn(ComponentId) for every set bit in ascending ID order (each 64-bit word is copied before its bits are
+    // visited: iterate a copy of the mask if fn changes it)
+    template <class F>
+    void forEachSet(F&& fn) const
+    {
+        for (size_t w = 0; w < bits.size(); ++w)
+            forEachSetBit64(bits[w], [&](int b) { fn(ComponentId(w * 64 + size_t(b))); });
+    }
 
     bool operator==(const ComponentMask& o) const { return bits == o.bits; }
     bool operator!=(const ComponentMask& o) const { return bits != o.bits; }
