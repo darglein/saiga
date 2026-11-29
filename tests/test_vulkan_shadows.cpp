@@ -603,7 +603,7 @@ TEST(CascadesFit, BlendBandKeepsTheFootprintInside)
     EXPECT_NEAR(CascadedShadows::edgeMargin(p, 2048), 22 * 2.0 / 2048, 1e-12);
     EXPECT_NEAR(CascadedShadows::blendBand(p, 2048), 26 * 2.0 / 2048, 1e-12);
     p.normalOffsetTexels = 1;
-    p.cascadeBlend = 0.1f;
+    p.cascadeBlend       = 0.1f;
     EXPECT_NEAR(CascadedShadows::blendBand(p, 2048), 0.1, 1e-7);
     // Finding 10: the fit's resolution is the image's
     p.cascadeResolution = 128;
@@ -822,6 +822,12 @@ TEST_F(Shadows, PancakedCasterBehindNear)
 // and registers it again
 TEST_F(Shadows, PipelineTableSlotForNewClass)
 {
+    // S27c: seven classes, every one with a default entry; the impostor classes' with set 2 (the impostor atlas)
+    for (int c = 0; c < pipelineClassCount; ++c) EXPECT_TRUE(scene->shadowPipelines().hasEntry(c)) << c;
+    for (int c = 0; c < pipelineClassCount; ++c)
+        EXPECT_EQ(ShadowPipelineTable::defaultEntry(c).impostorSet,
+                  c == impostorOctahedralClass || c == impostorBillboardClass)
+            << c;
     Box(305, vec3(60, 0.5f, 60));
     Box(306, vec3(1, 3, 1));
     AddSet({instanceAt(vec3(0, -0.5f, 0), 305), instanceAt(vec3(0, 3, 0), 306)});
@@ -1648,9 +1654,9 @@ TEST_F(HorizonTest, EditsEveryFrameStillComplete)
     Capture(2);
     HorizonShadows::MapTransform t0;
     const std::vector<vec2> unedited = Front(t0);
-    LightingParameters p  = scene->lightingParameters();
-    p.forceFullUpdates    = false;
-    p.horizonRowsPerFrame = 64;
+    LightingParameters p             = scene->lightingParameters();
+    p.forceFullUpdates               = false;
+    p.horizonRowsPerFrame            = 64;
     scene->setLightingParameters(p);
     Elevation(16);
     const uint64_t completed = scene->lightingStatistics().horizon.completed;

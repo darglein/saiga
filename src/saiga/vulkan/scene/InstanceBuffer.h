@@ -52,7 +52,8 @@ class SAIGA_VULKAN_API InstanceBuffer
         // meshes times maxScale (empty: hasBounds false)
         Vec3 boundsMin = Vec3::Zero(), boundsMax = Vec3::Zero();
         bool hasBounds = false;
-        // The largest last end distance of its instances' meshes
+        // The largest last end distance of its instances' meshes (S27c: a mesh's impostor end,
+        // MeshPool::Mesh::cullEndDistance)
         double maxEndDistance = 0;
         uint32_t slot         = 0;
         // Ranges [first, first + count) to upload

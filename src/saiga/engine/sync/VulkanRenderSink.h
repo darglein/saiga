@@ -6,12 +6,17 @@
 
 // VulkanRenderSink (docs/engine_design.md §10.1; S19b): the RenderSink over a RenderScene. The World's registrations
 // take the IDs from Vulkan::kGameReservedIds upward; content the game registers directly on the scene (the
-// prototype's trees, level geometry; scene()) takes IDs of the game range through RenderScene::reserveIds.
+// prototype's trees, level geometry; scene()) takes IDs of the game range through RenderScene::reserveIds. S27c: the
+// impostor files of the registered meshes (setImpostorLoading).
 
 #pragma once
 
 #include "saiga/engine/sync/RenderSink.h"
 #include "saiga/export.h"
+
+#include <memory>
+#include <string>
+#include <vector>
 
 namespace Saiga
 {
@@ -21,10 +26,37 @@ class RenderScene;
 }
 namespace Engine
 {
+class StreamingPool;
+
+// S27c: the impostor files the sink read (VulkanRenderSink::impostorLoads)
+struct ImpostorLoadStats
+{
+    // Reads started, uploaded files, missing files, files of another source hash or layout (stale), unreadable ones
+    uint64_t requested = 0, loaded = 0, missing = 0, stale = 0, invalid = 0;
+    // Reads in flight
+    uint32_t pending = 0;
+};
+
 class SAIGA_ENGINE_API VulkanRenderSink : public RenderSink
 {
    public:
-    explicit VulkanRenderSink(Vulkan::RenderScene& scene) : renderScene(scene) {}
+    explicit VulkanRenderSink(Vulkan::RenderScene& scene);
+    ~VulkanRenderSink() override;
+
+    // S27c (docs/engine_design.md §10.4, H14): every mesh registered from now on with an impostor reads
+    // <directory>/<impostorFileName> in a job of the sink's streaming pool (one worker; its completion on the main
+    // thread in update(): RenderScene::setImpostor if the file's source hash and layout are the mesh's); its run-time
+    // bake waits for the read (RenderScene::deferImpostorBake); a missing, stale or unreadable file is baked at run
+    // time and logged once ("run --bake-impostors"). strict (--benchmark): such a file is an error (impostorErrors).
+    // Without a directory (the default) nothing is read: RenderScene bakes at run time
+    void setImpostorLoading(const std::string& directory, bool strict = false);
+    // The completions of the finished reads (main thread, outside of renderFrame; the app calls it every frame)
+    void update();
+    // Waits until no read is queued or running and runs their completions (tests, --bake-impostors)
+    void finishImpostorLoads();
+    const ImpostorLoadStats& impostorLoads() const { return loadStats; }
+    // The strict mode's errors (a file per line)
+    const std::vector<std::string>& impostorErrors() const { return loadErrors; }
 
     // An identical (ID, name) registration again is a no-op (a second setRenderSink of this sink); another one asserts
     void registerMaterial(MaterialId id, const std::string& name, const MaterialData& data) override;
@@ -64,6 +96,13 @@ class SAIGA_ENGINE_API VulkanRenderSink : public RenderSink
 
    private:
     Vulkan::RenderScene& renderScene;
+    // S27c: the impostor reads (the pool is destroyed first: its completions are discarded with it)
+    std::unique_ptr<StreamingPool> impostorPool;
+    std::string impostorDirectory;
+    bool impostorStrict = false, impostorHintLogged = false;
+    ImpostorLoadStats loadStats;
+    std::vector<std::string> loadErrors;
+    void loadImpostor(MeshId id, const std::string& name, Vulkan::ImpostorKind kind);
 };
 
 }  // namespace Engine

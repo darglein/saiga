@@ -24,6 +24,7 @@ class MeshPool;
 class InstanceBuffer;
 class SceneLightingSet;
 class ShadowPipelineTable;
+class ImpostorAtlas;
 
 // The camera of a frame (computed by RenderScene in double)
 struct SceneCamera
@@ -65,6 +66,10 @@ struct SceneCamera
  * (one scratch entry per instance and view; shadow views: the volume, the de-duplication by the previous cascade's xy
  * rectangle, the small-caster rule, the LOD of the main camera's distance plus the view's bias; the main camera's end
  * distances apply to every view); buckets, commands and the scan grow by the view count (view * bucketsPerView + ...).
+ * S27c: the impostor LOD of a mesh with MeshLods::impostor is drawn in the internal classes ImpostorOctahedral and
+ * ImpostorBillboard (impostor.vert/.frag: a card per instance, relit with shadeSurface; set 2 the impostor atlas of
+ * setImpostorAtlas, the classes are not drawn without it) and cast into the shadow views with the shadow pipeline
+ * table's impostor entries (set 2 as well).
  * Shared device buffers (counts, scratch, compacted, commands, bucket LODs) are recreated at frame start when too
  * small; the per-frame host visible buffers (offset table, work chunks, dynamics, statistics, staging) belong to a
  * frame slot (its previous frame has completed). One descriptor set per frame slot with every binding, rewritten for
@@ -101,8 +106,9 @@ class SAIGA_VULKAN_API SceneCulling
     // S36a2: inside a cascade's depth pass, the casters of view (1..) with the classes' shadow pipelines (a class
     // without an entry casts nothing; the PrototypeFoliage class only with the foliage texture); returns the number of
     // indirect draw calls
+    // impostorBias (S27c): the depth offset of the impostor casters along the light (m)
     uint32_t recordShadow(vk::CommandBuffer cmd, uint32_t frameIndex, uint32_t view, const mat4& viewProj, float alpha,
-                          ShadowPipelineTable& table, float slopeBias);
+                          ShadowPipelineTable& table, float slopeBias, float impostorBias = 0);
     // S36b: inside an atlas face's pass (D16), the casters of view with the classes' atlas pipelines (the linear depth;
     // light: xyz camera-relative, w 1 / range)
     uint32_t recordAtlas(vk::CommandBuffer cmd, uint32_t frameIndex, uint32_t view, const mat4& viewProj, float alpha,
@@ -115,6 +121,12 @@ class SAIGA_VULKAN_API SceneCulling
     // The foliage texture of the PrototypeFoliage class exists (RenderScene::setFoliageTexture; binding 1 of the
     // lighting set): without it the class is not drawn
     void setFoliageTexture(Texture2DArray* texture) { foliageTexture = texture; }
+    // S27c: the impostor atlas (set 2 of the impostor classes; RenderScene's): without it (or before its first upload)
+    // the impostor classes are not drawn
+    void setImpostorAtlas(ImpostorAtlas* atlas) { impostorAtlas = atlas; }
+    // S27c: the impostors' debug tint per frame (FarFrame farC.x), from the next recordTransfer
+    void setImpostorDebug(bool on) { impostorDebug = on; }
+    bool impostorDebugTint() const { return impostorDebug; }
 
     // The statistics the scan wrote into the frame slot's readback (instancesPerLod, nonEmptyBuckets, the tracked
     // meshes); zeros if the frame did not cull
@@ -185,6 +197,10 @@ class SAIGA_VULKAN_API SceneCulling
     uint32_t drawClass(vk::CommandBuffer cmd, uint32_t frameIndex, int klass, DrawVariant v, int index,
                        const SceneCamera& camera);
     Texture2DArray* foliageTexture = nullptr;
+    ImpostorAtlas* impostorAtlas   = nullptr;
+    bool impostorDebug             = false;
+    // The impostor classes can be drawn (the atlas has its arrays)
+    bool impostorsReady() const;
     std::array<Frame, 2> frames;
     Buffer counts, scratch, compacted, commands, bucketLods;
     uint64_t uploadedLayout = 0;

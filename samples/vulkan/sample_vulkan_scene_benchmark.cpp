@@ -173,7 +173,7 @@ int main(int argc, char** argv)
     const uint64_t firstEmpty = scene.frames() + 1, lastEmpty = firstEmpty + emptyFrames - 1;
     const uint64_t firstMeasured = lastEmpty + warmup + 1, lastMeasured = firstMeasured + measured - 1;
     std::vector<double> cullMs, sceneMs, emptyMs, transferMs, recordingMs, drawCalls;
-    std::array<std::vector<double>, 4> perLod;
+    std::array<std::vector<double>, 5> perLod;
     auto collect = [&]()
     {
         FrameTimes t;
@@ -192,7 +192,7 @@ int main(int argc, char** argv)
         while (scene.takeStatistics(st))
         {
             if (st.frame < firstMeasured || st.frame > lastMeasured) continue;
-            for (int l = 0; l < 4; ++l) perLod[l].push_back(st.instancesPerLod[l]);
+            for (size_t l = 0; l < perLod.size(); ++l) perLod[l].push_back(st.instancesPerLod[l]);
             drawCalls.push_back(st.drawCommands);
         }
     };

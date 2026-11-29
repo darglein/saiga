@@ -352,6 +352,8 @@ class VulkanWorldGolden : public TerrainRenderTest
                   << ", terrain nodes " << st.terrainNodes << " (reference " << ref.perLod[0] << " " << ref.perLod[1]
                   << " " << ref.perLod[2] << ", " << ref.ambiguous << " ambiguous)" << std::endl;
         EXPECT_EQ(fs.frame, scene->frames());
+        // S27c: the prototype trees have no impostor (the fifth LOD entry stays 0)
+        EXPECT_EQ(st.instancesPerLod[Vulkan::kImpostorLod], 0u);
         ForestReferenceTests::expectForest(fs, ref, name);
         // Not checked while the goldens are regenerated: the printed counts replace the committed ones
         if (!goldenGating(deviceName()) || goldenUpdateMode()) return;

@@ -18,6 +18,8 @@
 #include "saiga/vulkan/scene/EnvironmentMap.h"
 #include "saiga/vulkan/scene/GrassPass.h"
 #include "saiga/vulkan/scene/HorizonShadows.h"
+#include "saiga/vulkan/scene/ImpostorAtlas.h"
+#include "saiga/vulkan/scene/ImpostorBaker.h"
 #include "saiga/vulkan/scene/InstanceBuffer.h"
 #include "saiga/vulkan/scene/LightClusters.h"
 #include "saiga/vulkan/scene/LightingDebug.h"
@@ -673,8 +675,9 @@ void SceneFrameRenderer::render(const FrameInfo& frame)
             cmd.setViewport(0, vk::Viewport(0, 0, float(res), float(res), 0.0f, 1.0f));
             cmd.setScissor(0, info.renderArea);
             const ShadowView& v = s.shadowViews[size_t(c)];
+            // S27c: the impostor casters' depth offset (impostorShadowBias texels of the cascade)
             s.culling->recordShadow(cmd, frame.frameIndex, uint32_t(c) + 1, v.viewProj, camera.alpha, *s.shadowTable,
-                                    slopeBias);
+                                    slopeBias, s.params.impostorShadowBias * lighting.cascadeParams[size_t(c)](0));
             if (s.params.lighting.terrainCastsInCascades)
                 s.terrain->renderShadow(cmd, frame.frameIndex, size_t(c), v.viewProj, slopeBias, proto);
             cmd.endRendering();
@@ -692,12 +695,12 @@ void SceneFrameRenderer::render(const FrameInfo& frame)
         in.atlas          = terrainSet ? s.atlas.get() : nullptr;
         in.terrainCleared = !s.atlas->hasSet();
         in.camera         = camera.position;
-        in.hasLight   = lighting.shadowLight(3) > 0;
-        in.light      = Vec3(lighting.shadowLight(0), lighting.shadowLight(1), lighting.shadowLight(2));
-        in.parameters = s.params.lighting;
-        in.force      = fullUpdate;
-        in.frame      = s.frameCount + 1;
-        in.frameIndex = frame.frameIndex;
+        in.hasLight       = lighting.shadowLight(3) > 0;
+        in.light          = Vec3(lighting.shadowLight(0), lighting.shadowLight(1), lighting.shadowLight(2));
+        in.parameters     = s.params.lighting;
+        in.force          = fullUpdate;
+        in.frame          = s.frameCount + 1;
+        in.frameIndex     = frame.frameIndex;
         // probe_lighting: no update during the sequence, so every frame binds the maps of the frame before it (the
         // factors and the radiance of one map state; CodeRabbit #85 round 2); a full update goes to the first frame
         // after
@@ -1208,7 +1211,7 @@ RenderScene::RenderScene(VulkanWindow& window, const VulkanParameters& vulkanPar
     vp.enableImgui      = parameters.imgui;
     renderer            = std::make_unique<SceneFrameRenderer>(*this, window, vp);
     meshPool            = std::make_unique<MeshPool>();
-    meshPool->init(base(), params.vertexCapacity, params.indexCapacity);
+    meshPool->init(base(), params.vertexCapacity, params.indexCapacity, params.impostorLayerSize);
     // The lighting (S36): set 1 of the scene draws, the ambient, the BRDF LUT
     lightingSet = std::make_unique<SceneLightingSet>();
     lightingSet->init(base());
@@ -1252,6 +1255,8 @@ RenderScene::~RenderScene()
     if (renderer) renderer->waitIdle();
     if (culling) culling->destroy();
     culling.reset();
+    baker.reset();
+    impostors.reset();
     grass.reset();
     terrain.reset();
     atlas.reset();
@@ -1281,6 +1286,8 @@ float RenderScene::frameExposureViewCentre() const
 
 bool RenderScene::renderFrame(const Callback& transferCb, const Callback& renderCb, const std::function<void()>& gui)
 {
+    // S27c: the run-time bakes of the impostors without a file (blocking, before the frame's recording)
+    runImpostorBakes();
     transferFn              = &transferCb;
     renderFn                = &renderCb;
     guiFn                   = &gui;
@@ -1538,6 +1545,7 @@ void RenderScene::setMaterial(MaterialId id, const MaterialData& data)
     // S36b: a caster class or its alpha may change: every static atlas tile is re-rendered (a rare call)
     atlasShadows->invalidateAll();
     meshPool->setMaterial(id, data);
+    impostorSourcesDirty = true;
 }
 
 void RenderScene::checkFoliageInstances() const
@@ -1648,7 +1656,8 @@ void RenderScene::setFoliageTexture(uint32_t foliageSeed)
     // The frames in flight may use the previous texture
     renderer->waitIdle();
     culling->setFoliageTexture(nullptr);
-    foliage = std::make_unique<Texture2DArray>();
+    foliageSeedValue = foliageSeed;
+    foliage          = std::make_unique<Texture2DArray>();
     {
         auto layers = FoliageGenerator::foliageTextures(512, foliageSeed);
         std::vector<const Image*> images;
@@ -1656,11 +1665,13 @@ void RenderScene::setFoliageTexture(uint32_t foliageSeed)
         foliage->fromImages(base(), images, vk::ImageUsageFlagBits::eSampled, false, true);
     }
     culling->setFoliageTexture(foliage.get());
+    impostorSourcesDirty = true;
 }
 
 void RenderScene::setPrototypeSettings(const PrototypeSettings& settings)
 {
-    *protoSettings = settings;
+    *protoSettings       = settings;
+    impostorSourcesDirty = true;
 }
 
 const PrototypeSettings& RenderScene::prototypeSettings() const
@@ -1895,9 +1906,9 @@ void RenderScene::frameLocalLights(const SceneCamera& camera, SceneLighting& blo
     in.space  = camera.space;
     in.camera = camera.position;
     for (size_t k = 0; k < in.planes.size(); ++k) in.planes[k] = camera.planes[k];
-    in.forward      = cameraRotation * Vec3(0, 0, -1);
-    in.on           = p.localLights;
-    in.maxLights    = p.maxLights;
+    in.forward   = cameraRotation * Vec3(0, 0, -1);
+    in.on        = p.localLights;
+    in.maxLights = p.maxLights;
     // The grid's far plane (CodeRabbit #86 round 2: the selection stopped at max(clusterFar, 1), the grid at
     // max(clusterFar, 2 nearPlane))
     in.clusterFar   = std::max(double(p.clusterFar), 2.0 * double(params.nearPlane));
@@ -2010,11 +2021,11 @@ void RenderScene::frameAtlas(vk::CommandBuffer cmd, const SceneCamera& camera, b
             // sphere alone missed a face that only an interpolated pose reaches): the segment of the origins, widened
             // by the scaled mesh-centre offset under any rotation and the padded radius (round 2: the endpoints' sphere
             // centres missed an off-centre mesh rotating between them)
-            const Vec3 origin   = chunkOrigin(d.chunk);
-            const Vec3 a        = origin + d.prev.position;
-            const Vec3 b        = origin + d.curr.position;
-            const Vec3 centre   = 0.5 * (a + b);
-            const double scale  = std::max(d.prev.scale, d.curr.scale);
+            const Vec3 origin  = chunkOrigin(d.chunk);
+            const Vec3 a       = origin + d.prev.position;
+            const Vec3 b       = origin + d.curr.position;
+            const Vec3 centre  = 0.5 * (a + b);
+            const double scale = std::max(d.prev.scale, d.curr.scale);
             const double radius =
                 (m->sphereCenter.cast<double>().norm() + double(m->sphereRadius + m->boundsPadding)) * scale +
                 0.5 * (b - a).norm();
@@ -2375,7 +2386,7 @@ void RenderScene::writeLightingSet(vk::CommandBuffer cmd, uint32_t frameIndex, c
     st.atlas                       = atlasShadows->statistics();
     st.atlas.terrainNodes          = uint32_t(terrain->atlasNodeCount());
     st.atlas.terrainNodesTruncated = uint32_t(terrain->atlasNodesTruncated());
-    st.lights.withoutTiles = st.atlas.lightsWithoutTiles;
+    st.lights.withoutTiles         = st.atlas.lightsWithoutTiles;
     {
         const LightClusters::Statistics& cs = clusterCull->statistics();
         st.lights.clusterCount              = cs.clusters;
@@ -2400,21 +2411,21 @@ void RenderScene::writeLightingSet(vk::CommandBuffer cmd, uint32_t frameIndex, c
         CascadeStatistics& o              = st.cascades[size_t(c)];
         o                                 = CascadeStatistics();
         if (!frameCascades || c >= cascades->count() || !k.valid) continue;
-        o.valid      = true;
-        o.splitNear  = float(k.splitNear);
-        o.splitFar   = float(k.splitFar);
-        o.center     = k.axisX * k.cx + k.axisY * k.cy + k.axisZ * (0.5 * (k.zNear + k.zFar));
-        o.halfExtent = float(k.halfExtent);
-        o.depthRange = float(k.zNear - k.zFar);
-        o.texelSize  = float(k.texelSize);
-        o.interval   = k.interval;
+        o.valid            = true;
+        o.splitNear        = float(k.splitNear);
+        o.splitFar         = float(k.splitFar);
+        o.center           = k.axisX * k.cx + k.axisY * k.cy + k.axisZ * (0.5 * (k.zNear + k.zFar));
+        o.halfExtent       = float(k.halfExtent);
+        o.depthRange       = float(k.zNear - k.zFar);
+        o.texelSize        = float(k.texelSize);
+        o.interval         = k.interval;
         o.lastUpdate       = k.lastUpdate;
         o.updatedThisFrame = k.updated;
-        o.instances  = cascadeInstances[size_t(c)];
-        o.triangles  = cascadeTriangles[size_t(c)];
+        o.instances        = cascadeInstances[size_t(c)];
+        o.triangles        = cascadeTriangles[size_t(c)];
         if (k.updated && size_t(c) < terrain->shadowStats().size())
             cascadeTerrain[size_t(c)] = terrain->shadowStats()[size_t(c)];
-        o.terrainNodes     = uint32_t(cascadeTerrain[size_t(c)].nodes);
+        o.terrainNodes        = uint32_t(cascadeTerrain[size_t(c)].nodes);
         o.terrainTriangles    = uint32_t(cascadeTerrain[size_t(c)].triangles);
         o.terrainDeduplicated = uint32_t(cascadeTerrain[size_t(c)].deduplicated);
     }
@@ -2516,7 +2527,7 @@ void RenderScene::finishProbe()
                 p.position     = run->camera + rel;
                 p.distance     = rel.norm();
             }
-            auto rgb       = [](const vec4& v) { return vec3(v(0), v(1), v(2)); };
+            auto rgb = [](const vec4& v) { return vec3(v(0), v(1), v(2)); };
             // Every linear frame is written with the pre-exposure (also ACES without an environment, which is not
             // physical); the clay output is the display value
             const float pe = run->postLinear ? run->preExposure : 1.0f;
@@ -2623,11 +2634,211 @@ uint64_t RenderScene::scenePipelineCreations() const
 void RenderScene::addMesh(MeshId id, const std::string& name, const MeshLods& lods, MaterialId material)
 {
     meshPool->addMesh(id, name, lods, material);
+    // S27c: baked at run time unless a file arrives first (deferImpostorBake); only an impostor the pool registered
+    // (CodeRabbit: without asserts a rejected layout still took a bake slot)
+    const MeshPool::Mesh* m = meshPool->mesh(id);
+    if (m && m->hasImpostor()) impostorPending.push_back(id);
+}
+
+void RenderScene::ensureImpostorAtlas()
+{
+    if (impostors) return;
+    // Published after init (CodeRabbit: a throwing init left an uninitialized atlas that later calls took as ready)
+    auto atlas = std::make_unique<ImpostorAtlas>();
+    atlas->init(base(), params.impostorLayerSize, params.impostorCapacity);
+    culling->setImpostorAtlas(atlas.get());
+    impostors = std::move(atlas);
+}
+
+ImpostorAtlas& RenderScene::impostorAtlas()
+{
+    ensureImpostorAtlas();
+    return *impostors;
+}
+
+void RenderScene::setImpostor(MeshId mesh, const ImpostorAtlasData& atlas)
+{
+    SAIGA_ASSERT(!transferFn, "setImpostor: not inside renderFrame");
+    const MeshPool::Mesh* m = meshPool->mesh(mesh);
+    SAIGA_ASSERT(m && m->hasImpostor(), "setImpostor: the mesh has no impostor");
+    SAIGA_ASSERT(atlas.layout == m->impostorLayout,
+                 "setImpostor: the atlas's layout differs from the mesh's (\"" + m->name + "\")");
+    ensureImpostorAtlas();
+    const uint32_t layer = impostors->upload(mesh, atlas);
+    meshPool->setImpostorLayer(mesh, layer);
+    // The atlas's own hash (CodeRabbit: the current hash on an atlas baked before a material change hid it from the
+    // dirty scan): a stale atlas is shown and stays pending for a current bake
+    impostorUploadHash[mesh] = atlas.sourceHash;
+    impostorDeferred.erase(std::remove(impostorDeferred.begin(), impostorDeferred.end(), mesh), impostorDeferred.end());
+    const bool current = atlas.sourceHash == impostorSourceHash(mesh);
+    impostorPending.erase(std::remove(impostorPending.begin(), impostorPending.end(), mesh), impostorPending.end());
+    if (!current) impostorPending.push_back(mesh);
+    // Cached atlas faces may hold the last geometric LOD where the impostor is now selected (CodeRabbit; a rare call)
+    atlasShadows->invalidateAll();
+    impostorStats.uploads++;
+}
+
+bool RenderScene::bakeImpostor(MeshId mesh, ImpostorAtlasData& out, std::string& error)
+{
+    SAIGA_ASSERT(!transferFn, "bakeImpostor: not inside renderFrame");
+    const MeshPool::Mesh* m = meshPool->mesh(mesh);
+    if (!m || !m->hasImpostor())
+    {
+        error = "the mesh has no impostor";
+        return false;
+    }
+    if (!baker)
+    {
+        baker = std::make_unique<ImpostorBaker>();
+        baker->init(base());
+    }
+    ImpostorBaker::Input in;
+    in.layout       = m->impostorLayout;
+    in.sphereCenter = m->sphereCenter;
+    in.radius       = m->sphereRadius;
+    in.geometry     = m->bakeSource;
+    in.material     = meshPool->gpuMaterial(m->material);
+    in.palette      = meshPool->gpuPalette();
+    in.foliage      = meshPool->meshClass(mesh) == int(PipelineClass::PrototypeFoliage) - 1;
+    // The classes' culling as SceneCulling's draw pipelines: from index 2 on two-sided
+    in.twoSided = meshPool->meshClass(mesh) >= 2;
+    if (in.foliage)
+    {
+        in.foliageTexture             = foliage.get();
+        const PrototypeAlbedo& a      = protoSettings->colors;
+        in.foliageBlock.foliageParams = vec4(protoSettings->alphaCutoff, 0, 0, 0);
+        in.foliageBlock.albedoLeaves  = vec4(a.leaves(0), a.leaves(1), a.leaves(2), 0);
+        in.foliageBlock.albedoBark    = vec4(a.bark(0), a.bark(1), a.bark(2), 0);
+    }
+    if (!baker->bake(in, out, error)) return false;
+    out.sourceHash = impostorSourceHash(mesh);
+    impostorStats.bakes++;
+    return true;
+}
+
+void RenderScene::deferImpostorBake(MeshId mesh, bool defer)
+{
+    impostorDeferred.erase(std::remove(impostorDeferred.begin(), impostorDeferred.end(), mesh), impostorDeferred.end());
+    if (defer) impostorDeferred.push_back(mesh);
+}
+
+uint64_t RenderScene::impostorSourceHash(MeshId mesh) const
+{
+    const MeshPool::Mesh* m = meshPool->mesh(mesh);
+    if (!m || !m->hasImpostor()) return 0;
+    ImpostorSourceInputs in;
+    in.meshName     = m->name;
+    in.assetVersion = m->assetVersion;
+    in.layout       = m->impostorLayout;
+    in.material     = meshPool->materialData(m->material);
+    if (in.material.usePalette) in.palette = meshPool->palette();
+    in.foliage = meshPool->meshClass(mesh) == int(PipelineClass::PrototypeFoliage) - 1;
+    if (in.foliage)
+    {
+        in.foliageSeed = foliageSeedValue;
+        in.alphaCutoff = protoSettings->alphaCutoff;
+        in.leaves      = protoSettings->colors.leaves;
+        in.bark        = protoSettings->colors.bark;
+    }
+    return Vulkan::impostorSourceHash(in);
+}
+
+std::vector<MeshId> RenderScene::impostorMeshes() const
+{
+    return meshPool->impostorMeshes();
+}
+
+const ImpostorOptions* RenderScene::impostorOptions(MeshId mesh) const
+{
+    const MeshPool::Mesh* m = meshPool->mesh(mesh);
+    return m && m->hasImpostor() ? &m->impostor : nullptr;
+}
+
+ImpostorLayout RenderScene::impostorLayoutOf(MeshId mesh) const
+{
+    const MeshPool::Mesh* m = meshPool->mesh(mesh);
+    return m && m->hasImpostor() ? m->impostorLayout : ImpostorLayout();
+}
+
+bool RenderScene::impostorReady(MeshId mesh) const
+{
+    const MeshPool::Mesh* m = meshPool->mesh(mesh);
+    return m && m->hasImpostor() && m->impostorLayer != MeshPool::noLayer;
+}
+
+const ImpostorStatistics& RenderScene::impostorStatistics()
+{
+    ImpostorStatistics& s = impostorStats;
+    s.layers              = impostors ? impostors->layersUsed() : 0;
+    s.layerCapacity       = impostors ? impostors->layerCapacity() : 0;
+    const auto meshes     = meshPool->impostorMeshes();
+    s.meshes              = uint32_t(meshes.size());
+    s.ready               = 0;
+    for (MeshId id : meshes) s.ready += impostorReady(id) ? 1 : 0;
+    s.deferred = uint32_t(impostorDeferred.size());
+    s.pending  = uint32_t(impostorPending.size());
+    return s;
+}
+
+void RenderScene::setImpostorDebug(bool on)
+{
+    culling->setImpostorDebug(on);
+}
+
+bool RenderScene::impostorDebug() const
+{
+    return culling->impostorDebugTint();
+}
+
+void RenderScene::runImpostorBakes()
+{
+    if (impostorSourcesDirty)
+    {
+        // Regression (S27 review): a material, palette or foliage change after the upload kept the old atlas
+        impostorSourcesDirty = false;
+        for (const auto& [mesh, hash] : impostorUploadHash)
+            if (impostorSourceHash(mesh) != hash &&
+                std::find(impostorPending.begin(), impostorPending.end(), mesh) == impostorPending.end())
+            {
+                impostorPending.push_back(mesh);
+                impostorStats.rebakes++;
+            }
+    }
+    int budget = params.impostorBakesPerFrame;
+    for (size_t i = 0; i < impostorPending.size() && budget > 0;)
+    {
+        const MeshId mesh = impostorPending[i];
+        if (std::find(impostorDeferred.begin(), impostorDeferred.end(), mesh) != impostorDeferred.end() ||
+            (meshPool->meshClass(mesh) == int(PipelineClass::PrototypeFoliage) - 1 && !foliage))
+        {
+            // A file load in flight, or a foliage mesh waiting for the foliage texture
+            ++i;
+            continue;
+        }
+        budget--;
+        ImpostorAtlasData data;
+        std::string error;
+        if (bakeImpostor(mesh, data, error))
+            setImpostor(mesh, data);
+        else
+        {
+            impostorStats.failedBakes++;
+            std::cerr << "RenderScene: the impostor of \"" << meshPool->mesh(mesh)->name
+                      << "\" cannot be baked: " << error << std::endl;
+            impostorPending.erase(impostorPending.begin() + std::ptrdiff_t(i));
+        }
+    }
 }
 
 MeshId RenderScene::findMesh(const std::string& name) const
 {
     return meshPool->findMesh(name);
+}
+
+std::string RenderScene::meshName(MeshId id) const
+{
+    const MeshPool::Mesh* m = meshPool->mesh(id);
+    return m ? m->name : std::string();
 }
 
 MaterialId RenderScene::findMaterial(const std::string& name) const
@@ -2638,6 +2849,7 @@ MaterialId RenderScene::findMaterial(const std::string& name) const
 void RenderScene::setPalette(const std::vector<PaletteEntry>& palette)
 {
     meshPool->setPalette(palette);
+    impostorSourcesDirty = true;
 }
 
 // S36b: the world bounds of a set as a dirty bound of the shadow atlas (its static tiles in range are re-rendered)

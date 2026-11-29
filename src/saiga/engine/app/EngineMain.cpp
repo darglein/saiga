@@ -161,6 +161,15 @@ bool parseCommandLine(int argc, const char* const* argv, const std::vector<std::
             if (!v) return false;
             setup.saveDirectory = v;
         }
+        else if (a == "--bake-impostors")
+        {
+            // S27c: an optional directory (not another option)
+            options.bakeImpostors = true;
+            setup.headless        = true;
+            setup.mcpPort         = 0;
+            if (i + 1 < argc && std::strncmp(argv[i + 1], "--", 2) != 0 && argv[i + 1][0] != '\0')
+                options.bakeDirectory = argv[++i];
+        }
         else if (a == "--coop")
         {
             options.coop = true;
@@ -214,6 +223,12 @@ bool parseCommandLine(int argc, const char* const* argv, const std::vector<std::
             }
             return false;
         }
+    }
+    if (options.bakeImpostors && (setup.noRender || options.runScenarios || !options.benchmark.empty() ||
+                                  options.coop || !setup.saveDirectory.empty()))
+    {
+        error = "--bake-impostors bakes and exits (not with --no-render, --scenarios, --benchmark, --coop or --save)";
+        return false;
     }
     if (options.coop && (options.runScenarios || !options.benchmark.empty()))
     {
@@ -294,7 +309,8 @@ int engineMain(int argc, const char* const* argv, EngineAppSetup setup, const st
                   << " [--headless] [--no-render] [--benchmark <name>] [--screenshot <file>] [--screenshot-frame N] "
                      "[--width N] [--height N] [--validation] [--no-vsync] [--stats] [--tonemap identity|aces] "
                      "[--exposure x] [--time-of-day h] [--day-length s] "
-                     "[--scenarios [filter]] [--mcp-port N] [--data <dir>] [--coop [delay]] [--save <dir>]";
+                     "[--scenarios [filter]] [--mcp-port N] [--data <dir>] [--coop [delay]] [--save <dir>] "
+                     "[--bake-impostors [dir]]";
         for (const std::string& f : gameFlags) std::cerr << " [" << f << "]";
         std::cerr << std::endl;
         return 1;
@@ -306,6 +322,8 @@ int engineMain(int argc, const char* const* argv, EngineAppSetup setup, const st
         EngineApp app(setup, options);
         constructed = true;
         if (start) start(app, options);
+        // S27c: the impostors of the meshes the game registered (World::registerMesh, its render hooks)
+        if (options.bakeImpostors) return app.bakeImpostors(options.bakeDirectory);
         // S25: the save directory after the game's start (an existing one replaces the world through the load path)
         app.openSaveDirectory();
         // S36: --time-of-day / --day-length after the game's start (its world exists and has its state)

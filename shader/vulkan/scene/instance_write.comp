@@ -9,7 +9,7 @@
 // The write pass of RenderScene's culling (S18, docs/engine_design.md §10.2): every invocation reads its scratch entry
 // of the count pass per view of the chunk's mask (S36a2; no second visibility decision) and, if visible, writes its
 // compacted entry at the bucket's firstInstance + slot: uvec2(instance index with dynamicBit for dynamics, offset slot
-// | LOD << 24).
+// | LOD << 24) (S27c: the scratch entry's LOD in bits 29-31, 4 the impostor).
 
 #include "instance_common.glsl"
 
@@ -65,8 +65,8 @@ void main()
         uvec2 e = scratch[base + k * 256u + i];
         k++;
         if (e.x == notVisible) continue;
-        uint bucket = e.x & 0x3FFFFFFFu;
-        uint lod    = e.x >> 30;
+        uint bucket = e.x & 0x1FFFFFFFu;
+        uint lod    = e.x >> 29;
         compacted[commands[bucket * 5u + 4u] + e.y] = uvec2(index, slot | (lod << 24));
     }
 }

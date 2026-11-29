@@ -84,6 +84,11 @@ src/
                         dynamic instances; S27a: the far rules of far-managed instances, StaticInstance flags,
                         FarRenderParameters, the FarFrame block), SceneCulling (offset table, GPU culling count/scan/write passes, indexed
                         indirect draws per pipeline class, flat shading), MeshImport (glTF via assimp, flat colors);
+                        S27c impostors (§10.4): MeshLods::impostor (billboard or octahedral per mesh, the fifth LOD in the
+                        internal classes ImpostorOctahedral / ImpostorBillboard), ImpostorAtlas (three arrays, one layer
+                        per mesh), ImpostorFile (the .impostor codec, the source hash, the frame math's CPU reference),
+                        ImpostorBaker (the classes' IMPOSTOR_BAKE variants), impostor*.vert/.frag/.glsl and
+                        lighting/shadow_impostor.* (the shadow pipeline table's impostor entries);
                         terrain (S20): TerrainAtlas (the GPU terrain set: int32 storage buffers of tiles, pyramid, page
                         table and grass masks, the upload queue with a per-frame byte cap), TerrainPass (CDLOD in
                         double with a 64 m frame anchor, skirts, the water plane, the sky, TerrainFrame), GrassPass
@@ -148,7 +153,8 @@ src/
                         net/GenerationInfo (S26: the generation info of JoinAccept and Resync); tests/test_engine_content.cpp (+ content_lint.h, the fixture in
                         tests/content_lint_fixture/, content_test_generator.h, content_test_setup.h),
                         _content_benchmark.cpp; tests/test_engine_far_content.cpp (+ far_test_setup.h),
-                        _far_benchmark.cpp, tests/test_vulkan_far_content.cpp (S27a); streaming/ (S24, §12.3; worlds with WorldConfig::streaming):
+                        _far_benchmark.cpp, tests/test_vulkan_far_content.cpp (S27a), tests/test_vulkan_impostors.cpp and
+                        tests/test_engine_far_render.cpp (S27c); streaming/ (S24, §12.3; worlds with WorldConfig::streaming):
                         ChunkResidency (the resident chunk set around the streaming centres: pinned level-0 base tiles,
                         held placements, residency jobs on the streaming pool applied in phase 7, the step-start
                         refresh, synchronous mode for ScenarioWorld, completeResidency, dropAll), SimulationSet (the
@@ -360,7 +366,7 @@ cmake --build build --parallel -- -k 0
 
 The configure prints `Module enabled: <Name>` and `Test enabled: <name>` lines — check them to see
 what is actually built. With the CI options on a plain Ubuntu 24.04, that is **Core + Opengl + Vulkan + Engine** and
-99 tests (incl. 10 compile-fail cases of the ECS field rules, `tests/compile_fail/`; a test binary whose tests all skip, e.g. the Vulkan tests without a driver, is reported by ctest as skipped). The Vision module and its tests need `-DSAIGA_WITH_TINY_EIGEN=OFF` (real Eigen); the Ceres-based vision tests (`test_vision_bundle_adjustment*`, `test_vision_pose_*`,
+101 tests (incl. 10 compile-fail cases of the ECS field rules, `tests/compile_fail/`; a test binary whose tests all skip, e.g. the Vulkan tests without a driver, is reported by ctest as skipped). The Vision module and its tests need `-DSAIGA_WITH_TINY_EIGEN=OFF` (real Eigen); the Ceres-based vision tests (`test_vision_bundle_adjustment*`, `test_vision_pose_*`,
 `test_vision_imu_decoupled_solver`) are only built when Ceres is installed.
 
 ## Tests
@@ -444,7 +450,10 @@ ctest -R test_core_ini --output-on-failure             # one test
     far block's nodes; one ContentCache per version, the full chunks of a check generated on a JobPool(3)),
     `test_vulkan_far_content` 0.5 s and `test_engine_far_benchmark` 0.3 s (the quick form), S27b's `test_engine_far_net`
     1 s (a host and a client over loopback on the far test setup with streaming; one ContentCache, the far bases built
-    once), every other binary <= 2 s. These
+    once), S27c's `test_vulkan_impostors` 1.6 s (14 tests: the bakes of the test meshes shared by the process, the
+    impostor pipelines' first compiles, the shadow scenes with 1024 cascades) and `test_engine_far_render` 1.5 s (the
+    golden far_forest 1.25 s: the far nodes within 2.5 km, the first frame's pipelines and bakes, one 512 x 512 frame of
+    about 25 k impostors), every other binary <= 2 s. These
     are ceilings: a change that makes a binary slower than its budget makes it
     faster again or explains why. `ctest --parallel 4` on lavapipe: 14 s (before: 60 s, 30 s after the first pass); the
     10 compile-fail cases run one at a time (one build directory) and cost ~0.75 s each with Makefiles (most of it the
@@ -499,7 +508,11 @@ ctest -R test_core_ini --output-on-failure             # one test
   lighting goldens (S36a1c: `lighting_noon`, `lighting_sunset`, `lighting_night`, `lighting_clouds`; ACES, a fixed
   EV100, golden mode with the sun and moon shadows, `goldenSceneParameters`; S36b: `lighting_local_lights` and
   `lighting_enclosed_lights`, the local lights with the shadow atlas) with
-  `./build/tests/test_engine_lighting_render --gtest_filter='LightingGolden.*'`.
+  `./build/tests/test_engine_lighting_render --gtest_filter='LightingGolden.*'`. The impostor goldens (S27c:
+  `impostor_kinds`, the test tree as the mesh | billboard | octahedral impostor; `far_forest`, the far test world's
+  far nodes as impostors with their shadows; both ACES at a fixed EV100 in golden mode, the impostors baked in process)
+  with `./build/tests/test_vulkan_impostors --gtest_filter='ImpostorGolden.*'` and
+  `./build/tests/test_engine_far_render --gtest_filter='FarGolden.*'`.
   If CI fails after a Mesa update, take the actual images of the failed run (the artifact exists only for a run
   whose comparison failed; the actual images are saved like goldens):
   `gh run download <run-id> -n golden-failed-ubuntu -D /tmp/golden`, then
@@ -597,7 +610,12 @@ existing one is loaded), committed every 300 s of world time, at the `quit` tool
 `game_flight` (the only streaming game) entities beyond the kept distance of every player unload into their chunk's
 stored groups and reload when the chunk is ready again. The platformer's `--cellar`
 (S21) runs its demo through the enclosed cellar (the screenshot shows the cellar, solo and with `--coop`):
-`SAIGA_SCREENSHOT=/tmp/cellar.png ./build/samples/games/game_platformer --demo --cellar`. Stages that change the
+`SAIGA_SCREENSHOT=/tmp/cellar.png ./build/samples/games/game_platformer --demo --cellar`. Impostors (S27c): a mesh
+with `MeshLods::impostor` reads `<data directory>/impostors/<name with '/' as '_', '_' as '-_', '-' as '--'>.<kind>.impostor`; a missing or stale
+file (another source hash: a changed mesh builder bumps `MeshLods::assetVersion`) is baked at run time and logged
+once, and `--benchmark` refuses it; `--bake-impostors [dir]` (any engine game, headless) writes the files of every such
+mesh and exits; the app tool `set_far_render` (the GPU far rules, `impostor_debug`: a tint per impostor frame) and the
+Engine tab's Far content section show the impostors. Stages that change the
 renderer, physics, animation or camera keep the demos working, run their scenarios and show their feature in them.
 The demos enable the environment (S36a1c, `samples/games/common/Environment.*`: `data/<game>/environment.json` if it
 exists) and render **ACES by default** (`--tonemap identity`: the clay view with the studio light); flight's `--demo`

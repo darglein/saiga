@@ -12,7 +12,7 @@
 // counts per LOD of the tracked meshes (their IDs in the statistics, written by the host for this frame; a mesh beyond
 // the table, unregistered or without the LOD: 0). S36a2: the buckets of every view (view * bucketsPerView + ...); the
 // per-LOD counts, the non-empty buckets and the tracked meshes are the main view's (view 0), and per view the drawn
-// instances and triangles.
+// instances and triangles. S27c: the impostor LOD (4) counts into its own words (impostorInstances, trackedImpostor).
 
 #include "instance_common.glsl"
 
@@ -45,6 +45,10 @@ layout(std430, set = 0, binding = 9) buffer Statistics
     uint trackedPerLod[maxTrackedMeshes * 4u];
     uint viewInstances[16];
     uint viewTriangles[16];
+    // S27c: the impostor LOD (instancesPerLod's fifth entry) and the tracked meshes' impostor counts
+    uint impostorInstances;
+    uint statPad[3];
+    uint trackedImpostor[maxTrackedMeshes];
 };
 
 layout(push_constant) uniform Push
@@ -57,7 +61,7 @@ layout(push_constant) uniform Push
 pc;
 
 shared uint sums[256];
-shared uint lodCounts[4];
+shared uint lodCounts[5];
 shared uint nonEmpty;
 shared uint viewInst[16];
 shared uint viewTri[16];
@@ -66,7 +70,7 @@ shared uint running;
 void main()
 {
     uint lid = gl_LocalInvocationID.x;
-    if (lid < 4u) lodCounts[lid] = 0u;
+    if (lid < 5u) lodCounts[lid] = 0u;
     if (lid < 16u)
     {
         viewInst[lid] = 0u;
@@ -101,7 +105,7 @@ void main()
                 uint view = b / max(pc.bucketsPerView, 1u);
                 if (view == 0u)
                 {
-                    atomicAdd(lodCounts[bucketLods[b] & 3u], c);
+                    atomicAdd(lodCounts[min(bucketLods[b], 4u)], c);
                     atomicAdd(nonEmpty, 1u);
                 }
                 atomicAdd(viewInst[min(view, 15u)], c);
@@ -113,6 +117,7 @@ void main()
         barrier();
     }
     if (lid < 4u) instancesPerLod[lid] = lodCounts[lid];
+    if (lid == 4u) impostorInstances = lodCounts[4];
     if (lid == 0u) nonEmptyBuckets = nonEmpty;
     if (lid < 16u)
     {
@@ -131,5 +136,16 @@ void main()
             if (id < pc.meshCount && l < meshes[id].lodCount) v = counts[meshes[id].bucketBase + l];
         }
         trackedPerLod[lid] = v;
+    }
+    // S27c: the tracked meshes' impostor bucket
+    if (lid < maxTrackedMeshes)
+    {
+        uint v = 0u;
+        if (lid < min(trackedCount, maxTrackedMeshes))
+        {
+            uint id = trackedMeshes[lid];
+            if (id < pc.meshCount && impostorKind(meshes[id]) != 0u) v = counts[meshes[id].impostor.bucket];
+        }
+        trackedImpostor[lid] = v;
     }
 }

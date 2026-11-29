@@ -9,6 +9,7 @@
 #include "saiga/core/image/managedImage.h"
 #include "saiga/vulkan/Renderer.h"
 #include "saiga/vulkan/pipeline/PipelineInfo.h"
+#include "saiga/vulkan/scene/ImpostorFile.h"
 #include "saiga/vulkan/scene/LightClusters.h"
 #include "saiga/vulkan/scene/RenderSceneTypes.h"
 #include "saiga/vulkan/scene/SceneLighting.h"
@@ -20,6 +21,7 @@
 #include <cmath>
 #include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -51,6 +53,8 @@ class HorizonShadows;
 class LocalLights;
 class LightClusters;
 class ShadowAtlas;
+class ImpostorAtlas;
+class ImpostorBaker;
 class ImGuiVulkanRenderer;
 struct Texture2DArray;
 struct SceneCamera;
@@ -200,6 +204,8 @@ class SAIGA_VULKAN_API RenderScene
     // The ID of a registered mesh or material name (0: none); e.g. a game re-attaching its content to the scene
     MeshId findMesh(const std::string& name) const;
     MaterialId findMaterial(const std::string& name) const;
+    // The name of a registered mesh (empty: none)
+    std::string meshName(MeshId id) const;
     // The game's palette (at most 4096 entries), read by the materials with usePalette
     void setPalette(const std::vector<PaletteEntry>& palette);
 
@@ -258,6 +264,33 @@ class SAIGA_VULKAN_API RenderScene
     uint64_t staticInstanceCapacity() const;
     // The indirect draws use multiDrawIndirect (device feature and RenderSceneParameters::allowMultiDrawIndirect)
     bool multiDrawIndirect() const;
+
+    // ---- impostors (S27c, docs/engine_design.md §10.4, H13-H15) ----------------------------------------------------
+    // A mesh with MeshLods::impostor draws its last geometric LOD up to the impostor's end until its atlas is set:
+    // setImpostor uploads a decoded .impostor file (the engine's VulkanRenderSink reads them on its streaming pool) or
+    // a bake; a mesh without one is baked at the start of a renderFrame (at most impostorBakesPerFrame per frame)
+    // unless deferred. Main thread, outside of renderFrame (the uploads and bakes are blocking on the main queue) The
+    // data's layout must be the mesh's (asserted); from the next frame
+    void setImpostor(MeshId mesh, const ImpostorAtlasData& atlas);
+    // Bakes the mesh's impostor now (its source hash in out.sourceHash); false and an error if it cannot (no impostor,
+    // a PrototypeFoliage mesh without the foliage texture)
+    bool bakeImpostor(MeshId mesh, ImpostorAtlasData& out, std::string& error);
+    // A file load in flight (the sink): no run-time bake until released (false; a missing or stale file)
+    void deferImpostorBake(MeshId mesh, bool defer);
+    // The source hash of the mesh's impostor now (its options, material, palette, foliage seed; 0: no impostor)
+    uint64_t impostorSourceHash(MeshId mesh) const;
+    // The meshes with an impostor (registration order) and their options
+    std::vector<MeshId> impostorMeshes() const;
+    const ImpostorOptions* impostorOptions(MeshId mesh) const;
+    // The frame layout of the mesh's impostor (kind None without one)
+    ImpostorLayout impostorLayoutOf(MeshId mesh) const;
+    bool impostorReady(MeshId mesh) const;
+    const ImpostorStatistics& impostorStatistics();
+    // The atlas arrays (tests: the uploaded layers)
+    ImpostorAtlas& impostorAtlas();
+    // The debug tint of the impostors by the frame of the largest weight (set_far_render's impostor_debug)
+    void setImpostorDebug(bool on);
+    bool impostorDebug() const;
     // S36a2 (tests): the shadow views the culling uses instead of the cascades' (culled and counted in the statistics,
     // RenderStatistics::cascadeInstances, but not drawn); nullopt: the cascades'
     void setShadowViewsOverride(std::optional<std::vector<ShadowView>> views)
@@ -487,8 +520,8 @@ class SAIGA_VULKAN_API RenderScene
     std::unique_ptr<LocalLights> lightTable;
     std::unique_ptr<LightClusters> clusterCull;
     std::unique_ptr<ClusterGrid> clusterGrid;
-    bool frameClusters      = false;
-    float clusterHeatScale  = 16;
+    bool frameClusters     = false;
+    float clusterHeatScale = 16;
     void clusterOverlays();
     // S36b: the shadow atlas (the frame's faces to render and their views)
     std::unique_ptr<ShadowAtlas> atlasShadows;
@@ -575,8 +608,24 @@ class SAIGA_VULKAN_API RenderScene
     std::unique_ptr<TerrainAtlas> atlas;
     std::unique_ptr<TerrainPass> terrain;
     std::unique_ptr<GrassPass> grass;
-    // The foliage texture of setFoliageTexture
+    // The foliage texture of setFoliageTexture (S27c: its seed, part of the impostor source hash)
     std::unique_ptr<Texture2DArray> foliage;
+    uint32_t foliageSeedValue = 0;
+    // S27c: the impostors (the atlas is created at the first upload, the baker at the first bake), the meshes waiting
+    // for a run-time bake and those deferred by a file load
+    std::unique_ptr<ImpostorAtlas> impostors;
+    std::unique_ptr<ImpostorBaker> baker;
+    std::vector<MeshId> impostorPending;
+    std::vector<MeshId> impostorDeferred;
+    // The source hash of each uploaded impostor at its upload; a change of the inputs (setMaterial, setPalette,
+    // setFoliageTexture, setPrototypeSettings) marks the sources dirty and the next runImpostorBakes queues every mesh
+    // whose hash differs for a re-bake (the layer is replaced in place)
+    std::map<MeshId, uint64_t> impostorUploadHash;
+    bool impostorSourcesDirty = false;
+    ImpostorStatistics impostorStats;
+    void ensureImpostorAtlas();
+    // The run-time bakes of a frame (renderFrame, before the recording)
+    void runImpostorBakes();
     // The frame's check without the foliage texture (S23c, F4; only with SAIGA_ASSERTS, SceneCulling never draws the
     // class without the texture): asserts that no instance set or dynamic instance draws a mesh of the PrototypeFoliage
     // class

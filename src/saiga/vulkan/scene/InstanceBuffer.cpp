@@ -129,7 +129,7 @@ void InstanceBuffer::padBounds(Set& s, const MeshPool& meshes)
     {
         const MeshPool::Mesh* m = meshes.mesh(id);
         padding                 = std::max(padding, double(m->boundsPadding));
-        s.maxEndDistance        = std::max(s.maxEndDistance, double(m->lastEndDistance()));
+        s.maxEndDistance        = std::max(s.maxEndDistance, double(m->cullEndDistance()));
     }
     // The GPU grows the padded sphere of a compensated instance by up to farCompensationMax (CodeRabbit #97: the
     // padding was not scaled, and a set could be rejected while a grown instance reached the frustum)

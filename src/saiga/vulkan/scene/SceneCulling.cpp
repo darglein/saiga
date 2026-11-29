@@ -7,6 +7,7 @@
 #include "saiga/vulkan/scene/SceneCulling.h"
 
 #include "saiga/vulkan/Renderer.h"
+#include "saiga/vulkan/scene/ImpostorAtlas.h"
 #include "saiga/vulkan/scene/InstanceBuffer.h"
 #include "saiga/vulkan/scene/MeshPool.h"
 #include "saiga/vulkan/scene/SceneLightingSet.h"
@@ -67,6 +68,7 @@ struct GpuFarFrame
 {
     float farA[4];  // D0, fadeBand, gamma, maxScale
     float farB[4];  // minPixels, pixelsPerRadian, viewDistance, log2(levelRatio)
+    float farC[4];  // S27c: x the impostors' debug tint
 };
 
 struct CountPush
@@ -123,8 +125,12 @@ struct GpuStatistics
     // S36a2: per view the drawn instances and triangles
     uint32_t viewInstances[kMaxCullViews];
     uint32_t viewTriangles[kMaxCullViews];
+    // S27c: the impostor LOD of the main view and of the tracked meshes
+    uint32_t impostorInstances;
+    uint32_t pad[3];
+    uint32_t trackedImpostor[maxTrackedMeshes];
 };
-static_assert(sizeof(GpuStatistics) == 32 + maxTrackedMeshes * 20 + kMaxCullViews * 8,
+static_assert(sizeof(GpuStatistics) == 48 + maxTrackedMeshes * 24 + kMaxCullViews * 8,
               "Statistics of bucket_scan.comp");
 
 DescriptorSetLayout sceneLayout()
@@ -282,10 +288,32 @@ void SceneCulling::createDrawPipeline(DrawVariant v, int index, Pipeline& p)
     };
     const std::vector<std::string> flatShaders = {"vulkan/scene/instance.vert", "vulkan/scene/flat.frag"};
     PipelineInfo info;
-    if (v == DrawVariant::Draw)
+    if (v == DrawVariant::Draw && (index == impostorOctahedralClass || index == impostorBillboardClass))
+    {
+        // S27c: the impostor cards (both kinds share the shaders; the mesh record selects the frame set), set 2 the
+        // impostor atlas; the reconstructed depth is written (depth_less: never in front of the card), alpha to
+        // coverage with MSAA, no culling (the card faces the camera)
+        info.depthStencilState.depthCompareOp       = vk::CompareOp::eGreaterOrEqual;
+        info.rasterizationState.cullMode            = vk::CullModeFlagBits::eNone;
+        info.multisampleState.alphaToCoverageEnable = VK_TRUE;
+        info.addVertexBinding(0, sizeof(MeshVertex), vk::VertexInputRate::eVertex,
+                              {{0, 0, vk::Format::eR32G32B32Sfloat, uint32_t(offsetof(MeshVertex, position))}});
+        p.init(*base, 3);
+        p.addDescriptorSetLayout(sceneLayout(), 0);
+        p.addDescriptorSetLayout(SceneLightingSet::layout(), 1);
+        p.addDescriptorSetLayout(ImpostorAtlas::layout(), 2);
+        p.addPushConstantRange(
+            {vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, 0, sizeof(DrawPush)});
+        p.shaderPipeline.loadGLSL(base->device,
+                                  {{"vulkan/scene/impostor.vert", vk::ShaderStageFlagBits::eVertex, ""},
+                                   {"vulkan/scene/impostor.frag", vk::ShaderStageFlagBits::eFragment, ""}});
+        creations++;
+        p.create(formats, info);
+    }
+    else if (v == DrawVariant::Draw)
     {
         // One class's pipeline: opaque, alpha-masked, two-sided, alpha-masked two-sided, prototype foliage
-        // (MeshPool::pipelineClassIndex)
+        // (MeshPool::pipelineClassIndex; the impostor classes above)
         const bool foliage                    = index == int(PipelineClass::PrototypeFoliage) - 1;
         const bool twoSided                   = index >= 2;
         info.depthStencilState.depthCompareOp = vk::CompareOp::eGreaterOrEqual;  // reversed-Z
@@ -505,6 +533,7 @@ void SceneCulling::recordTransfer(vk::CommandBuffer cmd, uint32_t frameIndex, Me
     {
         GpuFarFrame g;
         std::memset(&g, 0, sizeof(g));
+        g.farC[0] = impostorDebug ? 1.0f : 0.0f;
         if (farRules.fullDistance > 0)
         {
             g.farA[0] = farRules.fullDistance;
@@ -719,6 +748,11 @@ uint32_t SceneCulling::drawClass(vk::CommandBuffer cmd, uint32_t frameIndex, int
     push.pad         = 0;
     p.bindRawDescriptorSet(cmd, f.set, 0);
     p.bindRawDescriptorSet(cmd, lightingSet->set(frameIndex), 1);
+    if (klass == impostorOctahedralClass || klass == impostorBillboardClass)
+    {
+        vk::DescriptorSet atlasSet = impostorAtlas->set(frameIndex);
+        p.bindRawDescriptorSet(cmd, atlasSet, 2);
+    }
     p.pushConstant(cmd, vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, sizeof(push), &push);
     return drawRange(cmd, frameIndex, klass, 0);
 }
@@ -775,6 +809,8 @@ uint32_t SceneCulling::recordDraw(vk::CommandBuffer cmd, uint32_t frameIndex, co
         // frame with such instances asserts in RenderScene with SAIGA_ASSERTS). Only the draw is skipped: the GPU
         // culling still processes those instances, and its statistics (instancesPerLod, the tracked meshes) count them
         if (c == int(PipelineClass::PrototypeFoliage) - 1 && !foliageTexture) continue;
+        // S27c: the impostor classes need the atlas (no instance selects the impostor LOD before its upload)
+        if ((c == impostorOctahedralClass || c == impostorBillboardClass) && !impostorsReady()) continue;
         if (prepass && (c == 0 || c == 2))
             calls += drawClass(cmd, frameIndex, c, DrawVariant::Equal, c / 2, camera);
         else
@@ -783,8 +819,13 @@ uint32_t SceneCulling::recordDraw(vk::CommandBuffer cmd, uint32_t frameIndex, co
     return calls;
 }
 
+bool SceneCulling::impostorsReady() const
+{
+    return impostorAtlas && impostorAtlas->ready();
+}
+
 uint32_t SceneCulling::recordShadow(vk::CommandBuffer cmd, uint32_t frameIndex, uint32_t view, const mat4& viewProj,
-                                    float alpha, ShadowPipelineTable& table, float slopeBias)
+                                    float alpha, ShadowPipelineTable& table, float slopeBias, float impostorBias)
 {
     Frame& f = frames[frameIndex];
     if (!f.culled || view >= f.viewCount) return 0;
@@ -793,7 +834,11 @@ uint32_t SceneCulling::recordShadow(vk::CommandBuffer cmd, uint32_t frameIndex, 
     {
         if (f.ranges[c].count == 0) continue;
         if (c == int(PipelineClass::PrototypeFoliage) - 1 && !foliageTexture) continue;
-        if (!table.bind(cmd, c, f.set, lightingSet->shadowSet(frameIndex), viewProj, alpha, slopeBias)) continue;
+        const bool impostor = c == impostorOctahedralClass || c == impostorBillboardClass;
+        if (impostor && !impostorsReady()) continue;
+        if (!table.bind(cmd, c, f.set, lightingSet->shadowSet(frameIndex), viewProj, alpha, slopeBias,
+                        impostor ? impostorAtlas->set(frameIndex) : vk::DescriptorSet(), impostorBias))
+            continue;
         calls += drawRange(cmd, frameIndex, c, view);
     }
     return calls;
@@ -809,7 +854,11 @@ uint32_t SceneCulling::recordAtlas(vk::CommandBuffer cmd, uint32_t frameIndex, u
     {
         if (f.ranges[c].count == 0) continue;
         if (c == int(PipelineClass::PrototypeFoliage) - 1 && !foliageTexture) continue;
-        if (!table.bindAtlas(cmd, c, f.set, lightingSet->shadowSet(frameIndex), viewProj, alpha, light)) continue;
+        const bool impostor = c == impostorOctahedralClass || c == impostorBillboardClass;
+        if (impostor && !impostorsReady()) continue;
+        if (!table.bindAtlas(cmd, c, f.set, lightingSet->shadowSet(frameIndex), viewProj, alpha, light,
+                             impostor ? impostorAtlas->set(frameIndex) : vk::DescriptorSet()))
+            continue;
         calls += drawRange(cmd, frameIndex, c, view);
     }
     return calls;
@@ -841,10 +890,11 @@ void SceneCulling::readStatistics(uint32_t frameIndex, RenderStatistics& out)
     GpuStatistics g;
     std::memset(&g, 0, sizeof(g));
     if (f.stats) std::memcpy(&g, f.stats.getMappedPointer(), sizeof(g));
-    for (int i = 0; i < 4; ++i) out.instancesPerLod[i] = g.instancesPerLod[i];
-    out.nonEmptyBuckets = g.nonEmptyBuckets;
-    out.farInstances    = g.farInstances;
-    out.farFaded        = g.farFaded;
+    for (int i = 0; i < 4; ++i) out.instancesPerLod[size_t(i)] = g.instancesPerLod[i];
+    out.instancesPerLod[kImpostorLod] = g.impostorInstances;
+    out.nonEmptyBuckets               = g.nonEmptyBuckets;
+    out.farInstances                  = g.farInstances;
+    out.farFaded                      = g.farFaded;
     for (int v = 0; v < kMaxCascades; ++v)
     {
         out.cascadeInstances[size_t(v)] = g.viewInstances[v + 1];
@@ -855,7 +905,8 @@ void SceneCulling::readStatistics(uint32_t frameIndex, RenderStatistics& out)
     {
         RenderStatistics::TrackedMesh m;
         m.mesh = MeshId(g.trackedMeshes[t]);
-        for (int l = 0; l < 4; ++l) m.instancesPerLod[l] = g.trackedPerLod[t][l];
+        for (int l = 0; l < 4; ++l) m.instancesPerLod[size_t(l)] = g.trackedPerLod[t][l];
+        m.instancesPerLod[kImpostorLod] = g.trackedImpostor[t];
         out.trackedMeshes.push_back(m);
     }
 }

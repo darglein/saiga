@@ -6,6 +6,7 @@
 
 #include "saiga/vulkan/scene/ShadowPipelineTable.h"
 
+#include "saiga/vulkan/scene/ImpostorAtlas.h"
 #include "saiga/vulkan/scene/SceneCulling.h"
 #include "saiga/vulkan/scene/SceneLightingSet.h"
 
@@ -32,8 +33,17 @@ static_assert(sizeof(ShadowPush) == 96, "Push of the shadow shaders");
 
 ShadowPipelineTable::Entry ShadowPipelineTable::defaultEntry(int klass)
 {
-    // MeshPool::pipelineClassIndex: opaque, alpha-masked, two-sided, alpha-masked two-sided, prototype foliage
+    // MeshPool::pipelineClassIndex: opaque, alpha-masked, two-sided, alpha-masked two-sided, prototype foliage; S27c:
+    // the impostor classes
     Entry e;
+    if (klass == impostorOctahedralClass || klass == impostorBillboardClass)
+    {
+        e.vertexShader   = "vulkan/scene/lighting/shadow_impostor.vert";
+        e.fragmentShader = "vulkan/scene/lighting/shadow_impostor.frag";
+        e.twoSided       = true;
+        e.impostorSet    = true;
+        return e;
+    }
     e.vertexShader = "vulkan/scene/lighting/shadow_depth.vert";
     e.twoSided     = klass >= 2;
     if (klass == 1 || klass == 3) e.fragmentShader = "vulkan/scene/lighting/shadow_alpha.frag";
@@ -92,14 +102,20 @@ void ShadowPipelineTable::createVariant(int klass, bool atlas)
         info.rasterizationState.depthBiasEnable = VK_TRUE;
         info.dynamicStateEnables.push_back(vk::DynamicState::eDepthBias);
     }
-    info.addVertexBinding(0, sizeof(MeshVertex), vk::VertexInputRate::eVertex,
-                          {{0, 0, vk::Format::eR32G32B32Sfloat, uint32_t(offsetof(MeshVertex, position))},
-                           {1, 0, vk::Format::eR32Uint, uint32_t(offsetof(MeshVertex, normal))},
-                           {2, 0, vk::Format::eR32Uint, uint32_t(offsetof(MeshVertex, color))},
-                           {3, 0, vk::Format::eR32G32Sfloat, uint32_t(offsetof(MeshVertex, uv))}});
-    p->init(*base, 2);
+    // S27c: the impostor cards read only the quad's corner
+    if (e.impostorSet)
+        info.addVertexBinding(0, sizeof(MeshVertex), vk::VertexInputRate::eVertex,
+                              {{0, 0, vk::Format::eR32G32B32Sfloat, uint32_t(offsetof(MeshVertex, position))}});
+    else
+        info.addVertexBinding(0, sizeof(MeshVertex), vk::VertexInputRate::eVertex,
+                              {{0, 0, vk::Format::eR32G32B32Sfloat, uint32_t(offsetof(MeshVertex, position))},
+                               {1, 0, vk::Format::eR32Uint, uint32_t(offsetof(MeshVertex, normal))},
+                               {2, 0, vk::Format::eR32Uint, uint32_t(offsetof(MeshVertex, color))},
+                               {3, 0, vk::Format::eR32G32Sfloat, uint32_t(offsetof(MeshVertex, uv))}});
+    p->init(*base, e.impostorSet ? 3 : 2);
     p->addDescriptorSetLayout(SceneCulling::setLayout(), 0);
     p->addDescriptorSetLayout(SceneLightingSet::shadowLayout(), 1);
+    if (e.impostorSet) p->addDescriptorSetLayout(ImpostorAtlas::layout(), 2);
     p->addPushConstantRange(
         {vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, 0, sizeof(ShadowPush)});
     // S36b, the atlas variant: ATLAS_DEPTH (the linear depth of the fragment shader; atlas_depth.frag for a class
@@ -119,9 +135,11 @@ void ShadowPipelineTable::createVariant(int klass, bool atlas)
 }
 
 bool ShadowPipelineTable::bind(vk::CommandBuffer cmd, int klass, vk::DescriptorSet sceneSet,
-                               vk::DescriptorSet shadowSet, const mat4& viewProj, float alpha, float slopeBias)
+                               vk::DescriptorSet shadowSet, const mat4& viewProj, float alpha, float slopeBias,
+                               vk::DescriptorSet impostorSet, float impostorBias)
 {
     if (!entries[size_t(klass)]) return false;
+    if (entries[size_t(klass)]->impostorSet && !impostorSet) return false;
     if (!pipelines[size_t(klass)]) createVariant(klass, false);
     Pipeline* p = pipelines[size_t(klass)].get();
     if (!p || !p->bind(cmd)) return false;
@@ -129,18 +147,22 @@ bool ShadowPipelineTable::bind(vk::CommandBuffer cmd, int klass, vk::DescriptorS
     push.viewProj = viewProj;
     push.alpha    = alpha;
     push.pad[0] = push.pad[1] = push.pad[2] = 0;
+    push.pad[0]                             = impostorBias;
     push.light                              = vec4(0, 0, 0, 0);
     p->bindRawDescriptorSet(cmd, sceneSet, 0);
     p->bindRawDescriptorSet(cmd, shadowSet, 1);
+    if (entries[size_t(klass)]->impostorSet) p->bindRawDescriptorSet(cmd, impostorSet, 2);
     p->pushConstant(cmd, vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, sizeof(push), &push);
     cmd.setDepthBias(0.0f, 0.0f, slopeBias);
     return true;
 }
 
 bool ShadowPipelineTable::bindAtlas(vk::CommandBuffer cmd, int klass, vk::DescriptorSet sceneSet,
-                                    vk::DescriptorSet shadowSet, const mat4& viewProj, float alpha, const vec4& light)
+                                    vk::DescriptorSet shadowSet, const mat4& viewProj, float alpha, const vec4& light,
+                                    vk::DescriptorSet impostorSet)
 {
     if (!entries[size_t(klass)]) return false;
+    if (entries[size_t(klass)]->impostorSet && !impostorSet) return false;
     if (!atlasPipelines[size_t(klass)]) createVariant(klass, true);
     Pipeline* p = atlasPipelines[size_t(klass)].get();
     if (!p || !p->bind(cmd)) return false;
@@ -151,6 +173,7 @@ bool ShadowPipelineTable::bindAtlas(vk::CommandBuffer cmd, int klass, vk::Descri
     push.light                              = light;
     p->bindRawDescriptorSet(cmd, sceneSet, 0);
     p->bindRawDescriptorSet(cmd, shadowSet, 1);
+    if (entries[size_t(klass)]->impostorSet) p->bindRawDescriptorSet(cmd, impostorSet, 2);
     p->pushConstant(cmd, vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, sizeof(push), &push);
     return true;
 }

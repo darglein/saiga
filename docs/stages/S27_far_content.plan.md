@@ -3,7 +3,8 @@
 Status: planned (plan written 2026-11-28 on branch `stage-s27`, based on `master` at 84b2209f7 with S24, S25 and S26
 merged; two review rounds applied (cited as "review round N, finding X"); open questions answered by the user (defaults
 accepted; frame-time and GPU budgets are reported, not gates: the games are tech demos); S27a implemented on branch
-`stage-s27a`, S27b on branch `stage-s27b` (Deviations and Results below), S27c-S27e not implemented).
+`stage-s27a`, S27b on branch `stage-s27b`, S27c on branch `stage-s27c` (Deviations and Results below), S27d-S27e not
+implemented).
 
 Sections follow the stage plan template of S05; "Interfaces used", "Decisions", "Budget estimate", "Implementation
 steps", "Risks", "Open questions" and "Design-doc amendments" are added for this stage, as in S24-S26 and S36. Decision
@@ -1443,6 +1444,72 @@ Each step builds with the CI recipe and passes `ctest`.
   `TerrainSystem.h`, `content_test_generator.h`, `content_test_setup.h`, `test_engine_far_content.cpp`,
   `test_engine_net.cpp`; minus `WorldTools.cpp` and `world_net_test_setup.h`).
 
+- S27c: billboard views (not their top view) are reconstructed by a **16-step search** of the frame's slab (height +R ..
+  -R along the frame direction) for the first sample inside the shell between the baked front surface and its mirror
+  behind the frame plane (a billboard's mesh is rotationally symmetric about +y: the shell is its cross-section), refined
+  by 4 bisection steps, instead of the single parallax step; octahedral frames and the billboard's top view keep the
+  single step. With the single step `ImpostorRender.KindsMatchMesh`'s billboard IoU was 0.53-0.65 at 30 and 60 degrees
+  (a billboard's views are seen up to 45 degrees off their direction; the step misses surfaces far in front of the frame
+  plane); with the search 0.75-0.98 (a mirror-free search ghosted above the crowns: the heightfield is solid behind the
+  front surface). A second parallax step for the octahedral frames was tried and dropped (the golden changed in 0.4 % of
+  the pixels, the far cascade's caster lost accuracy).
+- S27c: the coverage `Σ w_a α_a` is sharpened to about one pixel around the 0.5 test for alpha to coverage
+  (`clamp((W - 0.5) / fwidth(W) + 0.5)`, as `foliageCoverage`): where the frames disagree, the raw blend made the interior
+  translucent (the background showed through).
+- S27c: the `VulkanRenderSink` reads the impostor files on **its own `StreamingPool`** (one worker; completions in
+  `VulkanRenderSink::update()`, which the app calls every rendered frame before `renderFrame`; `finishImpostorLoads()` for
+  tests) instead of the World's pool: the World's pool is destroyed and recreated by a host load with other pins
+  (`TerrainSystem::replaceSources`), which would dangle the sink's pointer and discard the reads' completions (their
+  meshes would stay deferred). `setImpostorLoading(directory, strict)`; `ImpostorLoadStats {requested, loaded, missing,
+  stale, invalid, pending}`, `impostorErrors()` (strict). A file is stale when its source hash or its layout differs.
+- S27c: the run-time bakes run at the start of `RenderScene::renderFrame`, before the frame's recording (blocking on the
+  main queue: a one-time command buffer, submit and wait), not inside a frame's transfer; `setImpostor` uploads blocking
+  the same way (the queue order keeps the frames in flight before the uploads). Both are main thread, outside of a
+  frame's recording (asserted).
+- S27c: the mesh record's impostor word as planned (`ImpostorRecord {bucket, layer, kindGrid, endDistance}`;
+  `farCompensate` in bit 31 of `kindGrid`); the record's `padding.z` holds the billboard's capture elevation (radians),
+  `padding.w` a frame's side in layer uv; `kindGrid` also carries the hemisphere (16), top view (17), the
+  `PrototypeFoliage` class (18: clay mode shows `prototypeAlbedo`) and the tiles per side (19-23). The count pass and the
+  vertex shaders read the record's fields **in place** (`meshCullEnd`, `meshSelectLod`, `meshCompensates` by index,
+  `instance_common.glsl`): copying the 128-byte record cost the count pass 13 % in `sample_vulkan_scene_benchmark`.
+- S27c: `impostorShadowBias` is a `RenderSceneParameters` field (0.5 texel; not a `LightingParameters` field, whose key
+  table drives `set_lighting` and the environment files); the cascade casters move the reconstructed point away from the
+  light by it times the cascade's texel size (the push constant's `pad0`, `ShadowPipelineTable::bind`'s `impostorBias`).
+  `ShadowPipelineTable::Entry::impostorSet`; `bind` / `bindAtlas` take the impostor set. Both kinds share one shader
+  pair per pass (the frame set by the record's kind, no `IMPOSTOR_BILLBOARD` define).
+- S27c: the debug tint is `RenderScene::setImpostorDebug` (a third vec4 `farC` of the `FarFrame` block), not a
+  `FarRenderParameters` field; `set_far_render` (in `AppTools.cpp`, 1 file more) sets it and the `FarRenderParameters`
+  fields (the far system sends its own again when its settings change).
+- S27c: `RenderScene` also gains `impostorMeshes`, `impostorOptions`, `impostorLayoutOf`, `impostorReady`,
+  `impostorAtlas` (tests), `meshName` (the bake tool's file names); `ImpostorStatistics {layers, layerCapacity, meshes,
+  ready, pending, deferred, bakes, uploads, failedBakes}`; `MeshPool::Mesh::cullEndDistance` (the CPU set test,
+  `InstanceBuffer.{h,cpp}`: 2 files more). The CPU references of the frame math are in `ImpostorFile.{h,cpp}`
+  (`ImpostorLayout`, `impostorOctEncode` / `Decode`, `impostorFrameWeights`), not in `RenderSceneTypes.cpp` (unchanged).
+- S27c: the source hash also covers the layer size (through the layout) and, for `PrototypeFoliage` meshes, the alpha
+  cutoff and the leaves' and bark's colours of the prototype settings (the bake reads them) besides the foliage seed.
+  The bake's frames are mirrored against a camera's (right, down, forward) (X, Y, -d): the bake pipelines use clockwise
+  front faces (two-sided faces turn their normal towards the capture camera).
+- S27c: `--bake-impostors [dir]` (`AppOptions::bakeImpostors` / `bakeDirectory`, `EngineApp::bakeImpostors`): headless,
+  refused with `--no-render`, `--scenarios`, `--benchmark`, `--coop` or `--save`, no MCP server; files written as
+  `.tmp` and renamed.
+  The atlas's mip chain ends at 8 texels per layer side (7 levels at 512: a 64-texel frame becomes one texel); its
+  arrays start at min(4, capacity) layers.
+- S27c tests: the suites are the plan's (`ImpostorMath`, `ImpostorBake`, `ImpostorFile`, `ImpostorRender`,
+  `ImpostorShadows`, `ImpostorGolden`) plus `ImpostorBake.FoliageClassBakes` (the `PrototypeFoliage` bake variant: a
+  perforated leaf card, the colours); `KindsMatchMesh` compares the mean colour of the pixels inside both masks (the
+  edge pixels mix the background with alpha to coverage); `AtlasFaceCaster` counts the pixels the caster darkens against
+  a frame without it and removes the impostor class's shadow entry (the shadow goes). `FarGolden.Forest` uses D0 150 m,
+  a view distance of 2.5 km, the cascades to 800 m and one frame after the first (test speed: 1.25 s on lavapipe; with
+  3 km, the 1500 m cascades and five frames 2.2 s); `ImpostorFiles.SinkReadsImpostorFiles` (the sink's files: one loaded,
+  one stale, one missing, strict errors, the run-time bakes) is in `test_engine_far_render`; `EngineAppRender.
+  SetFarRenderTool` and `EngineAppRender.BakeImpostorsWritesFiles` (the bake tool's files, read by the next app without
+  a bake) in `test_engine_app.cpp` (1 file more). `PrototypeForest.cpp`, `tests/forest_reference.h` and
+  `tests/render_scene_test_context.h` are unchanged (the five-entry arrays are indexed; 3 files fewer);
+  `test_engine_terrain_render`'s `ExpectCounts` asserts the fifth entry 0.
+- S27c: file count: 50 files changed against `stage-s27b` (the plan's 50, plus `InstanceBuffer.{h,cpp}`, `AppTools.cpp`,
+  `tests/test_engine_app.cpp`; minus `RenderSceneTypes.cpp`, `PrototypeForest.cpp`, `tests/forest_reference.h`,
+  `tests/render_scene_test_context.h`).
+
 ## Results
 
 (The measured generation and GPU costs, the benchmark numbers before and after each part, the crossing acceptance,
@@ -1484,3 +1551,24 @@ the screenshots; per part.)
 - S26's tests are unchanged except the protocol version (`JoinMessages.RoundTripsAndBounds`,
   `Handshake.ProtocolVersionMismatchIsRejected`, `Handshake.MalformedRequestAndEarlyMessages`: `kProtocolVersion`
   instead of the literal 1).
+
+**S27c** (RelWithDebInfo build, GCC 15 and Clang 19, RTX 5080 Laptop GPU and lavapipe; 2026-11-28):
+
+- Tests: `ctest --parallel 8` 102 / 102 passed on the GPU, `ctest -R 'test_(vulkan|engine)'` 60 / 60 on lavapipe (the
+  existing goldens unchanged: `test_engine_terrain_render`, `test_engine_lighting_render`, `test_vulkan_scene`,
+  `test_vulkan_world`, `test_vulkan_shadows` pass on lavapipe; the world goldens' fifth LOD entry is 0); Clang 19
+  (`build-clang`) builds without warnings, `test_vulkan_impostors` and `test_engine_far_render` pass. Runtimes alone on
+  lavapipe: `test_vulkan_impostors` 1.6-1.7 s (14 tests; the bakes of the test meshes are shared by the process),
+  `test_engine_far_render` 1.45 s (`FarGolden.Forest` 1.25 s), `test_engine_app` 7.8-8.0 s (+2 tests, 0.3 s),
+  `test_vulkan_shadows` 4.7 s (4.8 s before S27c, measured on the release build: unchanged).
+- The comparison (`ImpostorRender.KindsMatchMesh`, lavapipe): coverage IoU with the mesh octahedral 0.94 / 0.97 / 0.96 /
+  0.96 / 0.96 and billboard 0.97 / 0.90 / 0.75 / 0.98 / 0.93 (side, 30, 60 degrees, top, oblique); the impostor caster
+  in cascade 3 shadows 430 pixels against the mesh's 403 (+7 %), the shadow-atlas caster 1263 against 1266.
+- The goldens: `impostor_kinds` shows the tree as the mesh, its billboard and its octahedral impostor alike (the
+  octahedral one with a slight double rim at the lower crown's overhang, where the three frames' parallax steps
+  disagree); `far_forest` shows about 23 000 impostors of the far nodes (22 nodes of levels 0..4) to the 2.5 km view
+  distance with their cascade shadows, cloud shadows and the fade at the view distance.
+- `sample_vulkan_scene_benchmark` (release, RTX 5080 Laptop GPU, no impostors), median of two runs each, before /
+  after: `cull_ms` 0.0705 / 0.0691 -> 0.0682 / 0.0660 (-3 to -5 %; with a copy of the 128-byte record 0.0793 / 0.0782,
+  +13 %, see Deviations), `draw_ms` 1.332 / 1.289 -> 1.342 / 1.288, `scene_ms` 1.382 / 1.334 -> 1.391 / 1.333: within
+  5 %. `game_world --benchmark flyover|forest` need a window: not run (the user's runs).

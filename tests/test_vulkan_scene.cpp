@@ -204,8 +204,8 @@ class VulkanScene : public ::testing::Test
             params.lighting.sunShadows     = false;
             params.lighting.horizonShadows = false;
         }
-        window             = std::make_unique<MinimizableWindow>(wp);
-        scene              = std::make_unique<RenderScene>(*window, vp, params);
+        window = std::make_unique<MinimizableWindow>(wp);
+        scene  = std::make_unique<RenderScene>(*window, vp, params);
         pattern.init(scene->base(), scene->formats());
     }
     void Destroy()
@@ -2237,12 +2237,14 @@ TEST_F(VulkanSceneContent, TrackedMeshStatistics)
     pose.position = Vec3(0, 0.5, -6);
     scene->setDynamic(scene->addDynamic(1), ChunkId{0, 0, 0}, pose, pose);
 
-    using Counts                    = std::array<uint32_t, 4>;
+    // S27c: five entries (the fifth the impostor LOD)
+    using Counts                    = std::array<uint32_t, 5>;
     const std::vector<MeshId> listA = {2, 3, 9, 1, 2};
     scene->trackMeshStatistics(listA);
     RenderStatistics st;
     SceneFrame(&st);
-    const std::vector<Counts> expectedA = {{1, 4, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {4, 2, 0, 0}, {1, 4, 0, 0}};
+    const std::vector<Counts> expectedA = {
+        {1, 4, 0, 0, 0}, {0, 0, 0, 0, 0}, {0, 0, 0, 0, 0}, {4, 2, 0, 0, 0}, {1, 4, 0, 0, 0}};
     ASSERT_EQ(st.trackedMeshes.size(), listA.size());
     for (size_t i = 0; i < listA.size(); ++i)
     {
@@ -2264,7 +2266,7 @@ TEST_F(VulkanSceneContent, TrackedMeshStatistics)
     SceneFrame(&st);
     ASSERT_EQ(st.trackedMeshes.size(), 1u);
     EXPECT_EQ(st.trackedMeshes[0].mesh, MeshId(1));
-    EXPECT_EQ(st.trackedMeshes[0].instancesPerLod, (Counts{4, 2, 0, 0}));
+    EXPECT_EQ(st.trackedMeshes[0].instancesPerLod, (Counts{4, 2, 0, 0, 0}));
 
     // An empty list
     scene->trackMeshStatistics({});
@@ -2279,7 +2281,7 @@ TEST_F(VulkanSceneContent, TrackedMeshStatistics)
     scene->trackMeshStatistics({1});
     SceneFrame(&st);
     ASSERT_EQ(st.trackedMeshes.size(), 1u);
-    EXPECT_EQ(st.trackedMeshes[0].instancesPerLod, (Counts{0, 0, 0, 0}));
+    EXPECT_EQ(st.trackedMeshes[0].instancesPerLod, (Counts{0, 0, 0, 0, 0}));
 
     EXPECT_DEATH(scene->trackMeshStatistics(std::vector<MeshId>(maxTrackedMeshes + 1, 1)), "at most maxTrackedMeshes");
 }

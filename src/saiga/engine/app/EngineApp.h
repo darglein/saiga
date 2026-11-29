@@ -84,6 +84,10 @@ class SAIGA_ENGINE_API EngineApp
     // error) / commits and waits at quit (run's end, or the destructor; once)
     void openSaveDirectory();
     void finishSave();
+    // S27c (--bake-impostors): bakes the impostor of every mesh with MeshLods::impostor of the scene into the
+    // directory (empty: the render parameters' impostorDirectory) as .impostor files; returns the exit code (non-zero
+    // on an error; nothing to bake is no error)
+    int bakeImpostors(const std::string& directory);
     // count frames with a fixed frame time (tests, benchmarks; deterministic)
     void runFrames(int count, double dt);
     // One iteration of the loop with a measured frame time
