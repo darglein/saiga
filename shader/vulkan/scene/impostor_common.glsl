@@ -254,7 +254,7 @@ float impostorCardCoverage(uint mi, vec3 o, vec3 w, uint k)
         gy *= sc;
         lod = maxLod;
     }
-    float inset = 0.5 * exp2(max(lod, 0.0)) / frameTexels;
+    float inset = 0.5 * exp2(ceil(max(lod, 0.0))) / frameTexels;
     return textureGrad(impostorAlbedo, impostorLayerUv(mi, k, uv, inset), gx, gy).a;
 }
 
