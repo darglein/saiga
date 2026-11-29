@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <iostream>
 
 namespace Saiga
 {
@@ -192,17 +193,29 @@ void MeshPool::addMesh(MeshId id, const std::string& name, const MeshLods& lods,
     if (lods.impostor.kind != ImpostorKind::None)
     {
         std::string error;
-        SAIGA_ASSERT(impostorLayout(lods.impostor, layerSize, m.impostorLayout, error),
-                     "addMesh: the impostor of \"" + name + "\": " + error);
-        const float last = lods.lods.back().endDistance;
-        SAIGA_ASSERT(std::isfinite(last) && last < lods.impostor.endDistance,
+        // Outside of the assert (a build without asserts would never compute the layout; S27 review)
+        const bool layoutValid = impostorLayout(lods.impostor, layerSize, m.impostorLayout, error);
+        SAIGA_ASSERT(layoutValid, "addMesh: the impostor of \"" + name + "\": " + error);
+        const float last     = lods.lods.back().endDistance;
+        const bool distances = std::isfinite(last) && last < lods.impostor.endDistance;
+        SAIGA_ASSERT(distances,
                      "addMesh: an impostor starts at the last LOD's end distance, which must be finite and below the "
                      "impostor's endDistance (\"" +
                          name + "\")");
         SAIGA_ASSERT(lods.sphereRadius > 0, "addMesh: an impostor needs the bounding sphere (\"" + name + "\")");
-        m.impostor     = lods.impostor;
-        m.assetVersion = lods.assetVersion;
-        m.bakeSource   = std::make_shared<const MeshLod>(lods.lods[0]);
+        if (layoutValid && distances && lods.sphereRadius > 0)
+        {
+            m.impostor     = lods.impostor;
+            m.assetVersion = lods.assetVersion;
+            m.bakeSource   = std::make_shared<const MeshLod>(lods.lods[0]);
+        }
+        else
+        {
+            // Without asserts (S27 review): the mesh has no impostor instead of a degenerate layout
+            std::cerr << "MeshPool::addMesh: the impostor of \"" << name << "\" is invalid and dropped: " << error
+                      << std::endl;
+            m.impostorLayout = ImpostorLayout();
+        }
     }
     float previous = 0;
     for (const MeshLod& l : lods.lods)
@@ -290,6 +303,9 @@ void MeshPool::setLodDistances(MeshId id, const std::vector<float>& endDistances
         previous              = endDistances[l];
         m.lods[l].endDistance = endDistances[l];
     }
+    // As addMesh: the impostor starts at the last LOD's end (else it is never selected)
+    SAIGA_ASSERT(!m.hasImpostor() || (std::isfinite(previous) && previous < m.impostor.endDistance),
+                 "setMeshLodDistances: the last LOD's end distance must stay finite and below the impostor's end");
     m.boundsPadding = boundsPadding;
     // Only the record (end distances, padding); the commands and the bucket layout stay
     recordsDirty = true;

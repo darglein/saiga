@@ -349,6 +349,24 @@ bool decodeImpostorFile(const uint8_t* data, size_t size, ImpostorAtlasData& out
         error = "an invalid impostor layout";
         return false;
     }
+    {
+        // The header must be a layout impostorLayout gives (S27 review: an octahedral grid of 1 passed and made the
+        // frame lookup's clamp undefined)
+        ImpostorOptions o;
+        o.kind                = out.layout.kind;
+        o.hemisphere          = out.layout.hemisphere;
+        o.topView             = out.layout.topView;
+        o.grid                = out.layout.grid;
+        o.captureElevationDeg = out.layout.captureElevationDeg;
+        o.frameSize           = out.layout.frameSize;
+        ImpostorLayout check;
+        std::string why;
+        if (!impostorLayout(o, layerSize, check, why) || !(check == out.layout) || !out.sphereCenter.allFinite())
+        {
+            error = "an invalid impostor layout" + (why.empty() ? std::string() : ": " + why);
+            return false;
+        }
+    }
     const size_t texels             = size_t(layerSize) * size_t(layerSize);
     const size_t sizes[3]           = {texels * 4, texels * 4, texels * 2};
     std::vector<uint8_t>* images[3] = {&out.albedo, &out.normalDepth, &out.material};
@@ -379,8 +397,15 @@ bool decodeImpostorFile(const uint8_t* data, size_t size, ImpostorAtlasData& out
 
 std::string impostorFileName(const std::string& meshName, ImpostorKind kind)
 {
-    std::string n = meshName;
-    std::replace(n.begin(), n.end(), '/', '_');
+    // Injective (S27 review: "a/b" and "a_b" shared a file): '_' is doubled, '/' becomes '_'
+    std::string n;
+    for (char c : meshName)
+    {
+        if (c == '_')
+            n += "__";
+        else
+            n += c == '/' ? '_' : c;
+    }
     return n + "." + impostorKindName(kind) + ".impostor";
 }
 

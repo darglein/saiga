@@ -97,7 +97,8 @@ void impostorFrames(MeshRecord m, vec3 v, out uvec3 frames, out vec3 weights)
     uint n = impostorGrid(m);
     if (impostorBillboard(m))
     {
-        float az = atan(v.z, v.x);
+        // atan(0, 0) is undefined (a view straight along +-y): azimuth 0
+        float az = length(v.xz) > 1e-12 ? atan(v.z, v.x) : 0.0;
         if (az < 0.0) az += 2.0 * impostorPi;
         float s  = az / (2.0 * impostorPi / float(n));
         uint k0  = uint(floor(s)) % n;
@@ -233,7 +234,6 @@ bool impostorReconstruct(MeshRecord m, vec3 o, vec3 w, uvec3 frames, vec3 weight
 {
     vec3 c       = m.sphere.xyz;
     float R      = m.sphere.w;
-    float inset  = 0.5 / max(m.padding.w * float(textureSize(impostorAlbedo, 0).x), 1.0);
     vec3 dirs[3];
     vec3 xs[3];
     vec3 ys[3];
@@ -256,6 +256,24 @@ bool impostorReconstruct(MeshRecord m, vec3 o, vec3 w, uvec3 frames, vec3 weight
     {
         gx[a] = dFdx(uvs[a]) * m.padding.w;
         gy[a] = dFdy(uvs[a]) * m.padding.w;
+    }
+    // The frame's uv inset per frame: half a texel of the mip the gradients select (a level-0 inset let the coarser
+    // mips sample the neighbouring frame); the mip is limited to frames of at least 4 texels (the gradients scaled)
+    float texels      = float(textureSize(impostorAlbedo, 0).x);
+    float frameTexels = max(m.padding.w * texels, 1.0);
+    float maxLod      = max(log2(frameTexels) - 2.0, 0.0);
+    float insets[3];
+    for (int a = 0; a < 3; ++a)
+    {
+        float lod = log2(max(max(length(gx[a]), length(gy[a])) * texels, 1e-8));
+        if (lod > maxLod)
+        {
+            float sc = exp2(maxLod - lod);
+            gx[a] *= sc;
+            gy[a] *= sc;
+            lod = maxLod;
+        }
+        insets[a] = 0.5 * exp2(max(lod, 0.0)) / frameTexels;
     }
     s.coverage   = 0.0;
     s.albedo     = vec3(0.0);
@@ -285,7 +303,7 @@ bool impostorReconstruct(MeshRecord m, vec3 o, vec3 w, uvec3 frames, vec3 weight
             for (int i = 0; i <= steps; ++i)
             {
                 float t = mix(t0, t1, float(i) / float(steps));
-                if (impostorInShell(m, k, o + t * w - c, xs[a], ys[a], dirs[a], R, inset, gx[a], gy[a]))
+                if (impostorInShell(m, k, o + t * w - c, xs[a], ys[a], dirs[a], R, insets[a], gx[a], gy[a]))
                 {
                     tIn = t;
                     break;
@@ -296,7 +314,7 @@ bool impostorReconstruct(MeshRecord m, vec3 o, vec3 w, uvec3 frames, vec3 weight
             for (int i = 0; i < 4 && tIn != tOut; ++i)
             {
                 float t = 0.5 * (tOut + tIn);
-                if (impostorInShell(m, k, o + t * w - c, xs[a], ys[a], dirs[a], R, inset, gx[a], gy[a]))
+                if (impostorInShell(m, k, o + t * w - c, xs[a], ys[a], dirs[a], R, insets[a], gx[a], gy[a]))
                     tIn = t;
                 else
                     tOut = t;
@@ -305,13 +323,13 @@ bool impostorReconstruct(MeshRecord m, vec3 o, vec3 w, uvec3 frames, vec3 weight
         }
         else
         {
-            float depth = textureGrad(impostorNormalDepth, impostorLayerUv(m, k, uvs[a], inset), gx[a], gy[a]).a;
+            float depth = textureGrad(impostorNormalDepth, impostorLayerUv(m, k, uvs[a], insets[a]), gx[a], gy[a]).a;
             tp          = ts[a] + (depth * 2.0 - 1.0) * R / den;
         }
         vec3 h  = o + tp * w - c;
         vec2 uv = vec2(dot(h, xs[a]), dot(h, ys[a])) / (2.0 * R) + 0.5;
         if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) continue;
-        vec3 luv     = impostorLayerUv(m, k, uv, inset);
+        vec3 luv     = impostorLayerUv(m, k, uv, insets[a]);
         vec4 albedo  = textureGrad(impostorAlbedo, luv, gx[a], gy[a]);
         vec4 nd      = textureGrad(impostorNormalDepth, luv, gx[a], gy[a]);
         vec2 mat     = textureGrad(impostorMaterial, luv, gx[a], gy[a]).rg;

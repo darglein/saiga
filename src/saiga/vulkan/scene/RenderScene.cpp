@@ -1545,6 +1545,7 @@ void RenderScene::setMaterial(MaterialId id, const MaterialData& data)
     // S36b: a caster class or its alpha may change: every static atlas tile is re-rendered (a rare call)
     atlasShadows->invalidateAll();
     meshPool->setMaterial(id, data);
+    impostorSourcesDirty = true;
 }
 
 void RenderScene::checkFoliageInstances() const
@@ -1664,11 +1665,13 @@ void RenderScene::setFoliageTexture(uint32_t foliageSeed)
         foliage->fromImages(base(), images, vk::ImageUsageFlagBits::eSampled, false, true);
     }
     culling->setFoliageTexture(foliage.get());
+    impostorSourcesDirty = true;
 }
 
 void RenderScene::setPrototypeSettings(const PrototypeSettings& settings)
 {
-    *protoSettings = settings;
+    *protoSettings       = settings;
+    impostorSourcesDirty = true;
 }
 
 const PrototypeSettings& RenderScene::prototypeSettings() const
@@ -2659,6 +2662,7 @@ void RenderScene::setImpostor(MeshId mesh, const ImpostorAtlasData& atlas)
     ensureImpostorAtlas();
     const uint32_t layer = impostors->upload(mesh, atlas);
     meshPool->setImpostorLayer(mesh, layer);
+    impostorUploadHash[mesh] = impostorSourceHash(mesh);
     impostorPending.erase(std::remove(impostorPending.begin(), impostorPending.end(), mesh), impostorPending.end());
     impostorDeferred.erase(std::remove(impostorDeferred.begin(), impostorDeferred.end(), mesh), impostorDeferred.end());
     impostorStats.uploads++;
@@ -2776,6 +2780,18 @@ bool RenderScene::impostorDebug() const
 
 void RenderScene::runImpostorBakes()
 {
+    if (impostorSourcesDirty)
+    {
+        // Regression (S27 review): a material, palette or foliage change after the upload kept the old atlas
+        impostorSourcesDirty = false;
+        for (const auto& [mesh, hash] : impostorUploadHash)
+            if (impostorSourceHash(mesh) != hash &&
+                std::find(impostorPending.begin(), impostorPending.end(), mesh) == impostorPending.end())
+            {
+                impostorPending.push_back(mesh);
+                impostorStats.rebakes++;
+            }
+    }
     int budget = params.impostorBakesPerFrame;
     for (size_t i = 0; i < impostorPending.size() && budget > 0;)
     {
@@ -2821,6 +2837,7 @@ MaterialId RenderScene::findMaterial(const std::string& name) const
 void RenderScene::setPalette(const std::vector<PaletteEntry>& palette)
 {
     meshPool->setPalette(palette);
+    impostorSourcesDirty = true;
 }
 
 // S36b: the world bounds of a set as a dirty bound of the shadow atlas (its static tiles in range are re-rendered)

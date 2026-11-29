@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <iostream>
 #include <map>
 #include <random>
@@ -617,7 +618,22 @@ TEST_F(ImpostorFile, RoundTripAndStaleness)
     EXPECT_FALSE(decodeImpostorFile(bad.data(), bad.size(), back, error));
     EXPECT_FALSE(decodeImpostorFile(bytes.data(), bytes.size() - 9, back, error));
     EXPECT_FALSE(decodeImpostorFile(bytes.data(), 20, back, error));
+    // Regression (S27 review): a header with a valid checksum but a layout impostorLayout refuses (octahedral with a
+    // grid of 1: the frame lookup's clamp(.., 0, n - 2) was undefined) was accepted
+    {
+        std::vector<uint8_t> h = bytes;
+        h[16]                  = uint8_t(ImpostorKind::Octahedral);  // after magic, format and the source hash
+        h[20]                  = 1;                                  // grid (u16)
+        h[21]                  = 0;
+        uint64_t sum           = 14695981039346656037ULL;  // FNV-1a 64 of everything before the checksum
+        for (size_t i = 0; i + 8 < h.size(); ++i) sum = (sum ^ h[i]) * 1099511628211ULL;
+        std::memcpy(h.data() + h.size() - 8, &sum, 8);
+        EXPECT_FALSE(decodeImpostorFile(h.data(), h.size(), back, error));
+        EXPECT_NE(error.find("layout"), std::string::npos) << error;
+    }
     EXPECT_EQ(impostorFileName("flight/spruce", ImpostorKind::Octahedral), "flight_spruce.octahedral.impostor");
+    EXPECT_EQ(impostorFileName("flight/ruin_wall", ImpostorKind::Octahedral), "flight_ruin__wall.octahedral.impostor");
+    EXPECT_NE(impostorFileName("a/b", ImpostorKind::Billboard), impostorFileName("a_b", ImpostorKind::Billboard));
 
     // The source hash: the inputs, not the geometry's floats
     MeshLods moved = treeMesh(40, billboardImpostor());
@@ -644,6 +660,29 @@ TEST_F(ImpostorFile, RoundTripAndStaleness)
     // The scene's palette enters only for a material with usePalette
     scene->setPalette({PaletteEntry()});
     EXPECT_EQ(scene->impostorSourceHash(12), h0);
+}
+
+// Regression (S27 review): a material change after the upload kept the old atlas. The source hash is recorded at the
+// upload; setMaterial (also setPalette, setFoliageTexture, setPrototypeSettings) queues a re-bake of a changed mesh
+TEST_F(ImpostorRender, SourceChangeRebakes)
+{
+    scene->addMesh(21, "impostor_tree_rebake", treeMesh(40, octahedralImpostor()), 1);
+    Capture(1);
+    ASSERT_TRUE(scene->impostorReady(21));
+    const uint64_t before = scene->impostorStatistics().bakes;
+    const uint64_t hash   = scene->impostorSourceHash(21);
+    MaterialData m;
+    m.baseColor = vec4(0.2f, 0.6f, 0.3f, 1.0f);
+    scene->setMaterial(1, m);
+    EXPECT_NE(scene->impostorSourceHash(21), hash);
+    Capture(1);
+    EXPECT_EQ(scene->impostorStatistics().rebakes, 1u);
+    EXPECT_EQ(scene->impostorStatistics().bakes, before + 1);
+    EXPECT_EQ(scene->impostorStatistics().layers, 1u) << "the layer is replaced in place";
+    // An unchanged source (the same palette, unused by the material) bakes nothing
+    scene->setPalette({});
+    Capture(1);
+    EXPECT_EQ(scene->impostorStatistics().bakes, before + 1);
 }
 
 // The impostor LOD: beyond the last LOD's end the culling selects the impostor bucket (statistics entry 4, also of the

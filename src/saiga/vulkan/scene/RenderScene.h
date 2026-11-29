@@ -21,6 +21,7 @@
 #include <cmath>
 #include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -616,6 +617,11 @@ class SAIGA_VULKAN_API RenderScene
     std::unique_ptr<ImpostorBaker> baker;
     std::vector<MeshId> impostorPending;
     std::vector<MeshId> impostorDeferred;
+    // The source hash of each uploaded impostor at its upload; a change of the inputs (setMaterial, setPalette,
+    // setFoliageTexture, setPrototypeSettings) marks the sources dirty and the next runImpostorBakes queues every mesh
+    // whose hash differs for a re-bake (the layer is replaced in place)
+    std::map<MeshId, uint64_t> impostorUploadHash;
+    bool impostorSourcesDirty = false;
     ImpostorStatistics impostorStats;
     void ensureImpostorAtlas();
     // The run-time bakes of a frame (renderFrame, before the recording)

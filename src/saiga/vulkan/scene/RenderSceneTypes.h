@@ -577,7 +577,7 @@ struct ImpostorStatistics
 {
     uint32_t layers = 0, layerCapacity = 0;
     uint32_t meshes = 0, ready = 0, pending = 0, deferred = 0;
-    uint64_t bakes = 0, uploads = 0, failedBakes = 0;
+    uint64_t bakes = 0, uploads = 0, failedBakes = 0, rebakes = 0;  // rebakes: queued by a source change
 };
 
 // The views of SceneCulling (S36a2, docs/engine_design.md §10.2): view 0 the main camera, views 1..kMaxCascades the
