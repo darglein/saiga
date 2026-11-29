@@ -219,6 +219,8 @@ void main()
         // pending lane, decided by a shared flag behind a barrier (three flags in rotation: the one cleared is two
         // iterations old, read by every invocation before the last barrier)
         bool pending = inside;
+        // (the previous view's last reads of the flags before the reset; CodeRabbit round 2)
+        barrier();
         if (gl_LocalInvocationIndex == 0u)
         {
             anyPending[0] = 0u;
@@ -227,7 +229,8 @@ void main()
         barrier();
         for (uint it = 0u;; ++it)
         {
-            if (subgroupAny(pending) && subgroupElect()) anyPending[it % 3u] = 1u;
+            // (atomic: several subgroups publish in the same iteration)
+            if (subgroupAny(pending) && subgroupElect()) atomicOr(anyPending[it % 3u], 1u);
             if (gl_LocalInvocationIndex == 0u) anyPending[(it + 1u) % 3u] = 0u;
             barrier();
             if (anyPending[it % 3u] == 0u) break;
