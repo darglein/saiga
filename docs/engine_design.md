@@ -192,6 +192,7 @@ The engine serves several games of the same genre. It offers capabilities; each 
 | Impostors (S27c): `MeshLods::impostor` (`ImpostorOptions`: billboard or octahedral per mesh, `assetVersion`), the internal pipeline classes `ImpostorOctahedral` / `ImpostorBillboard` (the fifth LOD in its own bucket, the card quad, the 128-byte mesh record, three LOD bits in the culling, `instancesPerLod[4]`), `ImpostorAtlas` (three arrays, one layer per mesh, coverage-preserving mips, grown by doubling to `impostorCapacity`), `ImpostorFile` (the `.impostor` codec, the source hash of the generating inputs, the frame math's CPU reference), `ImpostorBaker` (the classes' `IMPOSTOR_BAKE` variants, dilation), `RenderScene::setImpostor` / `bakeImpostor` / `deferImpostorBake` / `impostorStatistics` and the run-time bakes, `impostor.vert/.frag` (relit with `shadeSurface`, depth written), the shadow pipeline table's impostor entries (cascades and atlas faces), the sink's file reads (`VulkanRenderSink::setImpostorLoading`), `--bake-impostors`, the app tool `set_far_render`, the Engine tab's impostor statistics; the goldens `impostor_kinds`, `far_forest` (§10.1, §10.2, §10.4, §10.7, §14, §17.6) | `src/saiga/vulkan/scene/Impostor*`, `shader/vulkan/scene/impostor*`, `shader/vulkan/scene/lighting/shadow_impostor.*`, `src/saiga/engine/sync/VulkanRenderSink.*`, `src/saiga/engine/app/`, `tests/test_vulkan_impostors.cpp`, `tests/test_engine_far_render.cpp` | [exists: S27c] |
 | Region levels over the network (S27b): `RegionInterest` / `RegionSnapshot` (`net/RegionMessages`; EngineMessage 20, 21), the canonical `encodeFarSummary` with per-chunk revisions (`FarSummary`), the host's `HostRegionSubscriptions` (per-peer far-node subscriptions, the revisions, full and partial snapshots, resends) and the client's `ClientRegionSync` (the interest of the far system's desired and installed nodes, the holds of level-0 chunks, the received summaries) in `Replication`; far content on streaming clients from the summaries (`FarContentSystem::summaryChanged`, `inputsReady`); the coarse terrain of far edits (`FarDeltaSource`, `TerrainVisualPatch::applyFar`); the far hash in `JoinRequest` and the generation info (`farThinningRangeHash`), `kProtocolVersion` 2; `NetworkConfig::regionSnapshotBytesPerStep` / `regionResendSteps` / `maxRegionsPerPeer`; `world_status.net.regions` (§10.4, §12.2, §13.2) | `src/saiga/engine/net/`, `src/saiga/engine/content/`, `src/saiga/engine/terrain/`, `tests/test_engine_far_net.cpp` | [exists: S27b] |
 | Retired generator versions (S27d): `Generator::retirement()` (`GeneratorRetirement {storeBelow, callableFrom}`, the registration checks, `GeneratorList::Entry::retirement`), stored placement bases (`StoredBases`, `World::storedBases`; the codec `StoredBaseCodec`, shared with the far cache's per-chunk instance form), `generatePlacement` and `FarBaseBuilder` reading them, the background conversion after a load or an open (`StoredBaseConversion`: budgeted pool jobs between steps, resumable, on demand for subscribed chunks), the load checks (a stored base only of a retired record version with its hashes; a record below `callableFrom` needs one; the current versions not retired), the blob section `BASE`, the record section `RBAS`, `CIDX` format 2, `diffSaves` kind `stored_base`, `ChunkSnapshot` bit 3 and the far bases of `RegionSnapshot` bit 2, `storeBelow` in the generation info and `JoinRequest`, `kProtocolVersion` 3, `chunk_info.stored_base`, `world_status.stored_bases`; the goldens `save_s27d.bin`, `save_dir_s27d/` (§10.4, §12.1, §13.2, §15.1, §15.3) | `src/saiga/engine/content/StoredBase*`, `src/saiga/engine/save/`, `src/saiga/engine/net/`, `tests/test_engine_retired_versions.cpp` | [exists: S27d] |
+| Flight to the horizon (S27e): `flight_overworld` v2 (the hierarchical counter order: trees 32 x 32 cells, rocks 8 x 8, both tree slots on one cell per counter; the thinning curves: trees keep 0.85 / at least 1/32, rocks 0.7 / 1/16; the hash file's v2 entry with its far block), the flight demo's far content (`fullRadius` 1200 m, `farLevels` 5, `flightFarContentSettings`: D0 1200 m, level ratio 2, view 30 km), the far-content meshes' impostors (`data/flight/impostors/`, `--impostors octahedral\|billboard\|off`), the far disk cache under the user cache (`--far-cache`), `--benchmark crossing` (`FlightCrossing`; `EngineAppSetup::headlessBenchmarks`), the local scenario `flight_far_reaches_horizon` (§17.7, §18.4) | `samples/games/flight/`, `data/flight/`, `src/saiga/engine/app/` | [exists: S27e] |
 | World save directory (S25): `SaveFileSystem` (disk, `MemorySaveFileSystem` with the crash model), the formats (`SaveDirectoryFormat.h`, `ChunkRecordCodec`: records, `CIDX`, header, world-state file), `ChunkStore`, `SaveDirectory` (open, commits on the `SaveIoQueue`, compaction, retention), the entity groups (`EntityGroup`, `GroupLoader` on the `StagingCore` shared with the world loader, `EntityFieldVisitor`), `EntityUnloading` (the step-start hook, `spaceLoadSystem`, `chunkEntitySystem`, `spaceUnloadSystem`), `Despawn`, `EGRP`, the records of every resident chunk, `save_status` / `commit_save`, `--save` (§9.6, §12.3, §12.4, §15.1-§15.3) | `src/saiga/engine/save/`, `tests/test_engine_unload.cpp`, `test_engine_save_directory.cpp`, `test_engine_save_crash.cpp`, `test_engine_save_benchmark.cpp`, `tests/unload_test_setup.h` | [exists: S25] |
 | World over the network (S26): the handshake (`JoinRequest` / `JoinReject` / `JoinAccept`, `Resync` v2; `JoinMessages`, `JoinCheck`, `kProtocolVersion`), the network schema (`NetSchema`, `World::netSchema` / `netSchemaHash`), admission in the peer lists, `World::joinState` / `joinRejection`, the generation info and the adoption of the host's pins (`GenerationInfo`, `World::replaceGeneration`), chunk interest, index and snapshots (`ChunkMessages`), the client's chunk sync (`ClientChunkSync`: queue, re-requests, unload drops, the `all` subscription of worlds without streaming, holds), the host's subscriptions and snapshot budget (`HostChunkSubscriptions`, `WorldConfig::network`), per-peer filtering of the live modifications, the residency's modification gate and `forEachChunk`, `World::chunkSynced`, the tombstone cap, `world_status.net` / `chunk_info.sync` (§13.2, §13.6, §12.3, §15.3) | `src/saiga/engine/net/`, `src/saiga/engine/tools/ScenarioWorld.*`, `tests/test_engine_world_net.cpp`, `tests/world_net_test_setup.h` | [exists: S26] |
 | Streaming (S24): `WorldConfig::streaming` / `maxSimulationIslands` / `hardIslandLimit`, the `SpaceTemplate` radii (`residencyRadius`, `simulationRadius`, `prefetchMargin`, `unloadMargin`), `ChunkResidency` (the resident chunk set: pinned level-0 base tiles in `TerrainStore`, held placements, residency jobs on the streaming pool, phase 7 and the step-start refresh, synchronous mode, `completeResidency`), `SimulationSet` (the `Simulated` tag by 32 m cells), `StreamingAnchor`, the mover hold and the stall counters, arrivals (`requestArrival`, `checkArrival`, `arrivalProgress`; `requestTransition` returns `bool`; `PendingTransition` `Replicate::Host`; held roots hidden by the extract), islands (`Islands`, `IslandLimitEvent`, `IslandState`), stamping on ready chunks, the load's rebuild; the tools `streaming_status` / `request_arrival`, the Engine tab's Streaming section, the arrival's loading screen; `game_flight` streams (§7.9, §7.10, §8.1, §12.3, §12.4, §16.2) | `src/saiga/engine/streaming/`, `src/saiga/engine/components/StreamingAnchor.h`, `IslandState.h`, `tests/test_engine_streaming*.cpp`, `tests/streaming_test_setup.h` | [exists: S24] |
@@ -1985,7 +1986,7 @@ tracks nothing and costs nothing):
   sampled at the estimated host step - `interpolationDelaySteps` (linear / slerp, the last pose held when dry, a
   teleport counter change snaps and sets `kTeleported`).
 
-### 10.4 Far content [exists: S27a (far sets, local), S27b (region levels over the network), S27c (impostors), S27d (retired versions); planned: S27e (flight)]
+### 10.4 Far content [exists: S27a (far sets, local), S27b (region levels over the network), S27c (impostors), S27d (retired versions), S27e (flight)]
 
 - **Far nodes** [exists: S27a] (`FarContentSystem`, owned by the World, `World::farContent()`): a region quadtree per
   space with `SpaceTemplate::farLevels > 0`, drawn for the view camera's space while the content render centres are
@@ -2676,7 +2677,8 @@ void GeneratorList::add(GeneratorId id, std::shared_ptr<const Generator> generat
   with `plan.seed`) to the interface: clamped heights, no slots or sites, `legacyTerrain`, with terrain, S20's grass
   rule for its masks (S23b: its exact thresholds, `grassRule()`, are the terrain's mask rule of a legacy space, §10.1). The games' prototype fixture is the `HookGenerator` "prototype" (float noise, `integerOnly()`
   false; `samples/games/common/PrototypeSpace.h`), used by `game_world` and racing until S48 (moved from S27, H18 of the S27 plan; flight until S23c).
-- **The first game generator** (S23c): flight's `OverworldGenerator` "flight_overworld" v1
+- **The first game generator** (S23c; S27e: version 2, placement only, the hierarchical counter order and the thinning
+  curves of §10.4, its entry and far block in flight's hash file, §18.4): flight's `OverworldGenerator` "flight_overworld" v1
   (`samples/games/flight/content/`, linted): land over the whole 32 km space at base spacing 1 (after the live demo:
   a continent mask of an 8 km fbm with coasts, islands, bays and inland seas, about 66 % land, the space edge falling
   to the ocean, at least 2.9 km of land around the demo's circuit in the centre of the space with mountains and lakes
@@ -4340,12 +4342,13 @@ and an atlas face; `tests/test_engine_far_render.cpp`: the sink's files, the gol
 ### 17.7 Benchmarks [exists: flyover, forest (S03); later benchmarks planned as marked]
 
 - `--benchmark <name>` [exists]: parsed by the engine's command line (`EngineApp`: 1920 x 1080, no vsync, validation,
-  GUI, MCP or screenshot; needs a window), run by `game_world` with the paths and statistics in
+  GUI, MCP or screenshot; needs a window unless the game sets `EngineAppSetup::headlessBenchmarks` (S27e: then also
+  `--headless`, offscreen and unpaced, never `--no-render`)), run by `game_world` with the paths and statistics in
   `src/saiga/vulkan/world/WorldBenchmark.h` (`WorldBenchmark::pose`, `summarize` (median, nearest-rank p95); S19a: its
   own samples, `WorldBenchmark::Sample {frame, intervalMs, workMs, sectionMs}`, fed by `game_world` with
   `RenderScene`'s frame numbers; no engine `Profiler` in `saiga_vulkan`).
-  Benchmarks `flyover` (one revolution in 600 frames on a circle of radius 3 km around the world center (the prototype's
-  center (4096, 4096) until S27; from S27 `(sizeChunks * 128 m, sizeChunks * 128 m)` on the 32 km world), at the ground
+  Benchmarks `flyover` (one revolution in 600 frames on a circle of radius 3 km around the world center (the centre of the prototype's
+  8 km area, since S36 at the centre of the 32 km space, `kPrototypeAreaCentre`), at the ground
   height below the camera + 300 m, looking at the center) and `forest` (2 m above max(terrain, water level) from center
   minus 300 m to center plus 300 m along x in 600 frames, looking along +x); A4 (S20): `game_world`'s 32 km space at
   1 m (`samples/games/common/PrototypeSpace.h`) with the 200k trees in the 8 km prototype area (until S36 `[0, 8192]^2`;
@@ -4406,7 +4409,24 @@ and an atlas face; `tests/test_engine_far_render.cpp`: the sink's files, the gol
   known when frame N + 1 is recorded, its GPU times when it has completed (a few frames later, from the app's
   `gpuFrameSample`); samples are matched by `RenderScene` frame number (until S18: `WorldRenderer::FrameTimes` and
   `frameCallbacks`, removed with the world renderer's query pool).
-- From S27 the benchmarks run on the 32 km world, from S37 at each tier's resolution of §17.10.
+- The `game_world` benchmarks run on its 32 km space (since S36 at its centre; S48 moves `game_world` to generated
+  content), from S37 at each tier's resolution of §17.10.
+- **Crossing** [exists: S27e] (`game_flight --benchmark crossing`, also `--headless`; `samples/games/flight/
+  FlightCrossing`): a benchmark `Player` (no input, no plane) moves each step from (1024, 16384) to (31744, 16384) at
+  200 m/s (60 warm-up frames, then 9216 measured frames of one 60 Hz step each, `EngineApp::setFixedFrameTime`), 300 m
+  above the highest ground (terrain or sea) within +-150 m along the path; the view camera on it looks along +x, 10
+  degrees down; noon, frozen; streaming and far content as in the game (no per-frame `completeView`: the first frame is
+  the complete point; the player's residency is completed before the first step). The far disk cache is a fresh
+  temporary directory (the **cold** run, removed after it) unless `--far-cache <dir>` is given (`far.cache`: `warm` for
+  a directory with content). Writes `benchmark_crossing.json`: `gpu`, `build`, `headless`, `width`, `height`, `frames`,
+  the frame interval `cpu_ms {mean, median, p95, p99, max}`, `p99`, `max_ms`, `frames_over_33ms`, `cpu_work_ms`,
+  `gpu_frame_ms` (the whole GPU frame and RenderScene's sections), `streaming_stalls` (steps with the player on a chunk
+  that is not ready, over the whole run) with a `streaming` block, `far {cache, nodes_per_level, resident_instances,
+  drawn_impostors, far_instances, band_ms, node_builds, memory_hits, disk_hits, cache_hits, cache_misses, max_pending,
+  installs, swaps, resident_bytes}`, `impostors`. The frame times are reported, not gated (tech demo; S37 gates the
+  tiers): the exit code is non-zero on streaming stalls, a missing measured frame, a changed size or an unwritten
+  result (and a missing or stale impostor file, refused before the first frame). The cold run's result is the
+  development GPU's baseline in `data/tests/benchmarks.json` (`crossing`); measured values in the S27 plan's Results.
 - Culling benchmark [exists: S18] `samples/vulkan/sample_vulkan_scene_benchmark` (built by the bench recipe of AGENTS.md
   with `--target sample_vulkan_scene_benchmark`; headless, no window): the prototype forest's 200k trees
   (`ForestRenderer::placeTrees` on the default height field, one instance set per chunk) as flat meshes with the
@@ -4500,6 +4520,13 @@ at Low. Pass budgets apply to the median; the frame time p95 must stay within th
 
 Content generation (S23a, release, single-threaded, desktop reference; reported, not a gate): at most 50 ms per 1 m
 chunk (heights, tier 1 and grass of `chunkPlacement`).
+
+Far content (S27e, reported, gated from S37 by the tiers): the flight crossing (§17.7) on the development GPU (RTX 5080
+Laptop, 1920 x 1080, MSAA 4, release) draws about 0.4 M impostors per frame (median; up to 0.96 M) of 1.9 M resident far
+instances; the GPU frame median is about 4.6 ms, of which the culling (`cull`, the count pass over the far sub-sets of
+the main view and the cascades) is about 0.1 ms and the instance draws (`scene.instances`, the impostors included)
+2.7 ms (the levers: `levelRatio`, `minPixels`, the view distance; the measured runs in the S27 plan's Results; the
+first measurement's 6.6 ms culling was the far counts' atomics on host-visible memory, fixed in the S27 review).
 
 Terraforming (S22, release, desktop reference): `terrain_edit_ms` p95 <= 1 ms per edit and `terrain_visual_ms` p95 <=
 1 ms per frame (the step budget excludes edits between steps); the edit bandwidth (`edit_bytes_per_second`) is reported
@@ -4624,7 +4651,7 @@ these stages keeps the demos working and shows its feature in them (screenshots 
 
 | Game | Shows | Directory, executable |
 |---|---|---|
-| Flight simulator | the large world and efficient rendering: a small airplane over a 32 km generated overworld (S23c: the integer `OverworldGenerator`: land over the 32 km space with mountain ranges, inland seas, rivers and lakes, ruin sites, forests and rocks as tier-1 sets within 3 km until S27's far content, CDLOD terrain); flight model with lift, drag, stall and crashes; the demo mode's autopilot flies a circuit past the fixed ruin | `samples/games/flight/`, `game_flight` |
+| Flight simulator | the large world and efficient rendering: a small airplane over a 32 km generated overworld (S23c: the integer `OverworldGenerator`: land over the 32 km space with mountain ranges, inland seas, rivers and lakes, ruin sites, forests, rocks and ruins to the horizon: tier-1 far content with impostors since S27e, CDLOD terrain); flight model with lift, drag, stall and crashes; the demo mode's autopilot flies a circuit past the fixed ruin | `samples/games/flight/`, `game_flight` |
 | Platformer | character animation: one level of platforms, a humanoid of boxes with procedural skeletal animation (idle, walk and run cycles blended by speed, jump and fall poses, landing squash; blend weights sum to 1), a kinematic controller (coyote time, jump buffer, variable jump height, sub-stepped box collision); the demo runner plays the level; S21: an enclosed cellar (space 1) behind a door (`SpaceLink`, the interact action F, the engine's `spaceLinkSystem`), `--demo --cellar` runs the demo through it | `samples/games/platformer/`, `game_platformer` |
 | Racing | physics and world: a car (rigid body on four spring-damper wheels, tire friction circle) on a closed track placed on gentle, tree-poor land of the world prototype; checkpoints and lap times; the demo mode's AI driver races | `samples/games/racing/`, `game_racing` |
 
@@ -4637,10 +4664,8 @@ client world and answer with the client error). The flight, platformer and racin
 (`samples/games/common/PrototypeSpace.h`: `registerPrototypeGenerator`, `kPrototypeGenerator`; `game_world`'s second
 template `islands` registers its own `HookGenerator`); heights, scenarios and screenshots are unchanged. S23c: flight
 is the first game on an integer generator (`flight_overworld`, §12.1): its space template `flightSpaceTemplate()`
-(128 chunks at 1 m, `fullRadius` 3000 m until S27: trees, rocks and ruins up to 3 km, bare terrain beyond; after the
-live demo, raised from S23c's 1000 m: about 510 sets and 39 000 drawn instances at the demo's screenshot, the first
-frame after about 6 s with `completeView` generating the sets on the streaming pool, whose workers `FlightRender` raises
-to a third of the hardware threads, 2 to 6), the ground `flightGround(world, x, z)` from
+(128 chunks at 1 m; S23c: `fullRadius` 3000 m of content sets, about 510 sets and 39 000 drawn instances at the demo's
+screenshot; S27e: `fullRadius` 1200 m and far content to the horizon, below), the ground `flightGround(world, x, z)` from
 `World::terrainHeight` (the context keeps the circuit only: after the second live demo in the centre of the space,
 (16384, 16384), with S20's radius 2458 m; S20 had it at (4096, 4096)), `FlightRender` keeps `PrototypeScene` for the
 sky, water and the foliage texture (`kFlightFoliageSeed`, also the seed of the tree meshes `flight/spruce` /
@@ -4649,6 +4674,22 @@ ruin's chest (`FlightChest`) is stamped around `Player` entities only (flying yo
 the patch, the static parts, tier 1 and grass). Its scenarios `flight_ruin_is_stamped`, `flight_slot_meshes_resolve` and
 `flight_content_hashes` (the game's hash file and its update recipe, §12.1). `game_world` and racing stay on the
 prototype fixture until S48 (moved from S27, H18 of the S27 plan).
+
+S27e (H17, H19 of `docs/stages/S27_far_content.plan.md`): flight shows forests, rocks and ruins to the horizon. Its
+generator is `flight_overworld` v2 (placement only; plan and heights are v1's): the hierarchical counter order (trees
+32 x 32 cells, rocks 8 x 8, seeded per chunk and kind without the slot, so both tree slots share a counter's cell) and
+the thinning curves (trees `kDefaultFarThinning`, keep 0.85 per level and at least 1/32; rocks keep 0.7 and at least
+1/16); v1 keeps its row order and `n` at every level; `data/flight/content_hashes.json` holds both entries, v2's with a
+far block (the level-1..4 nodes over the fixed ruin and the circuit centre), checked by `flight_content_hashes`. The
+template: `fullRadius` 1200 m (stamping and the far content's D0), `farLevels` 5; `flightFarContentSettings()` (D0
+1200 m, level ratio 2, view distance 30 km) set by `FlightRender`. The far-content meshes end their geometry early and
+draw impostors beyond (`data/flight/impostors/`, baked with `--bake-impostors`): the trees (LODs to 70, 300 and 450 m,
+`farCompensate`), the rock (300 m) and the ruin wall (600 m) octahedral, the ruin pillar (600 m) a billboard;
+`--impostors billboard` draws the trees as billboards, `--impostors off` draws the last geometric LOD to 30 km (the
+comparison). The far disk cache is `<user cache>/saiga/flight/far` (`$XDG_CACHE_HOME` or `~/.cache`, `%LOCALAPPDATA%`
+on Windows; `--far-cache <dir>`; memory only for `--scenarios` and screenshot runs, a fresh temporary directory for a
+benchmark). `--benchmark crossing` (§17.7) flies across the world; the local scenario `flight_far_reaches_horizon`
+checks the far nodes from the circuit (levels 0..4, the farthest set beyond 15 km, about 2.05 M resident instances).
 
 - **Running**: `./build/samples/games/game_<flight|platformer|racing> [--demo]` (the engine app's command line, §8.3:
   `--headless`, `--no-render`, `--screenshot`, `--scenarios`, ...; no `config.ini`). `--demo` spawns the demo's
@@ -4828,7 +4869,6 @@ The sample keeps running and all tests stay green after every stage.
 
 ## 21. Open questions
 
-- Far-content generation cost per region (S27e measures flight's; the impostor kind is decided: both, per mesh, S27c).
 - Hi-Z occlusion culling from the previous frame's depth (forests, base interiors): when to add it.
 - Jolt: height quantization, static compound cell size and rebuild cost at base scale (10^4 pieces per
   chunk).
@@ -4897,10 +4937,10 @@ GitHub Actions; "local" = GPU checks with MCP.
 | S27b | Region levels over the network | `RegionInterest` / `RegionSnapshot`, the host's region subscriptions, the client's region store, far content and coarse terrain tiles of far edits on streaming clients, the far hash in the handshake (§10.4, §13.2) [exists] | S27a | host and client agree on every far node (CI) |
 | S27c | Impostors | Billboard and octahedral relightable impostors as a fifth LOD (two pipeline classes), the bake on the device and `--bake-impostors`, impostor shadow casters in the far cascades and the shadow atlas (the shadow pipeline table's impostor entries, S36a2) (§10.4, §10.7, §14) [exists] | S27a | the impostor tests and the goldens `impostor_kinds`, `far_forest` (CI) |
 | S27d | Retiring a generator version | `Generator::retirement()`, stored placement bases of retired versions (moved from S25; §15.3), the background conversion, `BASE` / `RBAS` / `CIDX` 2, base snapshots and region far bases (§13.2, §15.1) [exists] | S27b | the retirement tests and the goldens of both formats (CI) |
-| S27e | Flight to the horizon | `flight_overworld` v2 with hierarchical slots, far content and impostors in the flight demo, `fullRadius` 1200 m, `--benchmark crossing` (also headless) (§18.4) | S27c, S27d | flight across 32 km at 200 m/s: 0 streaming stalls; p99, max frame time and the far GPU time reported (local); flight demo flight to the horizon reviewed (local) |
+| S27e | Flight to the horizon | `flight_overworld` v2 with hierarchical slots, far content and impostors in the flight demo, `fullRadius` 1200 m, `--benchmark crossing` (also headless) (§18.4) | S27c, S27d | flight across 32 km at 200 m/s: 0 streaming stalls; p99, max frame time and the far GPU time reported (local); flight demo flight to the horizon reviewed (local) [exists] |
 | S28 | Physics core | Jolt required by the engine (CMake default, all engine CI jobs), `PhysicsWorld`, terrain and compound colliders, edit patches, bodies (recreated from components on load), `collisionAssets`, contacts (§7.9, §11); tech demo: the racing car on Jolt (vehicle constraint) | S24 | physics scenarios incl. the repeat and save/load variants; an edit on a chunk corner without a rebuild; Jolt's diagonal equals the terrain surface rule (CI); terraforming benchmark re-run with collider patches within §17.10 (local); `AGENTS.md` updated (`SAIGA_WITH_JOLT` default); the racing demo drives on Jolt (local) |
 | S29 | Characters and proxies | `CharacterVirtual` movers, client proxy bodies (§11, §13.3); tech demo: the platformer character on `CharacterVirtual` | S28, S16, S16b | character scenarios incl. host + client (CI); `--benchmark host_step` without clients within §17.10 and with 0 streaming stalls (local); the platformer demo runs on `CharacterVirtual` (local) |
-| S30 | Placed pieces | Piece types, per-chunk piece arrays, stamped pieces of prefabs, rendering, merged far meshes per region and summary input, colliders, light descriptions (through `RenderScene::addLights`, one list per chunk, S36b), queries, live modifications (§12.5) | S27, S28 | build-a-wall scenario incl. save/load and host + client (CI); synchronous cell rebuild for a piece edit in a full base cell within the step budget; `host_step` re-run with the placed-piece base (local) |
+| S30 | Placed pieces | Piece types, per-chunk piece arrays, stamped pieces of prefabs, rendering, merged far meshes per region and summary input, colliders, light descriptions (through `RenderScene::addLights`, one list per chunk, S36b), queries, live modifications (§12.5); its `game_world` baselines stay on the prototype fixture until S48 | S27, S28 | build-a-wall scenario incl. save/load and host + client (CI); synchronous cell rebuild for a piece edit in a full base cell within the step budget; `host_step` re-run with the placed-piece base (local) |
 | S31 | Promotion and grass edits | `promote`/`demote`, tombstones from interaction, `editGrass` (§6, §12.5) | S30 | chop-a-tree scenario incl. save/load and host + client (CI) |
 | S32 | Network production | Interest radius, snapshot rate (20 Hz), cosmetic events, loss and reordering handling, snapshot packets (§13.4) | S29, S26 | all scenarios pass in the host + client variant with seeded loss and reordering (CI); `--benchmark host_step` with 7 clients within the step budget, upload per client reported against §17.10 (local) |
 | S33 | Sessions and transport | UDP / Steam Networking transport, drop-in/out, character files (§13.6, §13.7, §15.4) | S32, S25, S30 | character file round trip incl. a rejoin of the same world (`Persistent` IDs kept) and a rejoin with the file of an older commit (receives the loaded commit's character); deposit, disconnect, commit, crash, rejoin: no duplicate item; leave and rejoin before the next commit: no item lost; a loopback disconnect removes the group and emits `PlayerDisconnectedEvent` (CI); two-process co-op session over UDP, join data reported against §17.10 (local) |
@@ -4911,7 +4951,7 @@ GitHub Actions; "local" = GPU checks with MCP.
 | S36a1c | Lighting: sky, environment map, 2D clouds, games, flip | Hillaire atmosphere with sun, moon and stars, the sky environment map and ambient, the 2D cloud layer and its shadows, the games with the environment and ACES by default (§10.7, §10.11); tech demo: the flight demo by day, at sunset and at night | S36a1b | the four lighting goldens (CI); flight demo screenshots reviewed (local) [done] |
 | S36a2 | Lighting: sun and moon shadows | Multi-view culling, cascaded shadow maps, the far terrain horizon map, their tab sections and tools (§10.2, §10.7); tech demo: the flight demo's shadows at noon, sunset and night | S36a1c | the clay and lighting goldens with shadows (CI); the shadow passes within the 2.5 ms budget (local) [done] |
 | S36b | Lighting: local lights | `LightSource` and its extract, clustered forward light culling, the cached shadow atlas, their tab section, previews, overlays and tools incl. `list_lights` (§10.2, §10.7); tech demo: `game_world` at night with lamps (`--lamps`, `--benchmark night`), the flight demo's navigation and landing lights | S36a2 | `lighting_local_lights` and `lighting_enclosed_lights` goldens (CI); the night benchmark and screenshots reviewed (local) [done] |
-| S37 | Post chain and tiers | AO, DOF, bloom, exposure, grading, render scale with spatial upscaling, quality tiers and budgets incl. Steam Deck (§10.5, §17.9, §17.10); tech demos: post chain and tiers in all three demos | S36, S27 | per-pass budgets met on the desktop reference (or reported as open per §17.10 if no such card is available) and, when available, the Steam Deck (local); benchmark baselines in `data/tests/benchmarks.json` for the desktop reference class (RTX 3060 / RX 6600, §17.10; or reported as open per §17.10 if no such card is available) (local); golden images per tier (CI); tech demo screenshots per tier reviewed (local) |
+| S37 | Post chain and tiers | AO, DOF, bloom, exposure, grading, render scale with spatial upscaling, quality tiers and budgets incl. Steam Deck (§10.5, §17.9, §17.10); tech demos: post chain and tiers in all three demos; the `game_world` baselines stay on the prototype fixture until S48 | S36, S27 | per-pass budgets met on the desktop reference (or reported as open per §17.10 if no such card is available) and, when available, the Steam Deck (local); benchmark baselines in `data/tests/benchmarks.json` for the desktop reference class (RTX 3060 / RX 6600, §17.10; or reported as open per §17.10 if no such card is available) (local); golden images per tier (CI); tech demo screenshots per tier reviewed (local) |
 | S38 | Volumetric fog | Froxel fog with light shafts, fog volumes, analytic fog to the horizon (§10.5.1); tech demo: flight through volumetric fog | S37 | golden images with fog and local lights (CI); fog within its budget (local); flight demo screenshots reviewed (local) |
 | S39 | Water | Global sea plane, waves, `waterHeight`, buoyancy, exclusion volumes, rendering incl. the transparent pass, underwater (§10.9); tech demos: flight over the sea, racing along the coast | S28, S37 | boat-floats scenario incl. host + client; a pit dug below sea level shows water; golden images above and below water (CI); water within its budget (local); tech demo screenshots reviewed (local) |
 | S40 | Moving platforms | `RideFrame`, local-frame movement, vehicle control through the driver's input, replication relative to platforms (§13.3) | S39, S29 | passenger stays on a host-owned boat steered by a client (turning boat, delay 2, driver and passenger on two different clients) and step-from-boat-to-dock scenarios (CI) |

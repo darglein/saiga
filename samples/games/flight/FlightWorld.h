@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include "saiga/engine/content/FarContentSystem.h"
 #include "saiga/engine/data/DataRef.h"
 #include "saiga/engine/gameplay/GameObject.h"
 
@@ -15,6 +16,7 @@
 #include "games/flight/FlightModel.h"
 
 #include <memory>
+#include <string>
 
 namespace Saiga
 {
@@ -38,14 +40,29 @@ namespace Game
 // Constant configuration (World::context): the world seed and the autopilot's circuit (S23c after the live demo: in the
 // centre of the 32 km space, kFlightCircuitCentre, with land under it; S20 had it in the corner). The context is
 // World-independent and shared by the co-op worlds and the renderer; the ground is the world's terrain (flightGround)
+// S27e: the impostor LOD of the far-content meshes (--impostors, the comparison): octahedral (the default: the trees,
+// the rock and the ruin wall octahedral, the ruin pillar a billboard), billboard (the trees as billboards, the rest as
+// in octahedral) or off (no impostors: the last geometric LOD reaches the view distance)
+enum class FlightImpostors
+{
+    Octahedral,
+    Billboard,
+    Off
+};
+// The value of --impostors (false: unknown)
+bool parseFlightImpostors(const std::string& text, FlightImpostors& out);
+
 struct FlightContext
 {
     // The space seed (WorldSetup::seed)
     uint64_t seed        = 1;
     Vec3 circuitCenter   = Vec3::Zero();
     double circuitRadius = 2500;
+    // S27e: the impostors of the render assets (presentation; the same in every world of the process)
+    FlightImpostors impostors = FlightImpostors::Octahedral;
     // The context of the world seed: the circuit around (16384, 16384) with S20's radius 0.3 * 8192 m
-    static std::shared_ptr<const FlightContext> create(uint64_t seed = 1);
+    static std::shared_ptr<const FlightContext> create(uint64_t seed             = 1,
+                                                       FlightImpostors impostors = FlightImpostors::Octahedral);
 };
 
 // The ground the plane crashes into: the world's terrain of space 0 (World::terrainHeight: the generated heights with
@@ -150,9 +167,16 @@ constexpr const char* kChestMesh = "flight/chest";
 constexpr uint32_t kFlightFoliageSeed = 1;
 
 // The flight demo's generator ID and space template (S23c): flight_overworld (OverworldGenerator), open world, 128
-// chunks (32 km) at base spacing 1, the generator's sea level, fullRadius 3000 m
+// chunks (32 km) at base spacing 1, the generator's sea level; S27e: fullRadius 1200 m (stamping and the far content's
+// full-detail distance D0) and far content to the horizon (farLevels 5)
 constexpr Engine::GeneratorId kFlightOverworldGenerator = 1;
 Engine::SpaceTemplate flightSpaceTemplate();
+// S27e: the far content's render settings of the demo (game policy, R-MECH-1): D0 = fullRadius (1200 m), the level
+// ratio 2, the view distance 30 km
+Engine::FarContentSettings flightFarContentSettings();
+// S27e: the default far disk cache of the demo: <user cache>/saiga/flight/far ($XDG_CACHE_HOME or ~/.cache on Linux,
+// %LOCALAPPDATA% on Windows; empty if none is known)
+std::string flightDefaultFarCache();
 
 // The world setup of the flight demo (components, systems, classes, actions, data, generator, the context)
 Engine::WorldSetup flightWorldSetup(std::shared_ptr<const FlightContext> context, const std::string& dataDirectory);

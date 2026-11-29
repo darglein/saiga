@@ -97,6 +97,9 @@ struct EngineAppSetup
     float cameraSpeed = 10, cameraSpeedFast = 100;
     // The names --benchmark accepts (checked before the window opens; empty: the game has no benchmarks)
     std::vector<std::string> benchmarks;
+    // S27e: --benchmark is also allowed with --headless (offscreen images at the benchmark's size; an agent measures
+    // without a window); otherwise a benchmark needs a window (the presented frames are what is measured)
+    bool headlessBenchmarks = false;
     // The debug UI (S19c, DebugUi): off frees F1..F10 for the game and draws nothing (its state is not kept between
     // runs)
     bool debugUi = true;

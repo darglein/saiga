@@ -258,9 +258,10 @@ void CascadedShadows::fit(const CascadeInput& in, const LightingParameters& p, b
         for (Cascade& c : state) c.valid = false;
     activeCount = count;
     fittedFor   = p;
-    // The light in steps of kLightStepDeg (golden mode: exact; a first fit or a refit of all: the light itself)
+    // The light in steps of shadowLightStepDeg (golden mode: exact; a first fit or a refit of all: the light itself)
     if (!anyFit || refitAll || p.forceFullUpdates ||
-        std::acos(std::clamp(fitLight.dot(use.towardsLight.normalized()), -1.0, 1.0)) * 180 / kPi > kLightStepDeg)
+        std::acos(std::clamp(fitLight.dot(use.towardsLight.normalized()), -1.0, 1.0)) * 180 / kPi >
+            double(p.shadowLightStepDeg))
         fitLight = use.towardsLight.normalized();
     use.towardsLight = fitLight;
     anyFit           = true;

@@ -1,10 +1,10 @@
 # S27: Far content
 
-Status: planned (plan written 2026-11-28 on branch `stage-s27`, based on `master` at 84b2209f7 with S24, S25 and S26
+Status: implemented (plan written 2026-11-28 on branch `stage-s27`, based on `master` at 84b2209f7 with S24, S25 and S26
 merged; two review rounds applied (cited as "review round N, finding X"); open questions answered by the user (defaults
 accepted; frame-time and GPU budgets are reported, not gates: the games are tech demos); S27a implemented on branch
-`stage-s27a`, S27b on branch `stage-s27b`, S27c on branch `stage-s27c`, S27d on branch `stage-s27d` (Deviations and
-Results below), S27e not implemented).
+`stage-s27a`, S27b on branch `stage-s27b`, S27c on branch `stage-s27c`, S27d on branch `stage-s27d`, S27e on branch
+`stage-s27e` (Deviations and Results below)).
 
 Sections follow the stage plan template of S05; "Interfaces used", "Decisions", "Budget estimate", "Implementation
 steps", "Risks", "Open questions" and "Design-doc amendments" are added for this stage, as in S24-S26 and S36. Decision
@@ -1230,7 +1230,7 @@ Each step builds with the CI recipe and passes `ctest`.
 `data/flight/content_hashes.json`; `data/tests/benchmarks.json`; `docs/engine_design.md`, `AGENTS.md`, the plan;
 `data/flight/impostors/flight_spruce.octahedral.impostor`, `flight_broadleaf.octahedral.impostor`,
 `flight_spruce.billboard.impostor`, `flight_broadleaf.billboard.impostor`, `flight_rock.octahedral.impostor`,
-`flight_ruin_wall.octahedral.impostor`, `flight_ruin_pillar.billboard.impostor`.
+`flight_ruin-_wall.octahedral.impostor`, `flight_ruin-_pillar.billboard.impostor`.
 
 ## Risks
 
@@ -1569,6 +1569,42 @@ Each step builds with the CI recipe and passes `ctest`.
   `SaveDirectory.cpp`, `SaveReader.{h,cpp}`, `test_engine_save.cpp`; minus `ContentCache.cpp`, `ChunkStore.cpp`,
   `WorldSaveDirectory.cpp`, `content_test_generator.h`).
 
+- S27e: a bug of S27c fixed (`MeshPool.cpp`, 1 file more): `MeshPool::addMesh` computed the impostor layout inside the
+  `SAIGA_ASSERT`'s condition, so a build without asserts (the benchmark build) never set it; every impostor file was
+  stale there and the crossing refused to start. The tests run with asserts and cannot see it.
+- S27e: `WorldBenchmark.{h,cpp}` are unchanged (2 files fewer): `summarize` already has p99 and max (S36), and the
+  crossing samples its own frames (`FlightCrossing`: 9216 measured frames instead of `WorldBenchmark`'s fixed 600; it
+  uses `summarize`, `buildInfo` and `writeResult`). `FlightRender.h` is unchanged (1 file fewer).
+- S27e: a headless benchmark runs **unpaced** (`EngineApp::run` paced every headless loop to the step rate: the frame
+  interval was 16.7 ms whatever the work). `parseCommandLine` refuses `--benchmark` with `--no-render` (also with
+  `headlessBenchmarks`); `AppCommandLine` tests both (`tests/test_engine_app.cpp`, 1 file more).
+- S27e: the crossing's camera height is 300 m above the highest ground within +-150 m along the path (sampled every
+  10 m at the start; the exact ground below the camera jumped over ridges at 3.3 m per frame), and the start completes
+  the player's residency before the first step (the first cold run counted one stall in the first step, before any
+  chunk was resident). The far JSON has `installs`, `swaps` and `resident_bytes` instead of `install_bytes` (the far
+  system counts installs, not bytes), `memory_hits` / `disk_hits` of the far system and `cache_hits` / `cache_misses`
+  of the disk cache, and `drawn_impostors` / `far_instances` as `{mean, median, p95, p99, max}` over the measured frames.
+  `far.cache` is `warm` when `--far-cache` names a directory with content.
+- S27e: `flight_far_reaches_horizon` checks the resident instances against **+-30 % of the measured 2.05 M** at the
+  circuit (nodes per level 136 / 110 / 100 / 110 / 28 / 0) instead of the budget table's 3.5 M (the table assumed 250
+  instances per land chunk in every ring; flight's world has sea at its edges, lakes and meadows), plus nodes of every
+  level 0..4, none of level 5 and the farthest installed set 15-31 km away. It drives the far system's complete update
+  directly (`farContentForUpdate().viewUpdate(0, camera, true)`, View centres on the scenario world; scenario worlds do
+  not render): 6.7 s for the cold Plain variant, the Repeat and SaveLoad variants reuse the process's content cache.
+- S27e: mesh end distances not named by the plan: the rock's geometry ends at 300 m (was one LOD to 1200 m), the ruin's
+  pillar and wall at 600 m (was 3000 m), the trees' last LOD at 450 m as planned (LOD 0 to 70 m, LOD 1 to 300 m: the
+  prototype's). `--impostors off` draws the last geometric LOD to 30 km (no impostors; the far content stays visible:
+  the comparison). `flightFarContentSettings()` equals the `FarContentSettings` defaults with D0 = `fullRadius`; it is
+  set explicitly by `FlightRender` (game policy). `registerDemoMesh` takes the impostor options (`RenderAssets.{h,cpp}`).
+- S27e: `--impostors` and `--far-cache` are taken out of the command line by flight's `main.cpp` (valued game options,
+  as `game_world`'s `--lamps`); the far cache directory is chosen in `onDataDirectory` from the options `checkOptions`
+  saw (`--far-cache`; a benchmark: a fresh temporary directory, removed after the run; `--scenarios` or a screenshot:
+  memory only; otherwise `flightDefaultFarCache()`).
+- S27e: the impostor assets were baked on the development GPU (RTX 5080 Laptop), not lavapipe (no test compares with
+  them; they load on every device as the source hash and the layout match).
+- S27e: file count: 27 files changed against `stage-s27d` (the plan's 21 + 7, plus `MeshPool.cpp` and
+  `tests/test_engine_app.cpp`; minus `FlightRender.h` and `WorldBenchmark.{h,cpp}`).
+
 ## Results
 
 (The measured generation and GPU costs, the benchmark numbers before and after each part, the crossing acceptance,
@@ -1647,3 +1683,93 @@ the screenshots; per part.)
   poorly (value noise), unlike the plan's estimate of 2-6 KB; a fully visited 32 km flight world of 16 384 chunks would
   store about 550 MB if all of them were retired (the plan estimated 70-230 MB), which confirms that only retired
   versions are stored.
+
+**S27e** (GCC 15, RTX 5080 Laptop GPU; 2026-11-28):
+
+- Hashes: `flight_content_hashes` passes with both entries (v1 unchanged, v2 new) and v2's far block (thinning hash,
+  the nodes (1, 36, 35), (2, 18, 17), (3, 9, 8), (1, 32, 32), (2, 16, 16), (3, 8, 8), (4, 4, 4), the digest): 9.6 s
+  for the 736 chunk generations of both entries, 0.42 s for the far nodes. `ContentLint.*` passes on the v2 generator.
+- Scenarios (RelWithDebInfo build): `game_flight --scenarios` 39 / 39 (incl. the host + client variants and the new
+  `flight_far_reaches_horizon`), `game_platformer` 48 / 48, `game_racing` 18 / 18, `game_world` 3 / 3.
+- Tests: `ctest --parallel 8` passes (the engine tests are unaffected; `AppCommandLine` gains the headless benchmark
+  checks).
+- Far content at the circuit (the scenario and the app's first frame, memory cache): 478 nodes (136 / 110 / 100 / 110
+  / 28 of levels 0..4), 2.05 M resident instances, 19.9 s of band evaluations (the scenario's complete update 6.7 s on
+  the default pool, 2 workers and the caller; the headless `--demo` screenshot run, whose first frame completes the
+  terrain and the far nodes on `FlightRender`'s 2-6 workers, took 7.5 s from start to exit with an empty memory cache).
+  The budget table's 3.5 M was an overestimate (see Deviations).
+- The crossing (`./game_flight --headless --benchmark crossing` in `build-bench`: Release, asserts and `-march=native`
+  off; 1920 x 1080 offscreen, MSAA 4, noon, ACES; 9216 measured frames; exit code 0 in both runs):
+
+  | | cold (fresh cache, the baseline) | warm (`--far-cache`, filled by a run before) |
+  |---|---|---|
+  | frame interval median / p95 / p99 / max (ms) | 10.81 / 21.43 / 29.33 / 146.1 | 10.67 / 29.74 / 36.76 / 58.7 |
+  | frames over 33 ms | 62 | 231 |
+  | GPU frame median / p99 (ms) | 10.73 / 26.07 | 10.51 / 36.45 |
+  | `cull` median / p95 (ms) | 6.63 / 16.81 | 6.50 / 25.45 |
+  | `scene.instances` (incl. impostors) median (ms) | 2.26 | 2.28 |
+  | `shadow` median (ms) | 1.01 | 1.01 |
+  | CPU work median / p99 (ms) | 0.36 / 1.09 | 0.31 / 0.86 |
+  | streaming stalls | 0 | 0 |
+  | far node builds / band ms / max pending | 2944 / 32 212 / 322 | 2948 / 0 (disk hits 2948) / 322 |
+  | disk cache | 2944 files written, 67.6 MB | 2948 hits, 67.6 MB read |
+  | resident instances (end) / nodes per level | 1.88 M / 128, 72, 62, 66, 40 | the same |
+  | drawn impostors median / max | 0.41 M / 0.96 M | the same |
+  | run time (start to result) | 109.7 s | 120.0 s |
+
+  A second cold run into a given directory (the warm run's fill): median 10.93, p99 27.28, max 41.3 ms, 24 frames over
+  33 ms. The frame interval follows the GPU frame (the CPU work is below 1.1 ms at p99, the far system's builds run on
+  the pool); the spread of the long frames between the runs is the GPU's (laptop clocks; the warm run has no far builds
+  at all and more long frames). The plan's acceptance of the windowed run (p99 <= 1.5x median, max <= 33 ms) does not
+  hold here (reported, not gated): the **GPU culling** of the far content dominates, `cull` 6.6 ms median and 17-25 ms
+  at p95 (the budget estimate was 0.5-0.8 ms), with the instance draws (2.3 ms) and the shadows (1.0 ms) far behind; the
+  levers are the runtime settings (`levelRatio`, `minPixels`, the view distance; S37's tiers) and, as a follow-up, the
+  count pass's same-address atomics (one `atomicAdd` per visible instance on its bucket and on `farInstances`; a
+  subgroup aggregation would cut them about 32-fold). The cold run's JSON is the baseline `crossing` of the RTX 5080
+  Laptop GPU in `data/tests/benchmarks.json`. The windowed run is the user's.
+- **Review follow-up (the 6.6 ms culling was a bug)**: bisecting the count pass showed the cost was neither the bucket
+  atomics nor the reads but the far counts: `farInstances` / `farFaded` lived in the frame's **host-visible**
+  statistics buffer, so each of the ~10^6 atomics per frame crossed the bus. They are now two device-local words after
+  the buckets in the counts buffer (the scan pass copies them into the statistics), and the count pass aggregates its
+  atomics per subgroup (one per distinct bucket of a subgroup; subgroup ballot, vote and arithmetic are checked at
+  RenderScene's construction). The cold crossing after it (the new baseline `crossing`): `cull` median 0.093 ms (p99
+  0.19), GPU frame median 4.63 ms (p99 6.76), frame interval median 4.63 ms (p99 6.96), `scene.instances` 2.73 ms,
+  `shadow` 1.18 ms; the far counts are unchanged (0.41 M drawn far instances at the median).
+- Screenshots (headless, 1600 x 900, `--demo` after 12 s of flight, 314 m above the ground at the circuit; in the
+  session's scratchpad, not committed): noon (`--time-of-day 12`), sunset (19), `--impostors billboard` and
+  `--impostors off`, plus MCP views near the ground and 340 m up with the impostor debug tint. Forests, rocks and the
+  ruins are visible to the horizon (the far mountains carry their forests to 15-20 km); no holes, no black or unlit
+  impostors, the sunset relights the impostors with the sky; the octahedral impostors read as the LOD-0 trees. The
+  heads-up's GPU time of the screenshot frame: octahedral 10.5 ms, billboard 17.1 ms (the billboards' 16-step slab
+  search), off 13.2 ms. Visible: a colour step at 450 m between the prototype trees' LOD 2 (a low-poly crown without
+  leaf cards, brownish) and the impostors baked from LOD 0 (the broadleaf crowns greener); the meshes are the
+  prototype's (S19a; S43 / S48 replace them), the step is accepted.
+
+## Review (one reviewer over S27a-S27e)
+
+Fixed, each in the part that introduced it:
+- S27a: the resident instance cap was advisory (only an installed count above it stopped refining; built nodes still
+  installed, so a world larger than the device's instance buffer exited in `SubAllocatedBuffer::grow`). Every swap now
+  stays below `effectiveCap` (a refused refinement keeps the coarser node, a refused new area stays empty, completeView
+  counts refused nodes as done); `FarSelection.ResidentCapHolds`.
+- S27b: a re-snap area stayed dirty only until the first try (a node without its summary lost it).
+- S27c: impostors re-bake when their source hash changes after the upload (`setMaterial`, `setPalette`,
+  `setFoliageTexture`, `setPrototypeSettings`; `ImpostorStatistics::rebakes`); an invalid impostor is dropped without
+  asserts; `setLodDistances` keeps the last LOD below the impostor's end; `decodeImpostorFile` requires a header that
+  `impostorLayout` gives; `impostorFileName` is injective (`_` doubled: the ruin files were renamed in S27e); the
+  billboard frame choice straight along +-y; the frame inset follows the sampled mip (`far_forest` re-rendered).
+- S27d: the host leaves far bases out beyond half the `RegionSnapshot` body limit (retired versions are not thinned: a
+  coarse node of retired chunks passed 8 MB), and a retired chunk without a far base (left out, or introduced by a
+  partial snapshot) is drawn empty at that level instead of a band of a version the build cannot generate; stored bases
+  from saves and `ChunkSnapshot`s are checked against the slots and counters; `decodeChunkInstances` refuses counter
+  wrap and disorder (stored bases, far summaries, the far cache); a client keeps received stored bases on drop, record
+  change and resync (a queued placement job could find its base erased), readers ignore a base of another pin; an RBAS
+  record with a stored base its index entry does not list fails the open; the far-base validation is a merge.
+- S27e: the crossing gates on the measured frames' stalls. The demo showed a 6.6 ms `cull`: the count pass's far
+  counts were atomics on the host-visible statistics buffer (one bus round trip each); they are device-local words
+  after the buckets now, and the count pass aggregates its atomics per subgroup: `cull` 0.09 ms, GPU frame 4.6 ms.
+
+Not changed: the far disk cache's key has no code identity (a generator change without a new version is a bug the
+content hashes catch, as for the content cache); the host's region revision map grows with the chunks ever changed
+(bounded by the edited chunks, like the edit store). The moving sun's shadow shimmer in the flight demo (the cascades
+refit in 0.05 degree steps, about 12 per second at the demo's 10-minute day) is S36's and left to a follow-up.

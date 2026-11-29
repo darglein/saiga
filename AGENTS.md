@@ -273,7 +273,9 @@ samples/games/          Games on saiga_engine, one executable per samples/games/
                         EngineApp: game_world, --benchmark, --lamps (S36b: Lamps.*), --scenarios (the lamp policy), MCP of .mcp.json), the tech demos flight/, platformer/, racing/
                         (on EngineApp: simulation in a World, <Game>World.* and <Game>Render.*; data in data/<game>/;
                         S23c: flight's integer OverworldGenerator in flight/content/ (linted), its prefab
-                        data/flight/prefabs/ruin.json and hash file data/flight/content_hashes.json) and
+                        data/flight/prefabs/ruin.json and hash file data/flight/content_hashes.json; S27e: v2 with
+                        far content to the horizon, the baked impostors data/flight/impostors/, FlightCrossing (the
+                        crossing benchmark)) and
                         their shared common/, compiled into each game (docs/engine_design.md §18.4). Not tested by tests/
                         (the tests test the engine; the games' scenarios run with --scenarios)
 tests/                  test_<module>_*.cpp/.cu + CMakeLists.txt (explicit saiga_test(...) list); test_process_setup.cpp
@@ -553,7 +555,9 @@ ctest -R test_core_ini --output-on-failure             # one test
   checked by `FarHash.CommittedFarBlockReproduces` in `test_engine_far_content` and rewritten by the same variable with
   `./build/tests/test_engine_far_content --gtest_filter='FarHash.*'` (the same rules). The far disk cache
   (`WorldSetup::farCache`) is memory only in the tests; a development cache directory must be deleted after a change of
-  an unreleased version's `candidate()` (its key holds the far hash and the plan hash, not the candidate code).
+  an unreleased version's `candidate()` (its key holds the far hash and the plan hash, not the candidate code; flight's
+  default `~/.cache/saiga/flight/far`). S27e: flight's v2 entry carries a far block too; `flight_content_hashes` checks
+  both entries and the far block and rewrites both with the variable above.
 - **Benchmarks** (local, GPU and display; `docs/engine_design.md` §17.7). Baselines are measured in a separate release
   build without asserts (§17.10) and without `-march=native` (§17.7):
   ```shell
@@ -570,6 +574,11 @@ ctest -R test_core_ini --output-on-failure             # one test
   # S27a: the far content benchmark (bands, node builds, the far lag of a 30 km path), reported only:
   cmake --build build-bench --target test_engine_far_benchmark --parallel
   SAIGA_FAR_BENCHMARK=full ./build-bench/tests/test_engine_far_benchmark
+  # S27e: the flight crossing (32 km at 200 m/s; also --headless; the far cache cold: a fresh temporary directory;
+  # warm: --far-cache <dir> filled by an earlier run), committed as the baseline `crossing`; exit code 1 only on
+  # streaming stalls in the measured frames or an unfinished run (the frame times are reported):
+  cmake --build build-bench --target game_flight --parallel
+  (cd build-bench/samples/games && ./game_flight --headless --benchmark crossing)
   # S25: the save benchmark (memory file system; freeze, unload / reload, save(), open), reported only:
   cmake --build build-bench --target test_engine_save_benchmark --parallel
   SAIGA_SAVE_BENCHMARK=full ./build-bench/tests/test_engine_save_benchmark
@@ -627,7 +636,13 @@ with `MeshLods::impostor` reads `<data directory>/impostors/<name with '/' as '_
 file (another source hash: a changed mesh builder bumps `MeshLods::assetVersion`) is baked at run time and logged
 once, and `--benchmark` refuses it; `--bake-impostors [dir]` (any engine game, headless) writes the files of every such
 mesh and exits; the app tool `set_far_render` (the GPU far rules, `impostor_debug`: a tint per impostor frame) and the
-Engine tab's Far content section show the impostors. Stages that change the
+Engine tab's Far content section show the impostors. S27e: flight draws forests, rocks and ruins to the horizon (far
+content with its committed impostors; after a change of a flight mesh or its impostor options re-bake with
+`./build/samples/games/game_flight --bake-impostors` and `--impostors billboard --bake-impostors`, in a dedicated
+commit); `--impostors octahedral|billboard|off` compares the impostor kinds (off: the meshes' last LOD to 30 km),
+`--far-cache <dir>` sets the far disk cache (default `~/.cache/saiga/flight/far`; `--scenarios` and screenshot runs keep
+it in memory), `--benchmark crossing` (also `--headless`) flies across the world:
+`SAIGA_SCREENSHOT=/tmp/flight_far.png ./build/samples/games/game_flight --demo --headless --time-of-day 12`. Stages that change the
 renderer, physics, animation or camera keep the demos working, run their scenarios and show their feature in them.
 The demos enable the environment (S36a1c, `samples/games/common/Environment.*`: `data/<game>/environment.json` if it
 exists) and render **ACES by default** (`--tonemap identity`: the clay view with the studio light); flight's `--demo`

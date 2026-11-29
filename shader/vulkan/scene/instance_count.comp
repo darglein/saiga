@@ -5,6 +5,9 @@
  * See LICENSE file for more information.
  */
 #extension GL_GOOGLE_include_directive : require
+#extension GL_KHR_shader_subgroup_ballot : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_vote : require
 
 // The count pass of RenderScene's culling (S18, docs/engine_design.md §10.2): one workgroup per work chunk (chunk y *
 // x-count + x of a 2D dispatch), one invocation per instance. Rejects tombstones (scale 0), unset or removed dynamics
@@ -23,11 +26,18 @@
 // shadow atlas's faces apply no far rule (a cached face does not depend on the camera); the main view counts the drawn
 // far instances and those in a fade band (statistics). S27c: a mesh with an impostor is drawn up to the impostor's end,
 // beyond its last geometric LOD as the impostor (once its atlas layer is set; the LOD bias of a shadow view never moves a
-// geometric LOD into it); the scratch entry packs the LOD in three bits (bucket | LOD << 29).
+// geometric LOD into it); the scratch entry packs the LOD in three bits (bucket | LOD << 29). S27e: the far counts are
+// two device-local words after the buckets (counts[pc.farCounts], copied to the statistics by the scan pass): atomics
+// on the host-visible statistics buffer cross the bus one by one and took 7 ms for ~10^6 far instances (RTX 5080). The
+// atomics are aggregated per subgroup (one atomicAdd per distinct bucket of a subgroup, one per subgroup for the far
+// counts), in uniform control flow (the view loop's mask test is uniform per workgroup).
 
 #include "instance_common.glsl"
 
 layout(local_size_x = 256) in;
+
+// The reservation loop's flags (see the loop)
+shared uint anyPending[3];
 
 layout(std430, set = 0, binding = 5) buffer Counts
 {
@@ -45,15 +55,6 @@ layout(std430, set = 0, binding = 14) readonly buffer ScratchBases
 {
     uint scratchBase[];
 };
-// The prefix of bucket_scan.comp's Statistics (S27a: the far counts in its two words after trackedCount)
-layout(std430, set = 0, binding = 9) buffer Statistics
-{
-    uint instancesPerLod[4];
-    uint nonEmptyBuckets;
-    uint trackedCount;
-    uint farInstances;
-    uint farFaded;
-};
 
 layout(push_constant) uniform Push
 {
@@ -61,6 +62,7 @@ layout(push_constant) uniform Push
     uint meshCount;
     uint bucketsPerView;
     uint chunkCount;
+    uint farCounts;  // the index of the two far counts in counts (after every view's buckets)
 }
 pc;
 
@@ -192,20 +194,61 @@ void main()
                     inside = false;
             }
         }
-        if (inside && farManagedHere && v == 0u)
+        if (v == 0u)
         {
-            atomicAdd(farInstances, 1u);
-            if (farFadeValue < 1.0) atomicAdd(farFaded, 1u);
+            uint nFar  = subgroupAdd(inside && farManagedHere ? 1u : 0u);
+            uint nFade = subgroupAdd(inside && farManagedHere && farFadeValue < 1.0 ? 1u : 0u);
+            if (subgroupElect())
+            {
+                if (nFar > 0u) atomicAdd(counts[pc.farCounts], nFar);
+                if (nFade > 0u) atomicAdd(counts[pc.farCounts + 1u], nFade);
+            }
         }
+        uint l = 0u, bucket = 0xFFFFFFFFu;
         if (inside)
         {
             // The view's LOD bias moves a geometric LOD towards the last one, never into the impostor (S27c)
-            uint l      = viewLod == impostorLod ? impostorLod
-                                                 : min(viewLod + uint(max(view.params.z, 0.0)), lodCount - 1u);
-            uint bucket = v * pc.bucketsPerView +
-                          (l == impostorLod ? meshes[mesh].impostor.bucket : meshes[mesh].bucketBase + l);
-            uint index  = atomicAdd(counts[bucket], 1u);
-            entry       = uvec2(bucket | (l << 29), index);
+            l      = viewLod == impostorLod ? impostorLod : min(viewLod + uint(max(view.params.z, 0.0)), lodCount - 1u);
+            bucket = v * pc.bucketsPerView +
+                     (l == impostorLod ? meshes[mesh].impostor.bucket : meshes[mesh].bucketBase + l);
+        }
+        // One atomicAdd per distinct bucket of the subgroup (the smallest pending bucket first); the lanes of the
+        // bucket take consecutive slots in lane order. The loop is uniform over the workgroup (CodeRabbit: a loop
+        // whose trip count differs between subgroups is not uniform control flow, and core Vulkan does not guarantee
+        // the reconvergence after the leader's atomic that subgroupMax relies on): it runs until no subgroup has a
+        // pending lane, decided by a shared flag behind a barrier (three flags in rotation: the one cleared is two
+        // iterations old, read by every invocation before the last barrier)
+        bool pending = inside;
+        // (the previous view's last reads of the flags before the reset; CodeRabbit round 2)
+        barrier();
+        if (gl_LocalInvocationIndex == 0u)
+        {
+            anyPending[0] = 0u;
+            anyPending[1] = 0u;
+        }
+        barrier();
+        for (uint it = 0u;; ++it)
+        {
+            // (atomic: several subgroups publish in the same iteration)
+            if (subgroupAny(pending) && subgroupElect()) atomicOr(anyPending[it % 3u], 1u);
+            if (gl_LocalInvocationIndex == 0u) anyPending[(it + 1u) % 3u] = 0u;
+            barrier();
+            if (anyPending[it % 3u] == 0u) break;
+            uint b      = subgroupMin(pending ? bucket : 0xFFFFFFFFu);
+            bool mine   = pending && bucket == b;
+            uvec4 mask  = subgroupBallot(mine);
+            uint leader = subgroupBallotFindLSB(mask);
+            uint first  = 0u;
+            // (mine: a subgroup without pending lanes runs the iteration with an empty ballot, whose FindLSB is
+            // undefined)
+            bool lead = mine && gl_SubgroupInvocationID == leader;
+            if (lead) first = atomicAdd(counts[b], subgroupBallotBitCount(mask));
+            first = subgroupMax(lead ? first : 0u);
+            if (mine)
+            {
+                entry   = uvec2(bucket | (l << 29), first + subgroupBallotExclusiveBitCount(mask));
+                pending = false;
+            }
         }
         scratch[base + k * 256u + i] = entry;
         k++;

@@ -43,7 +43,8 @@ void main()
     vec3 o = rotateQuatInverse(inRotation, pc.light.xyz - inOriginScale.xyz) / scale;
     vec3 w = rotateQuatInverse(inRotation, normalize(inCardPos - pc.light.xyz));
 #else
-    vec3 L = normalize(lighting.shadowLight.xyz);
+    // The light the cascades were fitted to (in steps; the shading's light moves every frame)
+    vec3 L = normalize(lighting.shadowFitLight.xyz);
     vec3 o = rotateQuatInverse(inRotation, inCardPos - inOriginScale.xyz) / scale;
     vec3 w = rotateQuatInverse(inRotation, -L);
 #endif

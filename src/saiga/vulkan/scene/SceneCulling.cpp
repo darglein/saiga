@@ -77,6 +77,7 @@ struct CountPush
     uint32_t meshCount;
     uint32_t bucketsPerView;
     uint32_t chunkCount;
+    uint32_t farCounts;  // S27e: the far counts' index in the counts buffer (after every view's buckets)
 };
 // shader/vulkan/scene/instance_common.glsl: CullView (std140)
 struct GpuCullView
@@ -109,7 +110,7 @@ struct DrawPush
     uint32_t linear;
     uint32_t pad;
 };
-static_assert(sizeof(CountPush) == 16 && sizeof(DrawPush) == 80, "push constants of the scene shaders");
+static_assert(sizeof(CountPush) == 20 && sizeof(DrawPush) == 80, "push constants of the scene shaders");
 
 // shader/vulkan/scene/bucket_scan.comp: Statistics. The tracked mesh IDs are written by the host (the frame's list),
 // the counts by the scan
@@ -217,6 +218,20 @@ void SceneCulling::init(VulkanBase& b, const RenderingFormats& formats, const Re
         SAIGA_EXIT_ERROR("RenderScene: " + std::to_string(storagePerStage) +
                          " storage buffers per stage are required (maxPerStageDescriptorStorageBuffers: " +
                          std::to_string(limits.maxPerStageDescriptorStorageBuffers) + ")");
+    {
+        // S27e: instance_count.comp aggregates its atomics per subgroup (Vulkan 1.1 core; every 1.3 driver supports
+        // them in compute shaders, checked here)
+        auto chain =
+            base->physicalDevice.getProperties2<vk::PhysicalDeviceProperties2, vk::PhysicalDeviceSubgroupProperties>();
+        const vk::PhysicalDeviceSubgroupProperties& sg = chain.get<vk::PhysicalDeviceSubgroupProperties>();
+        const vk::SubgroupFeatureFlags need = vk::SubgroupFeatureFlagBits::eBasic | vk::SubgroupFeatureFlagBits::eVote |
+                                              vk::SubgroupFeatureFlagBits::eBallot |
+                                              vk::SubgroupFeatureFlagBits::eArithmetic;
+        if (!(sg.supportedStages & vk::ShaderStageFlagBits::eCompute) || (sg.supportedOperations & need) != need)
+            SAIGA_EXIT_ERROR(
+                "RenderScene: subgroup basic, vote, ballot and arithmetic operations in compute shaders "
+                "are required");
+    }
     maxDrawIndirectCount = std::max(1u, limits.maxDrawIndirectCount);
     maxWorkGroups        = limits.maxComputeWorkGroupCount[0];
     maxWorkGroupsY       = limits.maxComputeWorkGroupCount[1];
@@ -603,7 +618,8 @@ void SceneCulling::recordTransfer(vk::CommandBuffer cmd, uint32_t frameIndex, Me
     const size_t views   = viewCount;
     bool layoutBuffers = false, other = false;
     const auto devStorage = vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst;
-    ensureDevice(counts, buckets * views * 4, devStorage | vk::BufferUsageFlagBits::eTransferSrc, other,
+    // S27e: two more words, the count pass's far counts
+    ensureDevice(counts, (buckets * views + 2) * 4, devStorage | vk::BufferUsageFlagBits::eTransferSrc, other,
                  "bucket counts");
     ensureDevice(commands, buckets * views * commandStride, devStorage | vk::BufferUsageFlagBits::eIndirectBuffer,
                  layoutBuffers, "indirect commands");
@@ -701,6 +717,7 @@ void SceneCulling::recordCull(vk::CommandBuffer cmd, uint32_t frameIndex, MeshPo
         push.meshCount      = meshes.meshTableSize();
         push.bucketsPerView = bucketCount;
         push.chunkCount     = f.chunkCount;
+        push.farCounts      = bucketCount * f.viewCount;
         countPipeline.bindRawDescriptorSet(cmd, f.set);
         countPipeline.pushConstant(cmd, vk::ShaderStageFlagBits::eCompute, sizeof(push), &push);
         dispatchChunks(cmd, f.chunkCount);

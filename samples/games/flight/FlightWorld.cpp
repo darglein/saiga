@@ -13,7 +13,9 @@
 #include "saiga/engine/components/Player.h"
 #include "saiga/engine/components/RenderInstance.h"
 #include "saiga/engine/components/StreamingAnchor.h"
+#include "saiga/engine/content/ContentCache.h"
 #include "saiga/engine/content/ContentHashFile.h"
+#include "saiga/engine/content/ContentRenderSystem.h"
 #include "saiga/engine/content/GenerationPipeline.h"
 #include "saiga/engine/content/GeneratorList.h"
 #include "saiga/engine/content/Prefab.h"
@@ -33,6 +35,7 @@
 
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <iostream>
 #include <map>
@@ -49,10 +52,24 @@ using namespace Engine;
 // The generator's constants mirror S20's prototype water level (the water plane of PrototypeScene)
 static_assert(kFlightSeaLevel == Vulkan::kPrototypeSeaLevel, "the flight sea level is the prototype's water level");
 
-std::shared_ptr<const FlightContext> FlightContext::create(uint64_t seed)
+bool parseFlightImpostors(const std::string& text, FlightImpostors& out)
 {
-    auto c  = std::make_shared<FlightContext>();
-    c->seed = seed;
+    if (text == "octahedral")
+        out = FlightImpostors::Octahedral;
+    else if (text == "billboard")
+        out = FlightImpostors::Billboard;
+    else if (text == "off")
+        out = FlightImpostors::Off;
+    else
+        return false;
+    return true;
+}
+
+std::shared_ptr<const FlightContext> FlightContext::create(uint64_t seed, FlightImpostors impostors)
+{
+    auto c       = std::make_shared<FlightContext>();
+    c->seed      = seed;
+    c->impostors = impostors;
     // The generator's circuit (the land under it): the centre of the space, S20's radius 0.3 * 8192 m
     c->circuitCenter = Vec3(double(kFlightCircuitCentre), 0, double(kFlightCircuitCentre));
     c->circuitRadius = 0.3 * Vulkan::kPrototypeArea;
@@ -207,29 +224,55 @@ void FlightChest::onSpawn()
 
 namespace
 {
+// S27e: the last geometric LOD of the far-content meshes ends here (the impostor beyond; with --impostors off it
+// reaches the view distance): the trees at 450 m (LOD 0 to 70 m, LOD 1 to 300 m), the rock at 300 m, the ruin's parts
+// at 600 m
+constexpr float kTreeMeshEnd = 450, kRockMeshEnd = 300, kRuinMeshEnd = 600, kNoImpostorEnd = 30000;
+
+// The impostor of a far-content mesh in the mode (billboardKind: the mesh's kind in the default mode is a billboard;
+// trees: the billboard mode makes them billboards)
+Vulkan::ImpostorOptions flightImpostor(FlightImpostors mode, bool billboardKind, bool tree)
+{
+    if (mode == FlightImpostors::Off) return Vulkan::ImpostorOptions();
+    if (billboardKind || (tree && mode == FlightImpostors::Billboard)) return Vulkan::billboardImpostor();
+    return Vulkan::octahedralImpostor();
+}
+
 // The tree meshes of the generator's spruce and broadleaf slots (species 0 and 1 of treeSpecies(seed)) for the
-// PrototypeFoliage class: built once per process and seed and shared by every world (renderAssets runs per world, the
-// scenarios build several worlds)
-std::array<std::shared_ptr<const Vulkan::MeshLods>, 2> treeMeshes(uint32_t seed)
+// PrototypeFoliage class: built once per process, seed and impostor mode and shared by every world (renderAssets runs
+// per world, the scenarios build several worlds). S27e: LOD 0 to 70 m, LOD 1 to 300 m, the last LOD to 450 m, then the
+// impostor; size compensation of far instances (farCompensate)
+std::array<std::shared_ptr<const Vulkan::MeshLods>, 2> treeMeshes(uint32_t seed, FlightImpostors mode)
 {
     static std::mutex mutex;
-    static std::map<uint32_t, std::array<std::shared_ptr<const Vulkan::MeshLods>, 2>> cache;
+    static std::map<std::pair<uint32_t, int>, std::array<std::shared_ptr<const Vulkan::MeshLods>, 2>> cache;
     std::lock_guard<std::mutex> lock(mutex);
-    auto& entry = cache[seed];
+    auto& entry = cache[{seed, int(mode)}];
     if (!entry[0])
     {
         const std::vector<Vulkan::TreeSpecies> species = Vulkan::FoliageGenerator::treeSpecies(seed);
         const Vulkan::WorldSettings settings;
+        std::array<float, 3> ends = Vulkan::prototypeTreeLodEnds(settings);
+        ends[2]                   = mode == FlightImpostors::Off ? kNoImpostorEnd : kTreeMeshEnd;
         for (size_t i = 0; i < entry.size(); ++i)
-            entry[i] = std::make_shared<const Vulkan::MeshLods>(Vulkan::prototypeTreeMesh(
-                species[i], Vulkan::prototypeTreeLodEnds(settings), Vulkan::prototypeTreePadding(settings)));
+        {
+            auto m = std::make_shared<Vulkan::MeshLods>(
+                Vulkan::prototypeTreeMesh(species[i], ends, Vulkan::prototypeTreePadding(settings)));
+            m->farCompensate = true;
+            m->impostor      = flightImpostor(mode, false, true);
+            entry[i]         = std::move(m);
+        }
     }
     return entry;
 }
 
-// The meshes of the flight demo (WorldSetup::renderAssets): the airplane, the generator's slot meshes and the ruin's
+// The meshes of the flight demo (WorldSetup::renderAssets): the airplane, the generator's slot meshes and the ruin's.
+// S27e: the far-content meshes (the slots' and the ruin's static parts) end their geometry early and draw impostors
+// to the horizon (the context's mode); the chest is an entity's mesh (no far content)
 void flightRenderAssets(World& w)
 {
+    const FlightImpostors mode = w.context<FlightContext>().impostors;
+    auto end = [mode](float meshEnd) { return mode == FlightImpostors::Off ? kNoImpostorEnd : meshEnd; };
     const Vulkan::MaterialId flat = w.registerMaterial("flight/flat", demoMaterial());
     registerDemoMesh(w, kAirplaneMesh, []() { return MeshBuilder::airplane(); }, flat);
     // S23c: the slot meshes (OverworldGenerator::slots) and the ruin prefab's (data/flight/prefabs/ruin.json)
@@ -237,13 +280,19 @@ void flightRenderAssets(World& w)
     foliage.pipelineClass              = uint8_t(Vulkan::PipelineClass::PrototypeFoliage);
     foliage.twoSided                   = true;
     const Vulkan::MaterialId foliageId = w.registerMaterial("flight/foliage", foliage);
-    const auto trees                   = treeMeshes(kFlightFoliageSeed);
+    const auto trees                   = treeMeshes(kFlightFoliageSeed, mode);
     w.registerMesh("flight/spruce", trees[0], foliageId);
     w.registerMesh("flight/broadleaf", trees[1], foliageId);
     const Vec3 rock(0.38, 0.36, 0.33), stone(0.55, 0.5, 0.42), wood(0.4, 0.25, 0.12);
-    registerDemoMesh(w, "flight/rock", [rock]() { return MeshBuilder::rock(1, rock); }, flat, 1200);
-    registerDemoMesh(w, "flight/ruin_pillar", [stone]() { return MeshBuilder::cylinder(1.5, 6, 12, stone); }, flat);
-    registerDemoMesh(w, "flight/ruin_wall", [stone]() { return MeshBuilder::box(Vec3(8, 3, 1), stone); }, flat);
+    registerDemoMesh(
+        w, "flight/rock", [rock]() { return MeshBuilder::rock(1, rock); }, flat, end(kRockMeshEnd),
+        flightImpostor(mode, false, false));
+    registerDemoMesh(
+        w, "flight/ruin_pillar", [stone]() { return MeshBuilder::cylinder(1.5, 6, 12, stone); }, flat,
+        end(kRuinMeshEnd), flightImpostor(mode, true, false));
+    registerDemoMesh(
+        w, "flight/ruin_wall", [stone]() { return MeshBuilder::box(Vec3(8, 3, 1), stone); }, flat, end(kRuinMeshEnd),
+        flightImpostor(mode, false, false));
     registerDemoMesh(
         w, kChestMesh, [wood]() { return MeshBuilder::box(Vec3(0.6, 0.4, 0.4), wood, Vec3(0, 0.4, 0)); }, flat);
 }
@@ -264,8 +313,11 @@ SpaceTemplate flightSpaceTemplate()
     t.seaLevel    = kFlightSeaLevel;
     t.sizeChunks  = 128;
     t.generator   = kFlightOverworldGenerator;
-    // The trees, rocks and ruins up to 3 km (the content sets; the 32 km world needs more than the 1 km default)
-    t.fullRadius = 3000;
+    // S27e: the full content (stamping, the level-0 far nodes' full detail D0) to 1200 m (S23c: 3000 m of content
+    // sets); beyond it the far content to the horizon: levels 0..5 (V(5) = 38.4 km at the level ratio 2, beyond the
+    // 32 km world)
+    t.fullRadius = 1200;
+    t.farLevels  = 5;
     // S24 (G22): the resident chunks around every plane: required 1 km, requested 1.6 km, kept 1.86 km (about 170
     // chunks of 1 m bases, 45 MB; about 10 new chunks per second at 200 m/s); the entities within 500 m are simulated
     t.residencyRadius  = 1000;
@@ -273,6 +325,29 @@ SpaceTemplate flightSpaceTemplate()
     t.prefetchMargin   = 600;
     t.unloadMargin     = 256;
     return t;
+}
+
+FarContentSettings flightFarContentSettings()
+{
+    FarContentSettings f;
+    f.fullDistance = flightSpaceTemplate().fullRadius;
+    f.levelRatio   = 2;
+    f.viewDistance = 30000;
+    return f;
+}
+
+std::string flightDefaultFarCache()
+{
+#ifdef _WIN32
+    const auto base = GetEnvIfSet("LOCALAPPDATA");
+    if (!base || base->empty()) return std::string();
+    return *base + "/saiga/flight/far";
+#else
+    if (const auto xdg = GetEnvIfSet("XDG_CACHE_HOME"); xdg && !xdg->empty()) return *xdg + "/saiga/flight/far";
+    const auto home = GetEnvIfSet("HOME");
+    if (!home || home->empty()) return std::string();
+    return *home + "/.cache/saiga/flight/far";
+#endif
 }
 
 namespace
@@ -528,6 +603,55 @@ void flightScenarios(ScenarioList& list)
             }
         },
         true);
+    // S27e: far content to the horizon from the respawn point on the circuit (300 m above the ground; a local
+    // scenario: no host + client variant). The world's sink draws the far content of a view camera (View centres; the
+    // scenario drives the far system's complete update as the app's first frame does): far nodes of levels 0..4 within
+    // the 30 km view distance, the farthest more than 15 km away, every installed set a far set (flags), and the
+    // resident instances within +-30 % of the measured 2.05 M (S27e's Results; the budget table's 3.5 M assumed land in
+    // every ring, flight's world has sea and meadows)
+    list.add(
+        "flight_far_reaches_horizon",
+        [](ScenarioWorld& w)
+        {
+            World& world = w.world();
+            ContentRenderSettings content;
+            content.centres = ContentCentres::View;
+            world.setContentRenderSettings(content);
+            world.setFarContentSettings(flightFarContentSettings());
+            const FlightContext& ctx = world.context<FlightContext>();
+            Vec3 camera              = ctx.circuitCenter + Vec3(ctx.circuitRadius, 0, 0);
+            camera(1)                = flightGround(world, camera(0), camera(2)) + 300;
+            if (!w.check(world.farContent().servesSpace(0), "the far system draws space 0")) return;
+            w.check(world.farContentForUpdate().viewUpdate(0, camera, true), "the complete far update finished");
+            const FarContentSystem::Stats st = world.farContent().stats();
+            std::string levels;
+            for (int l = 0; l < 6; ++l) levels += (l ? " " : "") + std::to_string(st.nodesPerLevel[size_t(l)]);
+            std::cout << "flight_far_reaches_horizon: nodes per level " << levels << ", resident instances "
+                      << st.residentInstances << std::endl;
+            for (int l = 0; l <= 4; ++l)
+                w.check(st.nodesPerLevel[size_t(l)] > 0, "nodes of level " + std::to_string(l) + " (" + levels + ")");
+            w.check(st.nodesPerLevel[5] == 0, "no node of level 5 (V(4) = 19.2 km reaches the world's edge)");
+            double farthest = 0;
+            bool allFar     = true;
+            for (const auto& kv : w.renderSink().instanceSets())
+            {
+                const RecordingRenderSink::InstanceSet& set = kv.second;
+                if (set.region.space != 0 || set.instances.empty()) continue;
+                const double size = 256.0 * double(1 << set.region.level);
+                const double cx   = (double(set.region.x) + 0.5) * size - camera(0);
+                const double cz   = (double(set.region.z) + 0.5) * size - camera(2);
+                farthest          = std::max(farthest, std::sqrt(cx * cx + cz * cz));
+                for (const Vulkan::StaticInstance& i : set.instances)
+                    if ((i.flags & Vulkan::kFarManagedFlag) == 0) allFar = false;
+            }
+            w.check(farthest > 15000 && farthest < 31000,
+                    "the farthest installed set is 15..31 km away: " + std::to_string(farthest));
+            w.check(allFar, "every drawn instance of space 0 is far-managed");
+            const double expected = 2.05e6;
+            w.check(double(st.residentInstances) > 0.7 * expected && double(st.residentInstances) < 1.3 * expected,
+                    "resident instances within +-30 % of 2.05 M: " + std::to_string(st.residentInstances));
+        },
+        true);
     // S23c: the game's committed content hashes (data/flight/content_hashes.json; phase A of the pipeline on a
     // JobPool(3)). SAIGA_UPDATE_CONTENT_HASHES=1 rewrites the file in the source tree (it needs
     // SAIGA_WRITE_PROJECT_DIR_TO_HEADER) and fails the run
@@ -547,9 +671,16 @@ void flightScenarios(ScenarioList& list)
                     return;
                 file = root + "/data/flight/content_hashes.json";
             }
-            const ContentHashReport report = checkContentHashes(w.setup(), file, update);
+            // Both entries (v1, v2) share one content cache (the plan is the same; the chunks differ by version)
+            auto cache                     = std::make_shared<ContentCache>();
+            const ContentHashReport report = checkContentHashes(w.setup(), file, update, cache);
             std::cout << "flight_content_hashes: " << report.summary() << std::endl;
             w.check(report.ok, report.summary());
+            // S27e: v2's far block (the thinning hash, the level-1..4 nodes over the fixed ruin and the circuit centre,
+            // the digest); after the update of the entries above (an update rewrites the far block only)
+            const ContentHashReport far = checkFarHashes(w.setup(), file, update, cache);
+            std::cout << "flight_content_hashes (far): " << far.summary() << std::endl;
+            w.check(far.ok, far.summary());
         },
         true);
 }

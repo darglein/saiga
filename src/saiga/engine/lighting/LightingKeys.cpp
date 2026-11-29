@@ -357,6 +357,7 @@ const std::vector<LightingKey>& lightingKeys()
             }});
         k.push_back(floatKey("depth_bias_texels", true, 0, 20, pf(&P::depthBiasTexels)));
         k.push_back(floatKey("slope_bias", true, 0, 20, pf(&P::slopeBias)));
+        k.push_back(floatKey("shadow_light_step_deg", true, 0, 10, pf(&P::shadowLightStepDeg)));
         k.push_back(floatKey("normal_offset_texels", true, 0, 20, pf(&P::normalOffsetTexels)));
         k.push_back(floatKey("cascade_blend", true, 0, 0.5, pf(&P::cascadeBlend)));
         k.push_back(intKey("shadow_lod_bias", true, 0, 3, pi(&P::shadowLodBias)));
