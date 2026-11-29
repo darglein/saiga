@@ -192,7 +192,7 @@ FarBase FarBaseBuilder::build(const SpaceGeneration& space, const RegionId& node
     for (int32_t bz = 0; bz < blocksZ(node, size); ++bz)
         for (int32_t bx = 0; bx < blocksX(node, size); ++bx)
             blocks.push_back(buildBlock(space, node, versions, parent, bx, bz, retired));
-    return assemble(space, node, versions, key(space, node, runs, farHash), std::move(blocks));
+    return assemble(space, node, versions, key(space, node, runs, farHash, retired), std::move(blocks));
 }
 
 uint64_t FarBaseBuilder::contentHash(const FarBase& b)

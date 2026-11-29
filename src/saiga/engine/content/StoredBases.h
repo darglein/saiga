@@ -62,7 +62,8 @@ class SAIGA_ENGINE_API StoredBases
 
     // Main thread. set and erase keep the replaced entry readable by its version (placement) until clear or replace: a
     // pool job that started at the old version may still read it (CodeRabbit: a client's snapshot of a newer retired
-    // version replaced the base a running residency job needed). Superseded entries are not counted, saved or listed
+    // version replaced the base a running residency job needed); replace (a load) keeps the previous entries readable
+    // the same way (a job of the previous plans). Superseded entries are not counted, saved or listed
     void set(const ChunkId& chunk, StoredBase base);
     void erase(const ChunkId& chunk);
     void clear();

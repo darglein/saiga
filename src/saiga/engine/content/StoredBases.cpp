@@ -107,8 +107,12 @@ size_t StoredBases::supersededCount() const
 void StoredBases::replace(Map entries)
 {
     std::lock_guard<std::mutex> lock(mutex);
-    byChunk = std::move(entries);
+    // The previous entries stay readable by version (CodeRabbit, round 2: a placement job that started under the
+    // previous plans and reached its lookup after a load's replace found no frame and stopped the program); those of
+    // the last replace only (the memory of every older load is not kept)
     superseded.clear();
+    for (const auto& [chunk, base] : byChunk) superseded[{chunk, base.version}] = base.frame;
+    byChunk    = std::move(entries);
     totalBytes = 0;
     for (const auto& kv : byChunk) totalBytes += kv.second.frame->size();
 }

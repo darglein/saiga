@@ -290,6 +290,11 @@ TEST(Retirement, SupersededStoredBaseStaysReadable)
     bases.set(c, makeStoredBase(p1));
     EXPECT_EQ(bases.supersededCount(), 1u);
     EXPECT_TRUE(bases.placement(c, 3, out));
+    // A load's replace (round 2): the previous entries stay readable by version for the jobs of the previous plans
+    StoredBases::Map none;
+    bases.replace(none);
+    EXPECT_EQ(bases.count(), 0u);
+    EXPECT_TRUE(bases.placement(c, 1, out));
     bases.clear();
     EXPECT_FALSE(bases.placement(c, 1, out));
     EXPECT_FALSE(bases.placement(c, 3, out));
