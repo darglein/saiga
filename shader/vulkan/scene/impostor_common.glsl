@@ -273,7 +273,8 @@ bool impostorReconstruct(MeshRecord m, vec3 o, vec3 w, uvec3 frames, vec3 weight
             gy[a] *= sc;
             lod = maxLod;
         }
-        insets[a] = 0.5 * exp2(max(lod, 0.0)) / frameTexels;
+        // Half a texel of the coarser of the two mips the trilinear filter blends (CodeRabbit)
+        insets[a] = 0.5 * exp2(ceil(max(lod, 0.0))) / frameTexels;
     }
     s.coverage   = 0.0;
     s.albedo     = vec3(0.0);
@@ -299,6 +300,15 @@ bool impostorReconstruct(MeshRecord m, vec3 o, vec3 w, uvec3 frames, vec3 weight
             // billboard's mesh is rotationally symmetric about +y: the shell is its cross-section)
             const int steps = 16;
             float t0 = ts[a] + R / den, t1 = ts[a] - R / den;
+            if (dds[a] >= 0.0)
+            {
+                // A ray along the frame (seen from below a low capture elevation: dot(w, d) > 0; CodeRabbit): the slab
+                // by the signed dot, searched forward (the forced negative dot put it behind the viewer)
+                float sd = max(dds[a], 0.25);
+                float tc = dot(c - o, dirs[a]) / sd;
+                t0       = tc - R / sd;
+                t1       = tc + R / sd;
+            }
             float tOut = t0, tIn = -1.0;
             for (int i = 0; i <= steps; ++i)
             {
@@ -353,7 +363,9 @@ bool impostorReconstruct(MeshRecord m, vec3 o, vec3 w, uvec3 frames, vec3 weight
     // The interval of the ray inside the sphere, not in front of the card
     vec3 oc    = o - c;
     float b    = dot(oc, w);
-    float disc = b * b - (dot(oc, oc) - R * R);
+    // From the perpendicular offset (CodeRabbit: b * b - dot(oc, oc) cancelled at kilometres and lost the interval)
+    vec3 perp  = oc - b * w;
+    float disc = R * R - dot(perp, perp);
     if (disc < 0.0) return false;
     float root  = sqrt(disc);
     float nv    = dot(w, viewObject);

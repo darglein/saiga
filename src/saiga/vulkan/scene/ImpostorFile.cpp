@@ -175,7 +175,9 @@ bool impostorLayout(const ImpostorOptions& o, int layerSize, ImpostorLayout& out
     }
     const int tiles = out.tilesPerSide();
     out.frameSize   = o.frameSize > 0 ? o.frameSize : floorPowerOfTwo(layerSize / tiles);
-    if (out.frameSize < 4 || out.frameSize * tiles > layerSize)
+    // A power of two (CodeRabbit: a frame of 5 texels made the mips average texels of two frames) compared before any
+    // product (no overflow)
+    if (out.frameSize < 4 || !powerOfTwo(out.frameSize) || out.frameSize > layerSize / tiles)
     {
         error = "the frames (" + std::to_string(tiles) + " x " + std::to_string(out.frameSize) +
                 " texels per side) do not fit the layer of " + std::to_string(layerSize) + " texels";
@@ -343,8 +345,10 @@ bool decodeImpostorFile(const uint8_t* data, size_t size, ImpostorAtlasData& out
     out.layout.grid       = grid;
     out.layout.frameSize  = frameSize;
     out.layout.layerSize  = layerSize;
-    if (!powerOfTwo(layerSize) || layerSize < 64 || layerSize > 4096 || frameSize < 4 || out.layout.frameCount() <= 0 ||
-        frameSize * out.layout.tilesPerSide() > layerSize || !(out.radius > 0) || !std::isfinite(out.radius))
+    // The grid bounded before frameCount() / tilesPerSide() (CodeRabbit: a grid of 65535 overflowed grid * grid)
+    if (grid < 1 || grid > 32 || !powerOfTwo(layerSize) || layerSize < 64 || layerSize > 4096 || frameSize < 4 ||
+        out.layout.frameCount() <= 0 || frameSize > layerSize / out.layout.tilesPerSide() || !(out.radius > 0) ||
+        !std::isfinite(out.radius))
     {
         error = "an invalid impostor layout";
         return false;
@@ -397,14 +401,19 @@ bool decodeImpostorFile(const uint8_t* data, size_t size, ImpostorAtlasData& out
 
 std::string impostorFileName(const std::string& meshName, ImpostorKind kind)
 {
-    // Injective (S27 review: "a/b" and "a_b" shared a file): '_' is doubled, '/' becomes '_'
+    // Injective: a prefix-free code ('/' -> "_", '_' -> "-_", '-' -> "--", every other character itself). S27 review:
+    // "a/b" and "a_b" shared a file; CodeRabbit: doubling '_' still mapped "a/_b" and "a_/b" to one file
     std::string n;
     for (char c : meshName)
     {
-        if (c == '_')
-            n += "__";
+        if (c == '/')
+            n += '_';
+        else if (c == '_')
+            n += "-_";
+        else if (c == '-')
+            n += "--";
         else
-            n += c == '/' ? '_' : c;
+            n += c;
     }
     return n + "." + impostorKindName(kind) + ".impostor";
 }

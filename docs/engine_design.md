@@ -2059,7 +2059,7 @@ tracks nothing and costs nothing):
   - **Shadows** (H15): the shadow pipeline table's impostor entries (`shadow_impostor.vert/.frag`, set 2): the card faces
     the shadow light (a cascade: orthographic, the far rules of the main camera; an atlas face: the light's position,
     no far rule), the reconstructed depth plus `impostorShadowBias` (0.5 texel of the cascade) along the light.
-  - **Files and bakes** (H14): `<impostorDirectory>/<name with '/' -> '_'>.<kind>.impostor` (format in the plan; the
+  - **Files and bakes** (H14): `<impostorDirectory>/<name with '/' -> '_', '_' -> '-_', '-' -> '--'>.<kind>.impostor` (e.g. `flight/ruin_wall` -> `flight_ruin-_wall.octahedral.impostor`) (format in the plan; the
     engine app's directory `<dataDirectory>/impostors`) read by the `VulkanRenderSink` on its own streaming pool
     (`setImpostorLoading`; `setImpostor` on the main thread when the source hash and the layout match). The source hash
     covers the generating inputs (the baker version, the name, `MeshLods::assetVersion`, the options and layout, the

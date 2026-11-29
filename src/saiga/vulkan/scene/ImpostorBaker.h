@@ -43,7 +43,10 @@ class SAIGA_VULKAN_API ImpostorBaker
         std::vector<uint8_t> material;
         std::vector<uint32_t> palette;
         // The PrototypeFoliage class: the foliage texture and the block's alpha cutoff and albedo colours
-        bool foliage                   = false;
+        bool foliage = false;
+        // The class's face culling: a one-sided class's back faces are not captured (CodeRabbit: flat.frag flipped
+        // them into coverage the mesh does not have)
+        bool twoSided                  = true;
         Texture2DArray* foliageTexture = nullptr;
         SceneLighting foliageBlock;
     };
@@ -60,9 +63,9 @@ class SAIGA_VULKAN_API ImpostorBaker
     VulkanBase* base = nullptr;
     RenderTarget target;
     int targetSize = 0;
-    std::unique_ptr<Pipeline> flatPipeline, foliagePipeline;
+    std::unique_ptr<Pipeline> flatPipeline, flatCulledPipeline, foliagePipeline;
     uint64_t count = 0;
-    Pipeline& pipeline(bool foliage);
+    Pipeline& pipeline(bool foliage, bool twoSided);
 };
 
 }  // namespace Vulkan

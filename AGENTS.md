@@ -606,7 +606,7 @@ existing one is loaded), committed every 300 s of world time, at the `quit` tool
 stored groups and reload when the chunk is ready again. The platformer's `--cellar`
 (S21) runs its demo through the enclosed cellar (the screenshot shows the cellar, solo and with `--coop`):
 `SAIGA_SCREENSHOT=/tmp/cellar.png ./build/samples/games/game_platformer --demo --cellar`. Impostors (S27c): a mesh
-with `MeshLods::impostor` reads `<data directory>/impostors/<name with '/' as '_'>.<kind>.impostor`; a missing or stale
+with `MeshLods::impostor` reads `<data directory>/impostors/<name with '/' as '_', '_' as '-_', '-' as '--'>.<kind>.impostor`; a missing or stale
 file (another source hash: a changed mesh builder bumps `MeshLods::assetVersion`) is baked at run time and logged
 once, and `--benchmark` refuses it; `--bake-impostors [dir]` (any engine game, headless) writes the files of every such
 mesh and exits; the app tool `set_far_render` (the GPU far rules, `impostor_debug`: a tint per impostor frame) and the

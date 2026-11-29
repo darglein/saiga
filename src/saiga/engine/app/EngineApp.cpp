@@ -518,8 +518,9 @@ float& EngineApp::cameraSpeedFast()
 
 void EngineApp::quit(int code)
 {
+    // A failure sticks (CodeRabbit: a later quit(0) in the same frame cleared the benchmark's impostor failure)
+    if (!quitRequested || exitStatus == 0) exitStatus = code;
     quitRequested = true;
-    exitStatus    = code;
 }
 
 void EngineApp::setVirtualInput(const VirtualInput& input, int steps)
@@ -986,6 +987,8 @@ int EngineApp::bakeImpostors(const std::string& directory)
         {
             std::ofstream out(tmp, std::ios::binary);
             out.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
+            // Closed before the check (CodeRabbit: a failing final flush was only seen by the destructor)
+            out.close();
             if (!out)
             {
                 std::cerr << "cannot write " << tmp << std::endl;
@@ -1057,7 +1060,7 @@ void EngineApp::renderFrame()
     // S27c: the impostor files read meanwhile (uploaded outside of the frame's recording); a benchmark stops on a
     // missing or stale file
     sink->update();
-    if (!appOptions.benchmark.empty() && !sink->impostorErrors().empty() && !quitRequested)
+    if (!appOptions.benchmark.empty() && !sink->impostorErrors().empty() && exitStatus == 0)
     {
         for (const std::string& e : sink->impostorErrors()) SAIGA_LOG("app", "benchmark: impostor file %s", e.c_str());
         SAIGA_LOG("app", "benchmark: run --bake-impostors first");

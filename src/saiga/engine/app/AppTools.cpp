@@ -440,8 +440,10 @@ void registerAppTools(McpServer& server, EngineApp& app)
             {
                 const Json& j = args[field.name];
                 if (j.is_null()) continue;
-                const double v = j.is_number() ? j.number_value() : std::nan("");
-                const bool ok  = std::isfinite(v) && (field.loOpen ? v > field.lo : v >= field.lo) &&
+                // The bounds checked on the stored float (CodeRabbit: 1.00000001 passed (1, 2] and was stored as 1)
+                const double raw = j.is_number() ? j.number_value() : std::nan("");
+                const double v   = std::abs(raw) < 1e30 ? double(float(raw)) : std::nan("");
+                const bool ok    = std::isfinite(v) && (field.loOpen ? v > field.lo : v >= field.lo) &&
                                 (field.hiOpen ? v < field.hi : v <= field.hi);
                 if (!ok)
                 {

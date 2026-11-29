@@ -170,6 +170,9 @@ void main()
             float dl = length(center - view.axisX.xyz);
             inside   = dl <= meshCullEnd(mesh, lodCount);
             viewLod  = meshSelectLod(mesh, lodCount, dl);
+            // A light inside the bounding sphere keeps the last geometric LOD (CodeRabbit: the light-facing card lies
+            // behind the light and is clipped)
+            if (viewLod == impostorLod && dl <= radius) viewLod = lodCount - 1u;
         }
         for (int p = 0; p < 6 && inside; ++p)
             inside = dot(view.planes[p].xyz, viewCenter) + view.planes[p].w >= -viewRadius;

@@ -432,6 +432,15 @@ TEST(ImpostorMath, FrameWeights)
     EXPECT_EQ(lo.tilesPerSide(), 8);
     EXPECT_EQ(lo.frameSize, 64);
     EXPECT_EQ(lb.tile(8), ivec2(2, 2));
+    // Regression (CodeRabbit): a frame of 5 texels passed and the mips averaged texels of two frames; a huge frame size
+    // overflowed the product with the tiles
+    ImpostorOptions odd = octahedralImpostor();
+    odd.frameSize       = 5;
+    EXPECT_FALSE(impostorLayout(odd, 512, lo, error));
+    odd.frameSize = 1 << 29;
+    EXPECT_FALSE(impostorLayout(odd, 512, lo, error));
+    odd.frameSize = 32;
+    EXPECT_TRUE(impostorLayout(odd, 512, lo, error)) << error;
 }
 
 // The bake's frames: a box with a red +x side; every frame shows the box centred (the coverage's centroid at the
@@ -632,8 +641,12 @@ TEST_F(ImpostorFile, RoundTripAndStaleness)
         EXPECT_NE(error.find("layout"), std::string::npos) << error;
     }
     EXPECT_EQ(impostorFileName("flight/spruce", ImpostorKind::Octahedral), "flight_spruce.octahedral.impostor");
-    EXPECT_EQ(impostorFileName("flight/ruin_wall", ImpostorKind::Octahedral), "flight_ruin__wall.octahedral.impostor");
+    EXPECT_EQ(impostorFileName("flight/ruin_wall", ImpostorKind::Octahedral), "flight_ruin-_wall.octahedral.impostor");
     EXPECT_NE(impostorFileName("a/b", ImpostorKind::Billboard), impostorFileName("a_b", ImpostorKind::Billboard));
+    // Regression (CodeRabbit): doubling '_' mapped "a/_b" and "a_/b" to "a___b"
+    EXPECT_NE(impostorFileName("a/_b", ImpostorKind::Billboard), impostorFileName("a_/b", ImpostorKind::Billboard));
+    EXPECT_NE(impostorFileName("a/-b", ImpostorKind::Billboard), impostorFileName("a_b", ImpostorKind::Billboard));
+    EXPECT_NE(impostorFileName("a-_b", ImpostorKind::Billboard), impostorFileName("a_-b", ImpostorKind::Billboard));
 
     // The source hash: the inputs, not the geometry's floats
     MeshLods moved = treeMesh(40, billboardImpostor());

@@ -2634,16 +2634,20 @@ uint64_t RenderScene::scenePipelineCreations() const
 void RenderScene::addMesh(MeshId id, const std::string& name, const MeshLods& lods, MaterialId material)
 {
     meshPool->addMesh(id, name, lods, material);
-    // S27c: baked at run time unless a file arrives first (deferImpostorBake)
-    if (lods.impostor.kind != ImpostorKind::None) impostorPending.push_back(id);
+    // S27c: baked at run time unless a file arrives first (deferImpostorBake); only an impostor the pool registered
+    // (CodeRabbit: without asserts a rejected layout still took a bake slot)
+    const MeshPool::Mesh* m = meshPool->mesh(id);
+    if (m && m->hasImpostor()) impostorPending.push_back(id);
 }
 
 void RenderScene::ensureImpostorAtlas()
 {
     if (impostors) return;
-    impostors = std::make_unique<ImpostorAtlas>();
-    impostors->init(base(), params.impostorLayerSize, params.impostorCapacity);
-    culling->setImpostorAtlas(impostors.get());
+    // Published after init (CodeRabbit: a throwing init left an uninitialized atlas that later calls took as ready)
+    auto atlas = std::make_unique<ImpostorAtlas>();
+    atlas->init(base(), params.impostorLayerSize, params.impostorCapacity);
+    culling->setImpostorAtlas(atlas.get());
+    impostors = std::move(atlas);
 }
 
 ImpostorAtlas& RenderScene::impostorAtlas()
@@ -2662,9 +2666,15 @@ void RenderScene::setImpostor(MeshId mesh, const ImpostorAtlasData& atlas)
     ensureImpostorAtlas();
     const uint32_t layer = impostors->upload(mesh, atlas);
     meshPool->setImpostorLayer(mesh, layer);
-    impostorUploadHash[mesh] = impostorSourceHash(mesh);
-    impostorPending.erase(std::remove(impostorPending.begin(), impostorPending.end(), mesh), impostorPending.end());
+    // The atlas's own hash (CodeRabbit: the current hash on an atlas baked before a material change hid it from the
+    // dirty scan): a stale atlas is shown and stays pending for a current bake
+    impostorUploadHash[mesh] = atlas.sourceHash;
     impostorDeferred.erase(std::remove(impostorDeferred.begin(), impostorDeferred.end(), mesh), impostorDeferred.end());
+    const bool current = atlas.sourceHash == impostorSourceHash(mesh);
+    impostorPending.erase(std::remove(impostorPending.begin(), impostorPending.end(), mesh), impostorPending.end());
+    if (!current) impostorPending.push_back(mesh);
+    // Cached atlas faces may hold the last geometric LOD where the impostor is now selected (CodeRabbit; a rare call)
+    atlasShadows->invalidateAll();
     impostorStats.uploads++;
 }
 
@@ -2690,6 +2700,8 @@ bool RenderScene::bakeImpostor(MeshId mesh, ImpostorAtlasData& out, std::string&
     in.material     = meshPool->gpuMaterial(m->material);
     in.palette      = meshPool->gpuPalette();
     in.foliage      = meshPool->meshClass(mesh) == int(PipelineClass::PrototypeFoliage) - 1;
+    // The classes' culling as SceneCulling's draw pipelines: from index 2 on two-sided
+    in.twoSided = meshPool->meshClass(mesh) >= 2;
     if (in.foliage)
     {
         in.foliageTexture             = foliage.get();

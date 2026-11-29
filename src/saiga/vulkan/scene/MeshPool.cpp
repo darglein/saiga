@@ -295,17 +295,22 @@ void MeshPool::setLodDistances(MeshId id, const std::vector<float>& endDistances
     Mesh& m = meshes[id];
     SAIGA_ASSERT(endDistances.size() == m.lods.size(), "setMeshLodDistances: the LOD count must stay the same");
     SAIGA_ASSERT(boundsPadding >= 0, "setMeshLodDistances: the bounds padding must be >= 0");
+    // Validated before anything is written, in every build (CodeRabbit: without asserts an end at the impostor's end
+    // was stored and the impostor never drawn): an invalid call changes nothing
+    bool ordered   = endDistances.size() == m.lods.size() && boundsPadding >= 0;
     float previous = 0;
-    for (size_t l = 0; l < endDistances.size(); ++l)
+    for (size_t l = 0; ordered && l < endDistances.size(); ++l)
     {
-        SAIGA_ASSERT(endDistances[l] >= previous,
-                     "setMeshLodDistances: the end distances must be >= 0 and non-decreasing");
-        previous              = endDistances[l];
-        m.lods[l].endDistance = endDistances[l];
+        ordered  = endDistances[l] >= previous;
+        previous = endDistances[l];
     }
+    SAIGA_ASSERT(ordered, "setMeshLodDistances: the end distances must be >= 0 and non-decreasing");
     // As addMesh: the impostor starts at the last LOD's end (else it is never selected)
-    SAIGA_ASSERT(!m.hasImpostor() || (std::isfinite(previous) && previous < m.impostor.endDistance),
+    const bool belowImpostor = !m.hasImpostor() || (std::isfinite(previous) && previous < m.impostor.endDistance);
+    SAIGA_ASSERT(belowImpostor,
                  "setMeshLodDistances: the last LOD's end distance must stay finite and below the impostor's end");
+    if (!ordered || !belowImpostor) return;
+    for (size_t l = 0; l < endDistances.size(); ++l) m.lods[l].endDistance = endDistances[l];
     m.boundsPadding = boundsPadding;
     // Only the record (end distances, padding); the commands and the bucket layout stay
     recordsDirty = true;

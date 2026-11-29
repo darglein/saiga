@@ -75,22 +75,25 @@ void ImpostorBaker::destroy()
     if (!base) return;
     if (flatPipeline) flatPipeline->destroy();
     if (foliagePipeline) foliagePipeline->destroy();
+    if (flatCulledPipeline) flatCulledPipeline->destroy();
     flatPipeline.reset();
+    flatCulledPipeline.reset();
     foliagePipeline.reset();
     target.destroy();
     targetSize = 0;
     base       = nullptr;
 }
 
-Pipeline& ImpostorBaker::pipeline(bool foliage)
+Pipeline& ImpostorBaker::pipeline(bool foliage, bool twoSided)
 {
-    std::unique_ptr<Pipeline>& p = foliage ? foliagePipeline : flatPipeline;
+    twoSided                     = twoSided || foliage;
+    std::unique_ptr<Pipeline>& p = foliage ? foliagePipeline : twoSided ? flatPipeline : flatCulledPipeline;
     if (p) return *p;
     p = std::make_unique<Pipeline>();
     PipelineInfo info;
     info.depthStencilState.depthCompareOp   = vk::CompareOp::eLess;
     info.depthStencilState.depthWriteEnable = VK_TRUE;
-    info.rasterizationState.cullMode        = vk::CullModeFlagBits::eNone;
+    info.rasterizationState.cullMode        = twoSided ? vk::CullModeFlagBits::eNone : vk::CullModeFlagBits::eBack;
     // The frames' (X, Y, -d) is mirrored against a camera's (right, down, forward): the winding flips (the
     // fragment shaders' gl_FrontFacing of two-sided faces)
     info.rasterizationState.frontFace = vk::FrontFace::eClockwise;
@@ -143,7 +146,7 @@ bool ImpostorBaker::bake(const Input& in, ImpostorAtlasData& out, std::string& e
         target.create(*base, uint32_t(l.layerSize), uint32_t(l.layerSize), tp);
         targetSize = l.layerSize;
     }
-    Pipeline& p = pipeline(in.foliage);
+    Pipeline& p = pipeline(in.foliage, in.twoSided);
 
     // The geometry and the tables of this bake (host visible, released after the wait)
     Buffer vertices, indices, materials, palette, block;

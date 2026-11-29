@@ -95,8 +95,19 @@ void VulkanRenderSink::loadImpostor(MeshId id, const std::string& name, Vulkan::
             std::ifstream in(path, std::ios::binary);
             if (!in) return;
             result->found = true;
-            const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-            result->decoded = Vulkan::decodeImpostorFile(bytes.data(), bytes.size(), result->data, result->error);
+            // A read that throws (CodeRabbit: a directory at the path) is an unreadable file, not a pool exception
+            // that skips the completion
+            try
+            {
+                const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)),
+                                                 std::istreambuf_iterator<char>());
+                result->decoded = Vulkan::decodeImpostorFile(bytes.data(), bytes.size(), result->data, result->error);
+            }
+            catch (const std::exception& e)
+            {
+                result->decoded = false;
+                result->error   = std::string("cannot read: ") + e.what();
+            }
         },
         0,
         [this, result, id, path](bool cancelled)
