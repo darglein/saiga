@@ -933,6 +933,36 @@ TEST_F(ImpostorShadows, CasterInFarCascade)
     EXPECT_NEAR(double(b), double(a), 0.1 * a) << "mesh " << a << ", impostor " << b;
 }
 
+// S27f: the cheap impostor casters (cheapImpostorCastersFrom): the far cascade's tower casts as the card with the
+// dominant frame's coverage and the card's depth (the sphere's centre plane). The cast shadow is there (at least 90 %
+// of the mesh's shadowed pixels); the excess is bounded: the tower's lit faces behind the centre plane shadow
+// themselves (a 2 x 12 m box is the worst case of the centre plane; 516 against 403 pixels; with the card at the
+// sphere's front it was 1448)
+TEST_F(ImpostorShadows, CheapCasterInFarCascade)
+{
+    scene->addMaterial(2, "impostor_shadow_ground", MaterialData());
+    scene->addMesh(70, "impostor_shadow_ground",
+                   boxLods(vec3(0, -0.5f, 0), vec3(120, 0.5f, 120), ucvec4(200, 200, 200, 255), 1e5f), 2);
+    const ucvec4 c(200, 200, 200, 255);
+    scene->addMesh(71, "impostor_tower_mesh", boxLods(vec3(0, 6, 0), vec3(2, 6, 2), c, 1e5f), 1);
+    scene->addMesh(72, "impostor_tower_oct", boxLods(vec3(0, 6, 0), vec3(2, 6, 2), c, 60, octahedralImpostor()), 1);
+    BakeOnce(72);
+    AddSet({instanceAt(vec3(0, 0, 0), 70)});
+    LookAt(Vec3(-5, 0, -3), Vec3(0.2, 0.5, 1).normalized(), 185, 0.2);
+    scene->setLightingDebug({LightingDebugView::ShadowFactor, 0});
+    const auto mesh            = CaptureOne(71, 3);
+    LightingParameters p       = scene->lightingParameters();
+    p.cheapImpostorCastersFrom = 0;
+    scene->setLightingParameters(p);
+    const auto card = CaptureOne(72, 3);
+    EXPECT_EQ(newestStatistics(*scene).instancesPerLod[kImpostorLod], 1u);
+    const int a = ShadowedPixels(mesh), b = ShadowedPixels(card);
+    std::cout << "far cascade, cheap caster: shadowed pixels mesh " << a << ", card " << b << std::endl;
+    ASSERT_GT(a, 30);
+    EXPECT_GE(b, 0.9 * a) << "mesh " << a << ", card " << b;
+    EXPECT_LE(b, 1.35 * a) << "mesh " << a << ", card " << b;
+}
+
 // The shadow atlas (H15): a point light 12 m from a tower, beyond its impostor's switch distance (8 m by the light's
 // distance; the atlas faces apply no far rule), casts its impostor into the atlas: the pixels it darkens within 15 % of
 // the mesh's; without the impostor class's shadow entry the shadow is gone

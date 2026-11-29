@@ -159,17 +159,21 @@ struct LightingParameters
     std::array<int, 4> cascadeInterval = {1, 1, 1, 2};  // frames between the updates of each cascade (the first 1)
     // The cascades follow the shadow light in steps of this angle (degrees; 0: every frame). Each step re-rasterizes
     // every caster, which shows as a shimmer of the far cascades' coarse texels; the shading uses the exact light
-    float shadowLightStepDeg    = 1.0f;
-    float depthBiasTexels       = 1.0f;  // the receiver's constant bias along the light, in texels of its cascade
-    float slopeBias             = 1.5f;  // the rasterizer's depthBiasSlopeFactor
-    float normalOffsetTexels    = 1.0f;  // the receiver's offset along its normal, in texels of its cascade
-    float cascadeBlend          = 0.1f;  // the blend band at a cascade's border, a fraction of its half extent
-    int shadowLodBias           = 1;     // LOD levels added for cascades 2-3 (cascades 0-1: the main view's LOD)
-    float smallCasterTexels     = 1.5f;  // casters whose radius projects below this many texels are skipped
-    float maxCasterHeight       = 120;   // m above the receivers: the instances' cap towards the light
-    float minShadowElevationDeg = 5;     // the elevation the instances' cap is built for at most
-    float cascadeCasterDistance = 1371;  // m towards the light (horizontally): terrain casters in the cascades
-    bool terrainCastsInCascades = true;  // the terrain is drawn into the cascades
+    float shadowLightStepDeg = 1.0f;
+    // S27f: the cascades from this index on draw the impostor casters as cheap cards (the dominant frame's coverage on
+    // the light-facing card with the card's depth: one fetch, early depth) instead of the reconstruction (several
+    // fetches and the reconstructed depth); 0: every cascade, kMaxCascades (4): none
+    int cheapImpostorCastersFrom = 4;
+    float depthBiasTexels        = 1.0f;  // the receiver's constant bias along the light, in texels of its cascade
+    float slopeBias              = 1.5f;  // the rasterizer's depthBiasSlopeFactor
+    float normalOffsetTexels     = 1.0f;  // the receiver's offset along its normal, in texels of its cascade
+    float cascadeBlend           = 0.1f;  // the blend band at a cascade's border, a fraction of its half extent
+    int shadowLodBias            = 1;     // LOD levels added for cascades 2-3 (cascades 0-1: the main view's LOD)
+    float smallCasterTexels      = 1.5f;  // casters whose radius projects below this many texels are skipped
+    float maxCasterHeight        = 120;   // m above the receivers: the instances' cap towards the light
+    float minShadowElevationDeg  = 5;     // the elevation the instances' cap is built for at most
+    float cascadeCasterDistance  = 1371;  // m towards the light (horizontally): terrain casters in the cascades
+    bool terrainCastsInCascades  = true;  // the terrain is drawn into the cascades
     // S36a2: the far terrain horizon map (A6)
     bool horizonShadows     = true;   // the horizon map of the shadow light
     int horizonResolution   = 1024;   // 128..4096, a power of two

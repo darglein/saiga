@@ -90,11 +90,39 @@ vk::ImageSubresourceRange depthRange()
 // The GPU sections in frame order (the dotted names: sub-sections inside the pass before the dot)
 const std::vector<const char*>& sectionNames()
 {
-    static const std::vector<const char*> names = {
-        "transfer",         "environment",  "cull",      "lights",        "shadow",      "shadow.cascades",
-        "shadow.horizon",   "shadow.atlas", "depth",     "depth.terrain", "scene",       "scene.terrain",
-        "scene.instances",  "scene.grass",  "scene.sky", "scene.clouds",  "scene.debug", "resolve",
-        "lighting.preview", "post",         "imgui"};
+    // S27f: the cascades' sub-sections (each cascade and its terrain casters, written every frame: empty when not
+    // updated) and the scene instances' meshes and impostors
+    static const std::vector<const char*> names = {"transfer",
+                                                   "environment",
+                                                   "cull",
+                                                   "lights",
+                                                   "shadow",
+                                                   "shadow.cascades",
+                                                   "shadow.cascades.c0",
+                                                   "shadow.cascades.c0.terrain",
+                                                   "shadow.cascades.c1",
+                                                   "shadow.cascades.c1.terrain",
+                                                   "shadow.cascades.c2",
+                                                   "shadow.cascades.c2.terrain",
+                                                   "shadow.cascades.c3",
+                                                   "shadow.cascades.c3.terrain",
+                                                   "shadow.horizon",
+                                                   "shadow.atlas",
+                                                   "depth",
+                                                   "depth.terrain",
+                                                   "scene",
+                                                   "scene.terrain",
+                                                   "scene.instances",
+                                                   "scene.instances.meshes",
+                                                   "scene.instances.impostors",
+                                                   "scene.grass",
+                                                   "scene.sky",
+                                                   "scene.clouds",
+                                                   "scene.debug",
+                                                   "resolve",
+                                                   "lighting.preview",
+                                                   "post",
+                                                   "imgui"};
     return names;
 }
 std::vector<std::string> sectionNameStrings()
@@ -634,6 +662,20 @@ void SceneFrameRenderer::render(const FrameInfo& frame)
     // updated cascades (instances by class with the shadow pipeline table, the terrain nodes of selectForShadow)
     timings.enterSection("shadow", cmd);
     subBegin("shadow.cascades", cmd);
+    // S27f: each cascade's section and its terrain casters' (every section is written in every frame)
+    static_assert(kMaxCascades == 4, "the cascades' section names below and in sectionNames");
+    static const char* cascadeSections[4][2] = {{"shadow.cascades.c0", "shadow.cascades.c0.terrain"},
+                                                {"shadow.cascades.c1", "shadow.cascades.c1.terrain"},
+                                                {"shadow.cascades.c2", "shadow.cascades.c2.terrain"},
+                                                {"shadow.cascades.c3", "shadow.cascades.c3.terrain"}};
+    if (!s.frameCascades || s.shadowViewsOverride)
+        for (int c = 0; c < kMaxCascades; ++c)
+        {
+            subBegin(cascadeSections[c][0], cmd);
+            subBegin(cascadeSections[c][1], cmd);
+            subEnd(cascadeSections[c][1], cmd);
+            subEnd(cascadeSections[c][0], cmd);
+        }
     if (s.frameCascades && !s.shadowViewsOverride)
     {
         CascadedShadows& cs   = *s.cascades;
@@ -658,9 +700,16 @@ void SceneFrameRenderer::render(const FrameInfo& frame)
                                 VK_QUEUE_FAMILY_IGNORED, cs.depth()->image(), layer);
         }
         cmd.pipelineBarrier2(vk::DependencyInfo({}, nullptr, nullptr, toWrite));
-        for (int c = 0; c < cs.count(); ++c)
+        for (int c = 0; c < kMaxCascades; ++c)
         {
-            if (!cs.cascades()[size_t(c)].updated) continue;
+            subBegin(cascadeSections[c][0], cmd);
+            if (c >= cs.count() || !cs.cascades()[size_t(c)].updated)
+            {
+                subBegin(cascadeSections[c][1], cmd);
+                subEnd(cascadeSections[c][1], cmd);
+                subEnd(cascadeSections[c][0], cmd);
+                continue;
+            }
             vk::RenderingAttachmentInfo depth;
             depth.imageView                     = cs.layerView(c);
             depth.imageLayout                   = vk::ImageLayout::eDepthStencilAttachmentOptimal;
@@ -676,11 +725,16 @@ void SceneFrameRenderer::render(const FrameInfo& frame)
             cmd.setScissor(0, info.renderArea);
             const ShadowView& v = s.shadowViews[size_t(c)];
             // S27c: the impostor casters' depth offset (impostorShadowBias texels of the cascade)
+            // S27f: the cheap card casters of the impostors from cheapImpostorCastersFrom on
             s.culling->recordShadow(cmd, frame.frameIndex, uint32_t(c) + 1, v.viewProj, camera.alpha, *s.shadowTable,
-                                    slopeBias, s.params.impostorShadowBias * lighting.cascadeParams[size_t(c)](0));
+                                    slopeBias, s.params.impostorShadowBias * lighting.cascadeParams[size_t(c)](0),
+                                    c >= s.params.lighting.cheapImpostorCastersFrom);
+            subBegin(cascadeSections[c][1], cmd);
             if (s.params.lighting.terrainCastsInCascades)
                 s.terrain->renderShadow(cmd, frame.frameIndex, size_t(c), v.viewProj, slopeBias, proto);
+            subEnd(cascadeSections[c][1], cmd);
             cmd.endRendering();
+            subEnd(cascadeSections[c][0], cmd);
         }
         cmd.pipelineBarrier2(vk::DependencyInfo({}, nullptr, nullptr, toRead));
     }
@@ -929,7 +983,13 @@ void SceneFrameRenderer::render(const FrameInfo& frame)
         // The scene's instances after the game's draws
         viewport(cmd);
         subBegin("scene.instances", cmd);
-        s.slotStatistics[frame.frameIndex].drawCommands = s.culling->recordDraw(cmd, frame.frameIndex, camera, prepass);
+        subBegin("scene.instances.meshes", cmd);
+        uint32_t drawCommands = s.culling->recordDraw(cmd, frame.frameIndex, camera, prepass, false);
+        subEnd("scene.instances.meshes", cmd);
+        subBegin("scene.instances.impostors", cmd);
+        drawCommands += s.culling->recordDraw(cmd, frame.frameIndex, camera, prepass, true);
+        subEnd("scene.instances.impostors", cmd);
+        s.slotStatistics[frame.frameIndex].drawCommands = drawCommands;
         subEnd("scene.instances", cmd);
         viewport(cmd);
         subBegin("scene.grass", cmd);
@@ -1648,6 +1708,11 @@ const TerrainPass::Stats& RenderScene::terrainPassStats() const
 std::vector<float> RenderScene::readDepthForTests(int& w, int& h)
 {
     return renderer->readDepth(w, h);
+}
+
+void RenderScene::setShadowReceiverFootprint(bool on)
+{
+    cascades->receiverFootprint = on;
 }
 
 void RenderScene::setFoliageTexture(uint32_t foliageSeed)

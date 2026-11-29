@@ -15,30 +15,30 @@
 
 const float impostorPi = 3.14159265358979;
 
-uint impostorGrid(MeshRecord m)
+uint impostorGrid(uint mi)
 {
-    return (m.impostor.kindGrid >> 8) & 0xFFu;
+    return (meshes[mi].impostor.kindGrid >> 8) & 0xFFu;
 }
-bool impostorHemisphere(MeshRecord m)
+bool impostorHemisphere(uint mi)
 {
-    return (m.impostor.kindGrid & (1u << 16)) != 0u;
+    return (meshes[mi].impostor.kindGrid & (1u << 16)) != 0u;
 }
-bool impostorTopView(MeshRecord m)
+bool impostorTopView(uint mi)
 {
-    return (m.impostor.kindGrid & (1u << 17)) != 0u;
+    return (meshes[mi].impostor.kindGrid & (1u << 17)) != 0u;
 }
 // The mesh's material is of the PrototypeFoliage class (clay mode shows prototypeAlbedo)
-bool impostorFoliage(MeshRecord m)
+bool impostorFoliage(uint mi)
 {
-    return (m.impostor.kindGrid & (1u << 18)) != 0u;
+    return (meshes[mi].impostor.kindGrid & (1u << 18)) != 0u;
 }
-uint impostorTiles(MeshRecord m)
+uint impostorTiles(uint mi)
 {
-    return (m.impostor.kindGrid >> 19) & 31u;
+    return (meshes[mi].impostor.kindGrid >> 19) & 31u;
 }
-bool impostorBillboard(MeshRecord m)
+bool impostorBillboard(uint mi)
 {
-    return impostorKind(m) == 1u;
+    return (meshes[mi].impostor.kindGrid & 0xFFu) == 1u;
 }
 
 // The inverse rotation of the unit quaternion q
@@ -69,18 +69,18 @@ vec3 impostorOctDecode(vec2 g, bool hemisphere)
 }
 
 // The direction of frame k (mesh space, from the sphere centre towards the capture camera)
-vec3 impostorFrameDirection(MeshRecord m, uint k)
+vec3 impostorFrameDirection(uint mi, uint k)
 {
-    uint n = impostorGrid(m);
-    if (impostorBillboard(m))
+    uint n = impostorGrid(mi);
+    if (impostorBillboard(mi))
     {
         if (k >= n) return vec3(0.0, 1.0, 0.0);
         float a = 2.0 * impostorPi * float(k) / float(n);
-        float e = m.padding.z;
+        float e = meshes[mi].padding.z;
         return vec3(cos(e) * cos(a), sin(e), cos(e) * sin(a));
     }
     vec2 g = vec2(float(k % n), float(k / n)) / float(n - 1u) * 2.0 - 1.0;
-    return impostorOctDecode(g, impostorHemisphere(m));
+    return impostorOctDecode(g, impostorHemisphere(mi));
 }
 
 // The basis of a frame: X = normalize(cross(ref, d)), Y = cross(d, X), ref = +y (|d.y| < 0.999) or -z
@@ -92,10 +92,10 @@ void impostorFrameBasis(vec3 d, out vec3 X, out vec3 Y)
 }
 
 // The three frames of the view direction v (mesh space, from the centre towards the viewer) and their weights (sum 1)
-void impostorFrames(MeshRecord m, vec3 v, out uvec3 frames, out vec3 weights)
+void impostorFrames(uint mi, vec3 v, out uvec3 frames, out vec3 weights)
 {
-    uint n = impostorGrid(m);
-    if (impostorBillboard(m))
+    uint n = impostorGrid(mi);
+    if (impostorBillboard(mi))
     {
         // atan(0, 0) is undefined (a view straight along +-y): azimuth 0
         float az = length(v.xz) > 1e-12 ? atan(v.z, v.x) : 0.0;
@@ -104,13 +104,13 @@ void impostorFrames(MeshRecord m, vec3 v, out uvec3 frames, out vec3 weights)
         uint k0  = uint(floor(s)) % n;
         float w1 = s - floor(s);
         float el = asin(clamp(v.y / max(length(v), 1e-20), -1.0, 1.0));
-        bool top = impostorTopView(m);
+        bool top = impostorTopView(mi);
         float wt = top ? smoothstep(radians(45.0), radians(80.0), el) : 0.0;
         frames   = uvec3(k0, (k0 + 1u) % n, top ? n : k0);
         weights  = vec3((1.0 - wt) * (1.0 - w1), (1.0 - wt) * w1, wt);
         return;
     }
-    bool hemisphere = impostorHemisphere(m);
+    bool hemisphere = impostorHemisphere(mi);
     if (hemisphere) v.y = max(v.y, 0.0);
     v       = length(v) > 1e-12 ? normalize(v) : vec3(0.0, 1.0, 0.0);
     vec2 g  = (impostorOctEncode(v, hemisphere) * 0.5 + 0.5) * float(n - 1u);
@@ -166,11 +166,11 @@ ImpostorInstance impostorInstance(uvec2 e, float alpha, bool farRules)
 // perspective viewer at eye (camera-relative; half size R' sqrt((dist - R') / (dist + R'))) or, with ortho, a viewer
 // along the direction toViewer (half size R'). corner in [-1, 1]^2. Returns the card point; viewObject: the direction
 // from the centre towards the viewer in mesh space
-vec3 impostorCard(MeshRecord m, ImpostorInstance inst, vec3 eye, bool ortho, vec3 toViewer, vec2 corner,
+vec3 impostorCard(uint mi, ImpostorInstance inst, vec3 eye, bool ortho, vec3 toViewer, vec2 corner,
                   out vec3 viewObject)
 {
-    float r  = m.sphere.w * inst.scale;
-    vec3 c   = inst.origin + rotateQuat(inst.rotation, m.sphere.xyz * inst.scale);
+    float r  = meshes[mi].sphere.w * inst.scale;
+    vec3 c   = inst.origin + rotateQuat(inst.rotation, meshes[mi].sphere.xyz * inst.scale);
     vec3 n   = toViewer;
     float h  = r;
     if (!ortho)
@@ -204,24 +204,61 @@ struct ImpostorSurface
 };
 
 // The layer coordinate of a frame's uv (clamped to the frame's texel-inset tile)
-vec3 impostorLayerUv(MeshRecord m, uint k, vec2 uv, float inset)
+vec3 impostorLayerUv(uint mi, uint k, vec2 uv, float inset)
 {
-    uint tiles  = max(impostorTiles(m), 1u);
-    vec2 origin = vec2(float(k % tiles), float(k / tiles)) * m.padding.w;
-    return vec3(origin + clamp(uv, vec2(inset), vec2(1.0 - inset)) * m.padding.w, float(m.impostor.layer));
+    uint tiles  = max(impostorTiles(mi), 1u);
+    vec2 origin = vec2(float(k % tiles), float(k / tiles)) * meshes[mi].padding.w;
+    return vec3(origin + clamp(uv, vec2(inset), vec2(1.0 - inset)) * meshes[mi].padding.w, float(meshes[mi].impostor.layer));
 }
 
 // A point h (relative to the centre) of a billboard view k is inside the baked shell: covered at its uv, below the front
 // surface and above its mirror behind the frame plane
-bool impostorInShell(MeshRecord m, uint k, vec3 h, vec3 X, vec3 Y, vec3 d, float R, float inset, vec2 gx, vec2 gy)
+bool impostorInShell(uint mi, uint k, vec3 h, vec3 X, vec3 Y, vec3 d, float R, float inset, vec2 gx, vec2 gy)
 {
     vec2 uv = vec2(dot(h, X), dot(h, Y)) / (2.0 * R) + 0.5;
     if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return false;
-    vec3 luv     = impostorLayerUv(m, k, uv, inset);
+    vec3 luv     = impostorLayerUv(mi, k, uv, inset);
     float cov    = textureGrad(impostorAlbedo, luv, gx, gy).a;
+    // S27f: no depth fetch where the coverage already fails (explicit gradients: no uniform control flow needed)
+    if (cov < 0.5) return false;
     float depth  = textureGrad(impostorNormalDepth, luv, gx, gy).a * 2.0 - 1.0;
     float height = dot(h, d) / R;
-    return cov >= 0.5 && height <= depth && height >= -depth;
+    return height <= depth && height >= -depth;
+}
+
+// S27f: the cheap caster's coverage: the ray against frame k's plane through the centre, its uv, one coverage fetch (no
+// parallax step, no other frame; the card's own depth is the caster's). Gradients taken in uniform control flow
+float impostorCardCoverage(uint mi, vec3 o, vec3 w, uint k)
+{
+    vec3 c  = meshes[mi].sphere.xyz;
+    float R = meshes[mi].sphere.w;
+    vec3 d  = impostorFrameDirection(mi, k);
+    vec3 X, Y;
+    impostorFrameBasis(d, X, Y);
+    // The signed ray-plane intersection (CodeRabbit: the front-facing clamp of the reconstruction reversed t for a frame
+    // the light reaches from behind, e.g. a billboard's view opposite a low sun, and the card cast nothing)
+    float dd          = dot(w, d);
+    float t           = dot(c - o, d) / (abs(dd) < 1e-4 ? (dd < 0.0 ? -1e-4 : 1e-4) : dd);
+    vec3 h            = o + t * w - c;
+    vec2 uv           = vec2(dot(h, X), dot(h, Y)) / (2.0 * R) + 0.5;
+    vec2 gx           = dFdx(uv) * meshes[mi].padding.w;
+    vec2 gy           = dFdy(uv) * meshes[mi].padding.w;
+    if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return 0.0;
+    // The mip limited to frames of at least 4 texels and the inset of the selected mip, as impostorReconstruct (a
+    // coarser mip blends the neighbouring frames: the far cascade's texels cover whole frames)
+    float texels      = float(textureSize(impostorAlbedo, 0).x);
+    float frameTexels = max(meshes[mi].padding.w * texels, 1.0);
+    float maxLod      = max(log2(frameTexels) - 2.0, 0.0);
+    float lod         = log2(max(max(length(gx), length(gy)) * texels, 1e-8));
+    if (lod > maxLod)
+    {
+        float sc = exp2(maxLod - lod);
+        gx *= sc;
+        gy *= sc;
+        lod = maxLod;
+    }
+    float inset = 0.5 * exp2(ceil(max(lod, 0.0))) / frameTexels;
+    return textureGrad(impostorAlbedo, impostorLayerUv(mi, k, uv, inset), gx, gy).a;
 }
 
 // Per frame a: the ray against the frame plane through the centre (t_a, uv_a), the baked depth there, one parallax step
@@ -229,11 +266,11 @@ bool impostorInShell(MeshRecord m, uint k, vec3 h, vec3 X, vec3 Y, vec3 d, float
 // the viewer), the frame's values at uv'_a with the screen gradients of uv_a (explicit: uv'_a depends on a texture
 // read); a frame whose uv'_a leaves it contributes nothing. Blended by weight times coverage; t clamped to the ray's
 // interval inside the sphere and never in front of the card. False: nothing (zero coverage, the ray misses the sphere)
-bool impostorReconstruct(MeshRecord m, vec3 o, vec3 w, uvec3 frames, vec3 weights, vec3 viewObject,
+bool impostorReconstruct(uint mi, vec3 o, vec3 w, uvec3 frames, vec3 weights, vec3 viewObject,
                          out ImpostorSurface s)
 {
-    vec3 c       = m.sphere.xyz;
-    float R      = m.sphere.w;
+    vec3 c       = meshes[mi].sphere.xyz;
+    float R      = meshes[mi].sphere.w;
     vec3 dirs[3];
     vec3 xs[3];
     vec3 ys[3];
@@ -242,7 +279,7 @@ bool impostorReconstruct(MeshRecord m, vec3 o, vec3 w, uvec3 frames, vec3 weight
     vec2 uvs[3];
     for (int a = 0; a < 3; ++a)
     {
-        vec3 d = impostorFrameDirection(m, frames[a]);
+        vec3 d = impostorFrameDirection(mi, frames[a]);
         impostorFrameBasis(d, xs[a], ys[a]);
         dirs[a]  = d;
         dds[a]   = dot(w, d);
@@ -254,13 +291,13 @@ bool impostorReconstruct(MeshRecord m, vec3 o, vec3 w, uvec3 frames, vec3 weight
     vec2 gx[3], gy[3];
     for (int a = 0; a < 3; ++a)
     {
-        gx[a] = dFdx(uvs[a]) * m.padding.w;
-        gy[a] = dFdy(uvs[a]) * m.padding.w;
+        gx[a] = dFdx(uvs[a]) * meshes[mi].padding.w;
+        gy[a] = dFdy(uvs[a]) * meshes[mi].padding.w;
     }
     // The frame's uv inset per frame: half a texel of the mip the gradients select (a level-0 inset let the coarser
     // mips sample the neighbouring frame); the mip is limited to frames of at least 4 texels (the gradients scaled)
     float texels      = float(textureSize(impostorAlbedo, 0).x);
-    float frameTexels = max(m.padding.w * texels, 1.0);
+    float frameTexels = max(meshes[mi].padding.w * texels, 1.0);
     float maxLod      = max(log2(frameTexels) - 2.0, 0.0);
     float insets[3];
     for (int a = 0; a < 3; ++a)
@@ -282,8 +319,16 @@ bool impostorReconstruct(MeshRecord m, vec3 o, vec3 w, uvec3 frames, vec3 weight
     s.material   = vec2(0.0);
     s.t          = 0.0;
     s.frame      = frames[0];
+    // The ray misses the sphere (about a fifth of the card): nothing, before the frames' fetches (S27f; after the
+    // gradients, which need every lane)
+    vec3 oc    = o - c;
+    float b    = dot(oc, w);
+    // From the perpendicular offset (CodeRabbit: b * b - dot(oc, oc) cancelled at kilometres and lost the interval)
+    vec3 perp  = oc - b * w;
+    float disc = R * R - dot(perp, perp);
+    if (disc < 0.0) return false;
     float best   = -1.0;
-    bool billboard = impostorBillboard(m);
+    bool billboard = impostorBillboard(mi);
     for (int a = 0; a < 3; ++a)
     {
         if (weights[a] <= 0.0) continue;
@@ -291,7 +336,7 @@ bool impostorReconstruct(MeshRecord m, vec3 o, vec3 w, uvec3 frames, vec3 weight
         float den = min(dds[a], -0.25);
         float tp;
         // The billboard's views about +y (not its top view)
-        if (billboard && k < impostorGrid(m))
+        if (billboard && k < impostorGrid(mi))
         {
             // A billboard's views are seen up to 45 degrees off their direction (the top view takes over above): a
             // linear search of the ray's slab of the frame (height +R .. -R along d) for the first sample inside the
@@ -313,7 +358,7 @@ bool impostorReconstruct(MeshRecord m, vec3 o, vec3 w, uvec3 frames, vec3 weight
             for (int i = 0; i <= steps; ++i)
             {
                 float t = mix(t0, t1, float(i) / float(steps));
-                if (impostorInShell(m, k, o + t * w - c, xs[a], ys[a], dirs[a], R, insets[a], gx[a], gy[a]))
+                if (impostorInShell(mi, k, o + t * w - c, xs[a], ys[a], dirs[a], R, insets[a], gx[a], gy[a]))
                 {
                     tIn = t;
                     break;
@@ -324,7 +369,7 @@ bool impostorReconstruct(MeshRecord m, vec3 o, vec3 w, uvec3 frames, vec3 weight
             for (int i = 0; i < 4 && tIn != tOut; ++i)
             {
                 float t = 0.5 * (tOut + tIn);
-                if (impostorInShell(m, k, o + t * w - c, xs[a], ys[a], dirs[a], R, insets[a], gx[a], gy[a]))
+                if (impostorInShell(mi, k, o + t * w - c, xs[a], ys[a], dirs[a], R, insets[a], gx[a], gy[a]))
                     tIn = t;
                 else
                     tOut = t;
@@ -333,13 +378,13 @@ bool impostorReconstruct(MeshRecord m, vec3 o, vec3 w, uvec3 frames, vec3 weight
         }
         else
         {
-            float depth = textureGrad(impostorNormalDepth, impostorLayerUv(m, k, uvs[a], insets[a]), gx[a], gy[a]).a;
+            float depth = textureGrad(impostorNormalDepth, impostorLayerUv(mi, k, uvs[a], insets[a]), gx[a], gy[a]).a;
             tp          = ts[a] + (depth * 2.0 - 1.0) * R / den;
         }
         vec3 h  = o + tp * w - c;
         vec2 uv = vec2(dot(h, xs[a]), dot(h, ys[a])) / (2.0 * R) + 0.5;
         if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) continue;
-        vec3 luv     = impostorLayerUv(m, k, uv, insets[a]);
+        vec3 luv     = impostorLayerUv(mi, k, uv, insets[a]);
         vec4 albedo  = textureGrad(impostorAlbedo, luv, gx[a], gy[a]);
         vec4 nd      = textureGrad(impostorNormalDepth, luv, gx[a], gy[a]);
         vec2 mat     = textureGrad(impostorMaterial, luv, gx[a], gy[a]).rg;
@@ -361,12 +406,6 @@ bool impostorReconstruct(MeshRecord m, vec3 o, vec3 w, uvec3 frames, vec3 weight
     s.t /= s.coverage;
     s.normal = length(s.normal) > 1e-6 ? normalize(s.normal) : viewObject;
     // The interval of the ray inside the sphere, not in front of the card
-    vec3 oc    = o - c;
-    float b    = dot(oc, w);
-    // From the perpendicular offset (CodeRabbit: b * b - dot(oc, oc) cancelled at kilometres and lost the interval)
-    vec3 perp  = oc - b * w;
-    float disc = R * R - dot(perp, perp);
-    if (disc < 0.0) return false;
     float root  = sqrt(disc);
     float nv    = dot(w, viewObject);
     float tCard = nv < -1e-6 ? (dot(oc, viewObject) - R) / -nv : 0.0;

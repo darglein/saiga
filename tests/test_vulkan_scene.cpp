@@ -585,33 +585,40 @@ TEST_F(VulkanScene, GpuSections)
 {
     // S19a: the depth pre-pass and the sub-sections of the passes (dotted names), written in every frame
     const auto& names = RenderScene::gpuSectionNames();
-    ASSERT_EQ(names.size(), 21u);
-    EXPECT_STREQ(names[0], "transfer");
-    // S36a1c: the atmosphere and the environment map
-    EXPECT_STREQ(names[1], "environment");
-    EXPECT_STREQ(names[2], "cull");
-    // S36b: the clustered light culling
-    EXPECT_STREQ(names[3], "lights");
-    // S36a2: the cascades and the horizon map; S36b the shadow atlas
-    EXPECT_STREQ(names[4], "shadow");
-    EXPECT_STREQ(names[5], "shadow.cascades");
-    EXPECT_STREQ(names[6], "shadow.horizon");
-    EXPECT_STREQ(names[7], "shadow.atlas");
-    EXPECT_STREQ(names[8], "depth");
-    EXPECT_STREQ(names[9], "depth.terrain");
-    EXPECT_STREQ(names[10], "scene");
-    EXPECT_STREQ(names[11], "scene.terrain");
-    EXPECT_STREQ(names[12], "scene.instances");
-    EXPECT_STREQ(names[13], "scene.grass");
-    EXPECT_STREQ(names[14], "scene.sky");
-    // S36a1c: the 2D cloud layer
-    EXPECT_STREQ(names[15], "scene.clouds");
-    // S36a1b: the debug lines and the lighting's preview conversions
-    EXPECT_STREQ(names[16], "scene.debug");
-    EXPECT_STREQ(names[17], "resolve");
-    EXPECT_STREQ(names[18], "lighting.preview");
-    EXPECT_STREQ(names[19], "post");
-    EXPECT_STREQ(names[20], "imgui");
+    // S27f: the cascades' sub-sections (each cascade, its terrain casters) and the instances' meshes and impostors
+    const std::vector<std::string> expected = {"transfer",
+                                               "environment",
+                                               "cull",
+                                               "lights",
+                                               "shadow",
+                                               "shadow.cascades",
+                                               "shadow.cascades.c0",
+                                               "shadow.cascades.c0.terrain",
+                                               "shadow.cascades.c1",
+                                               "shadow.cascades.c1.terrain",
+                                               "shadow.cascades.c2",
+                                               "shadow.cascades.c2.terrain",
+                                               "shadow.cascades.c3",
+                                               "shadow.cascades.c3.terrain",
+                                               "shadow.horizon",
+                                               "shadow.atlas",
+                                               "depth",
+                                               "depth.terrain",
+                                               "scene",
+                                               "scene.terrain",
+                                               "scene.instances",
+                                               "scene.instances.meshes",
+                                               "scene.instances.impostors",
+                                               "scene.grass",
+                                               "scene.sky",
+                                               "scene.clouds",
+                                               "scene.debug",
+                                               "resolve",
+                                               "lighting.preview",
+                                               "post",
+                                               "imgui"};
+    ASSERT_EQ(names.size(), expected.size());
+    for (size_t i = 0; i < names.size(); ++i) EXPECT_EQ(names[i], expected[i]) << i;
     struct Config
     {
         ToneMap toneMap;
@@ -636,7 +643,7 @@ TEST_F(VulkanScene, GpuSections)
             while (scene->takeGpuFrameTimes(t))
             {
                 got++;
-                ASSERT_EQ(t.gpuSectionMs.size(), 21u);
+                ASSERT_EQ(t.gpuSectionMs.size(), 31u);
                 for (double ms : t.gpuSectionMs)
                 {
                     EXPECT_GE(ms, 0);

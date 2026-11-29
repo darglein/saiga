@@ -26,8 +26,10 @@ void UploadBatch::add(Buffer& dst, vk::DeviceSize dstOffset, const void* src, si
     // 16-byte aligned in the staging buffer
     c.srcOffset = (data.size() + 15) & ~size_t(15);
     c.size      = size;
-    data.resize(c.srcOffset + size);
-    std::memcpy(data.data() + c.srcOffset, src, size);
+    // The alignment padding, then the payload appended (S27f: resize zero-filled the payload before the copy)
+    data.resize(c.srcOffset);
+    const uint8_t* bytes = static_cast<const uint8_t*>(src);
+    data.insert(data.end(), bytes, bytes + size);
     copies.push_back(c);
 }
 

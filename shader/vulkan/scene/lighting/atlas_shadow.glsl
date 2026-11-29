@@ -31,6 +31,7 @@ layout(std430, set = 1, binding = 14) readonly buffer AtlasTiles
 // devices of interest: else one nearest compare)
 float atlasCompare(vec2 uv, float layer, float ref)
 {
+    // One mip and equal min / mag filters: the implicit LOD cannot change the result (S27f: textureGrad is slower)
     return texture(shadowAtlas, vec4(uv, layer, ref));
 }
 

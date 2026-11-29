@@ -1543,6 +1543,14 @@ void LightingTab::cascadesSection()
     {
         DebugUiStyle::property("light step");
         changed = ImGui::SliderFloat("##shadow light step", &p.shadowLightStepDeg, 0, 5, "%.2f deg") || changed;
+        DebugUiStyle::property("cheap impostor casters");
+        changed = ImGui::SliderInt("##cheap impostor casters", &p.cheapImpostorCastersFrom, 0, 4,
+                                   p.cheapImpostorCastersFrom >= 4 ? "off" : "from cascade %d") ||
+                  changed;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip(
+                "The impostor casters of these cascades: the dominant frame's coverage on the card, the "
+                "card's depth (one fetch, early depth) instead of the reconstruction");
         DebugUiStyle::property("LOD bias (cascades 2-3)");
         changed = ImGui::SliderInt("##shadow lod bias", &p.shadowLodBias, 0, 3) || changed;
         DebugUiStyle::property("smallest (texels)");

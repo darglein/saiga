@@ -158,39 +158,39 @@ void main()
     {
         if ((ch.viewMask & (1u << v)) == 0u) continue;
         uvec2 entry   = uvec2(notVisible, 0u);
-        CullView view = views[v];
+        // S27f: the view read in place (the 192-byte struct is not copied per instance)
         // S36b round 1, finding 5: an atlas face takes the LOD and the end distance from its light (axisX.xyz, flag
         // dedup.y without de-duplication): a cached face does not depend on the camera
         uint viewLod     = lod;
         bool inside      = valid && inEnd;
-        bool atlasFace   = view.params.w > 0.5 && view.params.x < 0.5 && view.dedup.y > 0.5;
+        bool atlasFace   = views[v].params.w > 0.5 && views[v].params.x < 0.5 && views[v].dedup.y > 0.5;
         vec3 viewCenter  = atlasFace ? center : farCenter;
         float viewRadius = atlasFace ? radius : farRadius;
         if (!atlasFace && farManagedHere && !farVisible) inside = false;
         if (valid && atlasFace)
         {
-            float dl = length(center - view.axisX.xyz);
+            float dl = length(center - views[v].axisX.xyz);
             inside   = dl <= meshCullEnd(mesh, lodCount);
             viewLod  = meshSelectLod(mesh, lodCount, dl);
             // A light inside the bounding sphere keeps the last geometric LOD (CodeRabbit: the light-facing card lies
             // behind the light and is clipped)
             if (viewLod == impostorLod && dl <= radius) viewLod = lodCount - 1u;
         }
-        for (int p = 0; p < 6 && inside; ++p)
-            inside = dot(view.planes[p].xyz, viewCenter) + view.planes[p].w >= -viewRadius;
-        if (inside && view.params.w > 0.5)
+        for (int p = 0; p < 8 && inside; ++p)
+            inside = dot(views[v].planes[p].xyz, viewCenter) + views[v].planes[p].w >= -viewRadius;
+        if (inside && views[v].params.w > 0.5)
         {
-            if (viewRadius < view.params.y) inside = false;
+            if (viewRadius < views[v].params.y) inside = false;
             // S36b: an atlas face's dynamic filter (dedup.x without de-duplication: 1 resting, 2 moving instances)
-            if (view.params.x < 0.5 && isDynamic && view.dedup.x > 0.5 && (view.dedup.x < 1.5) == moving)
+            if (views[v].params.x < 0.5 && isDynamic && views[v].dedup.x > 0.5 && (views[v].dedup.x < 1.5) == moving)
                 inside = false;
-            if (inside && view.params.x > 0.5)
+            if (inside && views[v].params.x > 0.5)
             {
-                vec2 f  = vec2(dot(view.axisX.xyz, viewCenter), dot(view.axisY.xyz, viewCenter));
-                float z = dot(view.planes[4].xyz, viewCenter);
-                if (all(greaterThanEqual(f - viewRadius, view.dedup.xy)) &&
-                    all(lessThanEqual(f + viewRadius, view.dedup.zw)) && z - viewRadius >= view.axisX.w &&
-                    z + viewRadius <= view.axisY.w)
+                vec2 f  = vec2(dot(views[v].axisX.xyz, viewCenter), dot(views[v].axisY.xyz, viewCenter));
+                float z = dot(views[v].planes[4].xyz, viewCenter);
+                if (all(greaterThanEqual(f - viewRadius, views[v].dedup.xy)) &&
+                    all(lessThanEqual(f + viewRadius, views[v].dedup.zw)) && z - viewRadius >= views[v].axisX.w &&
+                    z + viewRadius <= views[v].axisY.w)
                     inside = false;
             }
         }
@@ -208,7 +208,7 @@ void main()
         if (inside)
         {
             // The view's LOD bias moves a geometric LOD towards the last one, never into the impostor (S27c)
-            l      = viewLod == impostorLod ? impostorLod : min(viewLod + uint(max(view.params.z, 0.0)), lodCount - 1u);
+            l      = viewLod == impostorLod ? impostorLod : min(viewLod + uint(max(views[v].params.z, 0.0)), lodCount - 1u);
             bucket = v * pc.bucketsPerView +
                      (l == impostorLod ? meshes[mesh].impostor.bucket : meshes[mesh].bucketBase + l);
         }

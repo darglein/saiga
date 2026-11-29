@@ -300,11 +300,11 @@ class SAIGA_VULKAN_API TerrainPass
 
     // The selection inside the planes (camera-relative, inward) with the frame's LOD ranges
     // dedup: a shadow view whose de-duplication skips the nodes inside the previous cascade (nullptr: none)
-    void select(const TerrainAtlas& atlas, const Vec3& camera, const std::array<Vec4, 6>& planes, int32_t anchorX,
+    void select(const TerrainAtlas& atlas, const Vec3& camera, const CullPlanes& planes, int32_t anchorX,
                 int32_t anchorZ, Selection& out, const ShadowView* dedup = nullptr);
-    bool selectNode(const TerrainAtlas& atlas, const Vec3& camera, const std::array<Vec4, 6>& planes, int level,
-                    int32_t nx, int32_t nz, int32_t anchorX, int32_t anchorZ, const std::vector<double>& ranges,
-                    Selection& out, const ShadowView* dedup);
+    bool selectNode(const TerrainAtlas& atlas, const Vec3& camera, const CullPlanes& planes, int level, int32_t nx,
+                    int32_t nz, int32_t anchorX, int32_t anchorZ, const std::vector<double>& ranges, Selection& out,
+                    const ShadowView* dedup);
     void addNode(const TerrainAtlas& atlas, int level, int32_t ox, int32_t oz, bool quarter, int32_t anchorX,
                  int32_t anchorZ, double skirt, Selection& out);
     void writeDescriptors(Frame& f, TerrainAtlas& atlas, uint32_t frameIndex);

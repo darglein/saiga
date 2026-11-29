@@ -79,6 +79,14 @@ class SAIGA_VULKAN_API CascadedShadows
         // refit when the camera leaves it, e.g. a teleport)
         Vec3 fitCamera = Vec3::Zero();
         double margin  = 0;
+        // S27f: the receiver footprint of the fit (cone: the frustum's projection to light xy is a cone from the
+        // camera, its two edges' inward normals in light xy; the frustum widened by the rotation margin for a staggered
+        // cascade) and the fit's camera rotation and widened half-angle tangents (a staggered cascade is refit when a
+        // frustum corner leaves the widened frustum)
+        bool cone                       = false;
+        std::array<Vec2, 2> coneNormals = {Vec2::Zero(), Vec2::Zero()};
+        Mat3 fitRotation                = Mat3::Identity();
+        double fitTanX = 0, fitTanY = 0;
         // The fitted sphere's centre (world) and the caster volume's end towards the light (absolute light z: zNear
         // plus the instance cap of the frame it was rendered in)
         Vec3 centre      = Vec3::Zero();
@@ -133,6 +141,8 @@ class SAIGA_VULKAN_API CascadedShadows
     // Fits the due cascades (none while frozen; every cascade on a parameter or count change) for the light; the
     // updated ones are rendered this frame
     void fit(const CascadeInput& in, const LightingParameters& p, bool frozen);
+    // S27f: the rotation margin (radians) of a staggered cascade's receiver footprint
+    static constexpr double kConeRotationMargin = 0.26;  // 15 degrees
     // Drops every cascade (no shadow light): the next fit refits all
     void invalidate();
     const std::array<Cascade, kMaxCascades>& cascades() const { return state; }
@@ -167,6 +177,14 @@ class SAIGA_VULKAN_API CascadedShadows
     int activeCount = 0;
     LightingParameters fittedFor;
     bool anyFit = false;
+    // S27f: the last fit was frozen (the receiver footprint is off: the camera moves away from the frozen fit)
+    bool frozenFit = false;
+
+   public:
+    // S27f: the casters culled to the receivers' footprint (tests: off for the image comparison)
+    bool receiverFootprint = true;
+
+   private:
     CascadeInput lastInput;
     Vec3 fitLight = Vec3(0, 1, 0);
 

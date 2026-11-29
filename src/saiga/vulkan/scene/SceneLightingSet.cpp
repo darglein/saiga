@@ -88,7 +88,9 @@ void SceneLightingSet::init(VulkanBase& b)
     dummyDepth.create(*base, 1, 1, 1, vk::Format::eD32Sfloat, usage);
     dummyDepth16.create(*base, 1, 1, 2, vk::Format::eD16Unorm, usage);
     // The cascades' comparison sampler (S36a2): linear (a 2 x 2 bilinear compare per tap) where the format supports
-    // linear filtering, else nearest (shadows.glsl then gathers and weights itself)
+    // linear filtering, else nearest (shadows.glsl then gathers and weights itself). S27f: equal min / mag filters, no
+    // anisotropy and single-mip images (cascades, atlas): the fragment shaders' implicit-LOD compares stay exact after
+    // their helper lanes ended (impostor.frag, prototype_foliage.frag); keep it so
     const auto features = base->physicalDevice.getFormatProperties(vk::Format::eD32Sfloat).optimalTilingFeatures;
     linearCompare       = bool(features & vk::FormatFeatureFlagBits::eSampledImageFilterLinear);
     SamplerParameters sp;

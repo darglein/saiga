@@ -590,6 +590,10 @@ constexpr int kMaxCullViews = 16;
 // light); a camera-relative point p has the coordinates (dot(axisX, p), dot(axisY, p), dot(axisZ, p)). The volume is
 // the xy rectangle times the depth range shared by every cascade (D23): from the receivers' far end zMin to their near
 // end zMax, extended towards the light by the casters' caps (casters nearer than zMax are pancaked onto depth 0)
+// The culling planes of a view (inward normals, camera-relative: dot(n, p) + w >= -r is inside): S27f: 8, the 6 of a
+// volume plus a shadow cascade's 2 receiver-footprint planes (always inside where unused: (0, 0, 0, 1e30))
+using CullPlanes = std::array<Vec4, 8>;
+
 struct ShadowView
 {
     Vec3 axisX = Vec3(1, 0, 0), axisY = Vec3(0, 1, 0), axisZ = Vec3(0, 0, 1);
@@ -625,6 +629,12 @@ struct ShadowView
     // camera's distance
     bool lodFromOrigin = false;
     Vec3 lodOrigin     = Vec3::Zero();
+    // S27f: a cascade's receiver footprint (CascadedShadows::view): the receivers that sample the cascade are visible
+    // points, whose light-space xy lies inside the camera frustum's projection (a 2D cone from the camera; widened by a
+    // staggered cascade's rotation and translation margins); a caster outside it shadows no visible receiver. Planes
+    // like the volume's; coneCount 0: none (the projection is not a cone, a frozen cascade, an atlas face)
+    int coneCount                  = 0;
+    std::array<Vec4, 2> conePlanes = {Vec4(0, 0, 0, 1e30), Vec4(0, 0, 0, 1e30)};
 
     // The volume's planes (inward normals, camera-relative: dot(n, p) + w >= -r is inside): the 4 sides, the far cap
     // (zMin) and the near cap (zMax + the instances' or the terrain's cap)
@@ -648,13 +658,22 @@ struct ShadowView
         return x0 >= dedupMin(0) && x1 <= dedupMax(0) && y0 >= dedupMin(1) && y1 <= dedupMax(1) && z0 >= dedupZMin &&
                z1 <= (terrain ? dedupZMaxTerrain : dedupZMax);
     }
-    std::array<Vec4, 6> planes(bool terrain) const
+    CullPlanes planes(bool terrain) const
     {
-        if (perspective) return facePlanes;
+        const Vec4 none(0, 0, 0, 1e30);
+        if (perspective)
+            return {facePlanes[0], facePlanes[1], facePlanes[2], facePlanes[3],
+                    facePlanes[4], facePlanes[5], none,          none};
         const double cap = zMax + (terrain ? terrainCap : instanceCap);
         auto plane       = [](const Vec3& n, double w) { return Vec4(n(0), n(1), n(2), w); };
-        return {plane(axisX, -rectMin(0)), plane(-axisX, rectMax(0)), plane(axisY, -rectMin(1)),
-                plane(-axisY, rectMax(1)), plane(axisZ, -zMin),       plane(-axisZ, cap)};
+        return {plane(axisX, -rectMin(0)),
+                plane(-axisX, rectMax(0)),
+                plane(axisY, -rectMin(1)),
+                plane(-axisY, rectMax(1)),
+                plane(axisZ, -zMin),
+                plane(-axisZ, cap),
+                coneCount > 0 ? conePlanes[0] : none,
+                coneCount > 1 ? conePlanes[1] : none};
     }
 };
 

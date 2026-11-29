@@ -422,8 +422,9 @@ bool TerrainPass::transfer(vk::CommandBuffer, uint32_t frameIndex, TerrainAtlas&
         lodHeight                          = ground ? std::abs(c.y() - *ground) : 0.0;
 
         Selection main;
-        const std::array<Vec4, 6> planes = {camera.planes[0], camera.planes[1], camera.planes[2],
-                                            camera.planes[3], camera.planes[4], Vec4(0, 0, 0, 1e30)};
+        const Vec4 none(0, 0, 0, 1e30);
+        const CullPlanes planes = {
+            camera.planes[0], camera.planes[1], camera.planes[2], camera.planes[3], camera.planes[4], none, none, none};
         select(atlas, camera.position, planes, anchorX, anchorZ, main);
         fullNodes    = std::move(main.full);
         quarterNodes = std::move(main.quarter);
@@ -528,8 +529,8 @@ bool TerrainPass::transfer(vk::CommandBuffer, uint32_t frameIndex, TerrainAtlas&
     return true;
 }
 
-void TerrainPass::select(const TerrainAtlas& atlas, const Vec3& camera, const std::array<Vec4, 6>& planes,
-                         int32_t anchorX, int32_t anchorZ, Selection& out, const ShadowView* dedup)
+void TerrainPass::select(const TerrainAtlas& atlas, const Vec3& camera, const CullPlanes& planes, int32_t anchorX,
+                         int32_t anchorZ, Selection& out, const ShadowView* dedup)
 {
     out                    = Selection();
     const TerrainLayout& L = atlas.layout();
@@ -543,9 +544,9 @@ void TerrainPass::select(const TerrainAtlas& atlas, const Vec3& camera, const st
             selectNode(atlas, camera, planes, R, x, z, anchorX, anchorZ, ranges, out, dedup);
 }
 
-bool TerrainPass::selectNode(const TerrainAtlas& atlas, const Vec3& c, const std::array<Vec4, 6>& planes, int level,
-                             int32_t nx, int32_t nz, int32_t anchorX, int32_t anchorZ,
-                             const std::vector<double>& ranges, Selection& out, const ShadowView* dedup)
+bool TerrainPass::selectNode(const TerrainAtlas& atlas, const Vec3& c, const CullPlanes& planes, int level, int32_t nx,
+                             int32_t nz, int32_t anchorX, int32_t anchorZ, const std::vector<double>& ranges,
+                             Selection& out, const ShadowView* dedup)
 {
     const TerrainLayout& L      = atlas.layout();
     const TerrainAtlas::Bound b = atlas.bound(level, nx, nz);
@@ -668,7 +669,7 @@ void TerrainPass::selectForShadow(uint32_t frameIndex, const TerrainAtlas& atlas
         used += r.quarter;
         f.shadowRanges.push_back(r);
         ShadowStats st;
-        st.nodes     = int(r.full + r.quarter);
+        st.nodes        = int(r.full + r.quarter);
         st.triangles    = int(r.full) * gridN * gridN * 2 + int(r.quarter) * (gridN / 2) * (gridN / 2) * 2;
         st.deduplicated = sel.stats.deduplicated;
         shadowStatistics.push_back(st);

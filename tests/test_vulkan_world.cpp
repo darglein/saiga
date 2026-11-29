@@ -948,11 +948,37 @@ TEST_F(VulkanPrototypeScene, DepthResolveAndPrePass)
 TEST_F(VulkanPrototypeScene, Sections)
 {
     const auto& names                       = RenderScene::gpuSectionNames();
-    const std::vector<std::string> expected = {
-        "transfer",         "environment",  "cull",      "lights",        "shadow",      "shadow.cascades",
-        "shadow.horizon",   "shadow.atlas", "depth",     "depth.terrain", "scene",       "scene.terrain",
-        "scene.instances",  "scene.grass",  "scene.sky", "scene.clouds",  "scene.debug", "resolve",
-        "lighting.preview", "post",         "imgui"};
+    const std::vector<std::string> expected = {"transfer",
+                                               "environment",
+                                               "cull",
+                                               "lights",
+                                               "shadow",
+                                               "shadow.cascades",
+                                               "shadow.cascades.c0",
+                                               "shadow.cascades.c0.terrain",
+                                               "shadow.cascades.c1",
+                                               "shadow.cascades.c1.terrain",
+                                               "shadow.cascades.c2",
+                                               "shadow.cascades.c2.terrain",
+                                               "shadow.cascades.c3",
+                                               "shadow.cascades.c3.terrain",
+                                               "shadow.horizon",
+                                               "shadow.atlas",
+                                               "depth",
+                                               "depth.terrain",
+                                               "scene",
+                                               "scene.terrain",
+                                               "scene.instances",
+                                               "scene.instances.meshes",
+                                               "scene.instances.impostors",
+                                               "scene.grass",
+                                               "scene.sky",
+                                               "scene.clouds",
+                                               "scene.debug",
+                                               "resolve",
+                                               "lighting.preview",
+                                               "post",
+                                               "imgui"};
     ASSERT_EQ(names.size(), expected.size());
     for (size_t i = 0; i < names.size(); ++i) EXPECT_EQ(names[i], expected[i]);
     PrototypeScene p;
@@ -980,14 +1006,18 @@ TEST_F(VulkanPrototypeScene, Sections)
             frames.push_back(t.frame);
             ASSERT_EQ(t.gpuSectionMs.size(), names.size());
             for (double ms : t.gpuSectionMs) EXPECT_GE(ms, 0);
-            // The sub-sections of a pass (by name: CodeRabbit #84, an index list left out scene.debug) inside it
+            // The direct sub-sections of a pass or sub-section (by name: CodeRabbit #84, an index list left out
+            // scene.debug; S27f: nested ones, e.g. shadow.cascades.c3.terrain) inside it
             for (size_t i = 0; i < names.size(); ++i)
             {
                 const std::string pass = names[i];
-                if (pass.find('.') != std::string::npos) continue;
-                double sub = 0;
+                double sub             = 0;
                 for (size_t j = 0; j < names.size(); ++j)
-                    if (std::string(names[j]).rfind(pass + ".", 0) == 0) sub += t.gpuSectionMs[j];
+                {
+                    const std::string n = names[j];
+                    if (n.rfind(pass + ".", 0) == 0 && n.find('.', pass.size() + 1) == std::string::npos)
+                        sub += t.gpuSectionMs[j];
+                }
                 EXPECT_LE(sub, t.gpuSectionMs[i] + 0.01) << pass;
             }
             EXPECT_GE(t.gpuMs, t.gpuSectionMs[10]);

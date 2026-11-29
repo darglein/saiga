@@ -28,7 +28,7 @@ struct WorkChunk
 // LOD and the end distance (its light)
 struct CullView
 {
-    vec4 planes[6];
+    vec4 planes[8];  // S27f: a cascade's 2 receiver-footprint planes after the volume's 6
     vec4 axisX;
     vec4 axisY;
     vec4 dedup;

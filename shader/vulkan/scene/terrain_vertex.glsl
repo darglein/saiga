@@ -65,6 +65,10 @@ TerrainVertex terrainVertex(uint nodeIndex, ivec2 g, bool skirt)
     if (skirt) y -= nd.skirtDepth;
     v.position = vec3(p.x, y, p.y);
 
+#ifdef TERRAIN_NO_NORMAL
+    // S27f: the shadow casters use no normal (the four height lookups are not left to the compiler's dead code removal)
+    v.normal = vec3(0.0, 1.0, 0.0);
+#else
     // The normal: central differences of the level's samples (across a non-resident neighbour the next coarser level)
     ivec2 s   = ivec2(nd.sampleX, nd.sampleZ) + g;
     float hl  = float(anyHeight(level, s - ivec2(1, 0)) - h);
@@ -72,6 +76,7 @@ TerrainVertex terrainVertex(uint nodeIndex, ivec2 g, bool skirt)
     float hd  = float(anyHeight(level, s - ivec2(0, 1)) - h);
     float hu  = float(anyHeight(level, s + ivec2(0, 1)) - h);
     v.normal  = normalize(vec3((hl - hrr) * kHeightUnit, 2.0 * float(spacing), (hd - hu) * kHeightUnit));
+#endif
     v.lod     = float(level);
     v.morph   = k;
     return v;

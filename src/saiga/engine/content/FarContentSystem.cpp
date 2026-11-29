@@ -114,6 +114,8 @@ void FarContentSystem::dropAll()
     haveSpace    = false;
     keptCache.clear();
     meshCache.clear();
+    lastKept     = nullptr;
+    haveLastMesh = false;
 }
 
 bool FarContentSystem::servesSpace(SpaceId s) const
@@ -407,18 +409,23 @@ bool FarContentSystem::request(const RegionId& node)
 
 int FarContentSystem::importanceLevel(SpaceId s, uint16_t version, uint32_t slot, uint32_t counter)
 {
-    auto key = std::make_tuple(s, version, slot);
-    auto it  = keptCache.find(key);
-    if (it == keptCache.end())
+    const auto key = std::make_tuple(s, version, slot);
+    if (!lastKept || key != lastKeptKey)
     {
-        const SpaceGeneration& g = w.generation().space(s);
-        std::array<uint32_t, kMaxFarLevels + 1> kept{};
-        for (int l = 0; l <= kMaxFarLevels; ++l) kept[size_t(l)] = g.generator->keptCount(version, slot, l);
-        it = keptCache.emplace(key, kept).first;
+        auto it = keptCache.find(key);
+        if (it == keptCache.end())
+        {
+            const SpaceGeneration& g = w.generation().space(s);
+            std::array<uint32_t, kMaxFarLevels + 1> kept{};
+            for (int l = 0; l <= kMaxFarLevels; ++l) kept[size_t(l)] = g.generator->keptCount(version, slot, l);
+            it = keptCache.emplace(key, kept).first;
+        }
+        lastKeptKey = key;
+        lastKept    = &it->second;  // std::map nodes are stable
     }
     const int top = w.spaceTemplate(s).farLevels;
     int level     = 0;
-    while (level < top && counter < it->second[size_t(level) + 1]) level++;
+    while (level < top && counter < (*lastKept)[size_t(level) + 1]) level++;
     return level;
 }
 
@@ -433,17 +440,23 @@ StaticInstance FarContentSystem::convertTier(const Node& n, int32_t k, uint32_t 
     const auto& slots        = w.generators().find(g.generatorId)->slots;
     const GeneratorSlot& gs  = slots[t.key.generatorSlot];
     // The slot's mesh (cached per space, slot and mesh slot until dropAll)
-    auto meshKey = std::make_tuple(c.space, t.key.generatorSlot, t.meshSlot);
-    auto mit     = meshCache.find(meshKey);
-    if (mit == meshCache.end())
+    const auto meshKey = std::make_tuple(c.space, t.key.generatorSlot, t.meshSlot);
+    if (!haveLastMesh || meshKey != lastMeshKey)
     {
-        const std::string mesh = t.meshSlot < gs.meshes.size() ? gs.meshes[t.meshSlot] : std::string();
-        mit                    = meshCache
-                  .emplace(meshKey,
-                           w.contentRenderForUpdate().meshes().meshOf(g.generatorName, t.key.generatorSlot, mesh))
-                  .first;
+        auto mit = meshCache.find(meshKey);
+        if (mit == meshCache.end())
+        {
+            const std::string mesh = t.meshSlot < gs.meshes.size() ? gs.meshes[t.meshSlot] : std::string();
+            mit                    = meshCache
+                      .emplace(meshKey,
+                               w.contentRenderForUpdate().meshes().meshOf(g.generatorName, t.key.generatorSlot, mesh))
+                      .first;
+        }
+        lastMeshKey  = meshKey;
+        lastMesh     = mit->second;
+        haveLastMesh = true;
     }
-    const MeshId meshId = mit->second;
+    const MeshId meshId = lastMesh;
     StaticInstance si;
     const int64_t rx = int64_t(region.x) << region.level, rz = int64_t(region.z) << region.level;
     // Exact in float: below 2^19 units of 1/256 m (a level-2 region) and |y| <= 2^23 height units
