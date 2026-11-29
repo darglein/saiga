@@ -72,11 +72,14 @@ bool decodeChunkInstances(WireReader& r, uint64_t maxCount, std::vector<TierOneI
         previous[inst.key.generatorSlot] = inst.key.counter;
         const uint64_t mesh              = r.varint();
         if (mesh > 0xFFFF) return fail("a mesh slot beyond 65535");
-        inst.meshSlot   = uint16_t(mesh);
-        inst.x          = r.u16();
-        inst.z          = r.u16();
-        const int64_t y = previousY + unzigzag(r.varint());
-        if (y > kTerrainHeightLimit || y < -kTerrainHeightLimit) return fail("a height beyond the limit");
+        inst.meshSlot = uint16_t(mesh);
+        inst.x        = r.u16();
+        inst.z        = r.u16();
+        // The delta against the interval before the sum (a signed overflow; CodeRabbit #97)
+        const int64_t dy = unzigzag(r.varint());
+        if (dy > kTerrainHeightLimit - previousY || dy < -kTerrainHeightLimit - previousY)
+            return fail("a height beyond the limit");
+        const int64_t y   = previousY + dy;
         inst.y            = int32_t(y);
         previousY         = y;
         inst.yaw          = r.u16();
