@@ -10,7 +10,7 @@
 // range of the clip space.
 //
 // Needs an EGL display and a Vulkan device; skipped without either. To test on Mesa's software renderers, as CI does:
-//   __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json
+//   __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json \
 //   VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json ctest -R test_glsl_both_backends
 
 #include "saiga/core/framework/framework.h"

@@ -57,7 +57,8 @@ static std::filesystem::path getFileFromInclude(const std::filesystem::path& fil
 }
 
 
-ShaderCode LoadFileAndResolveIncludes(const std::filesystem::path& file, bool add_line_directives)
+ShaderCode LoadFileAndResolveIncludes(const std::filesystem::path& file, bool add_line_directives,
+                                      bool assert_missing_includes)
 {
     ShaderCode result;
     result.dependent_files.push_back(file);
@@ -154,7 +155,8 @@ ShaderCode LoadFileAndResolveIncludes(const std::filesystem::path& file, bool ad
             ShaderCode included_code;
             if (!include_name.empty())
             {
-                included_code = LoadFileAndResolveIncludes(includeFileName, add_line_directives);
+                included_code =
+                    LoadFileAndResolveIncludes(includeFileName, add_line_directives, assert_missing_includes);
             }
             if (!included_code.valid)
             {
@@ -162,6 +164,7 @@ ShaderCode LoadFileAndResolveIncludes(const std::filesystem::path& file, bool ad
                 std::cerr << "Extracted filename: '" << includeFileName << "'" << std::endl;
                 std::cerr << "Basefile: " << file << std::endl;
                 std::cerr << "Make sure it exists and the search pathes are set." << std::endl;
+                if (!assert_missing_includes) return ShaderCode();
                 SAIGA_ASSERT(0);
             }
             result.dependent_files.insert(result.dependent_files.end(), included_code.dependent_files.begin(),

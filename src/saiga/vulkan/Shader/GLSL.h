@@ -107,8 +107,9 @@ SAIGA_VULKAN_API bool singleFileStages(const std::string& source, std::vector<vk
 
 /**
  * One stage of a shader file in the single-file format, compiled to SPIR-V. Returns an empty vector if the file has no
- * such stage or it does not compile. includedFiles (optional) receives the files the shader includes. A missing include
- * fails an assertion, as in the OpenGL module.
+ * such stage or it does not compile, also if an include is missing (unlike the OpenGL module, which asserts; a hot
+ * reload keeps the previous module until the include is back). includedFiles (optional) receives the files the shader
+ * includes.
  */
 SAIGA_VULKAN_API std::vector<uint32_t> loadGLSLStage(const std::string& file, vk::ShaderStageFlagBits stage,
                                                      const std::string& injection            = {},
@@ -121,8 +122,8 @@ SAIGA_VULKAN_API std::vector<uint32_t> compileGLSLStage(const std::string& sourc
 /**
  * Compiles every stage of a single-file shader for OpenGL (GLSL as an OpenGL driver reads it) and for Vulkan, and
  * checks what the compilers of each backend alone don't:
- *  - each input of a stage has the output of the previous stage with the same name (OpenGL's rule) at the same
- *    location (Vulkan's rule);
+ *  - each input of a stage has the output of the previous stage in the pipeline with the same name (OpenGL's rule) and
+ *    type at the same location (Vulkan's rule);
  *  - each uniform and storage block has the same member offsets in both.
  * For tests that keep an application's shaders valid for both backends, without a GPU.
  */

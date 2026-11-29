@@ -679,7 +679,7 @@ std::vector<uint32_t> loadGLSLStage(const std::string& _file, vk::ShaderStageFla
         std::cout << "Could not find " << _file << std::endl;
         return {};
     }
-    ShaderCode code = LoadFileAndResolveIncludes(file, true);
+    ShaderCode code = LoadFileAndResolveIncludes(file, true, false);
     if (!code.valid)
     {
         std::cout << "Could not load " << file.string() << std::endl;
@@ -708,6 +708,26 @@ static std::string ioName(const glslang::TObjectReflection& object)
     return object.name.substr(0, object.name.find('['));
 }
 
+// The position of the stage in a graphics pipeline
+static int pipelineOrder(vk::ShaderStageFlagBits stage)
+{
+    switch (stage)
+    {
+        case vk::ShaderStageFlagBits::eVertex:
+            return 0;
+        case vk::ShaderStageFlagBits::eTessellationControl:
+            return 1;
+        case vk::ShaderStageFlagBits::eTessellationEvaluation:
+            return 2;
+        case vk::ShaderStageFlagBits::eGeometry:
+            return 3;
+        case vk::ShaderStageFlagBits::eFragment:
+            return 4;
+        default:
+            return 5;
+    }
+}
+
 // The inputs of stage to the outputs of previous, in the Vulkan compiles.
 static void checkInterface(const StageCompile& previous, vk::ShaderStageFlagBits previousStage,
                            const StageCompile& current, vk::ShaderStageFlagBits stage, const std::string& name,
@@ -730,6 +750,12 @@ static void checkInterface(const StageCompile& previous, vk::ShaderStageFlagBits
         {
             log += where + " has no output of the same name in " + singleFileStageName(previousStage) +
                    " (OpenGL matches them by name)\n";
+            continue;
+        }
+        // The type of an element: the inputs of a geometry or tessellation stage are arrays of the outputs.
+        if (input.glDefineType != it->second->glDefineType)
+        {
+            log += where + " has another type than the output of " + singleFileStageName(previousStage) + "\n";
             continue;
         }
         const auto& inQualifier  = input.getType()->getQualifier();
@@ -798,8 +824,20 @@ static GLSLCrossCompileResult crossCompile(const ShaderCode& code, const std::st
     {
         openGL[i].program->buildReflection(reflection);
         vulkan[i].program->buildReflection(reflection);
-        if (i > 0) checkInterface(vulkan[i - 1], stages[i - 1], vulkan[i], stages[i], name, consistency);
+    }
+    // The inputs of each stage to the outputs of the previous one in the pipeline, whatever the order in the file
+    std::vector<size_t> order(stages.size());
+    for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+    std::stable_sort(order.begin(), order.end(),
+                     [&](size_t a, size_t b) { return pipelineOrder(stages[a]) < pipelineOrder(stages[b]); });
+    for (size_t i = 1; i < order.size(); ++i)
+    {
+        checkInterface(vulkan[order[i - 1]], stages[order[i - 1]], vulkan[order[i]], stages[order[i]], name,
+                       consistency);
+    }
 
+    for (size_t i = 0; i < stages.size(); ++i)
+    {
         auto glOffsets = blockOffsets(*openGL[i].program);
         for (auto& [member, offset] : blockOffsets(*vulkan[i].program))
         {
@@ -830,7 +868,14 @@ GLSLCrossCompileResult crossCompileGLSLFile(const std::string& _file)
         result.log = "Could not find " + _file + "\n";
         return result;
     }
-    return crossCompile(LoadFileAndResolveIncludes(file, true), file.string());
+    ShaderCode code = LoadFileAndResolveIncludes(file, true, false);
+    if (!code.valid)
+    {
+        GLSLCrossCompileResult result;
+        result.log = "Could not load " + file.string() + " or one of its includes\n";
+        return result;
+    }
+    return crossCompile(code, file.string());
 }
 
 void init()

@@ -230,6 +230,42 @@ void main() { color = vec4(texcoord, 0, 1); }
     EXPECT_NE(result.log.find("input texcoord has no output of the same name"), std::string::npos) << result.log;
 }
 
+TEST_F(GLSLCrossCompile, FindsAnInputOfAnotherTypeThanItsOutput)
+{
+    const std::string source = R"(
+##GL_VERTEX_SHADER
+#version 450
+layout(location = 0) out vec2 uv;
+void main() { uv = vec2(0); gl_Position = vec4(0); }
+##GL_FRAGMENT_SHADER
+#version 450
+layout(location = 0) in vec3 uv;
+layout(location = 0) out vec4 color;
+void main() { color = vec4(uv, 1); }
+)";
+    auto result              = Vulkan::GLSLANG::crossCompileGLSL(source, "retyped.glsl");
+    EXPECT_FALSE(result.consistent);
+    EXPECT_NE(result.log.find("input uv has another type"), std::string::npos) << result.log;
+}
+
+TEST_F(GLSLCrossCompile, MatchesTheStagesInTheOrderOfThePipeline)
+{
+    const std::string source = R"(
+##GL_FRAGMENT_SHADER
+#version 450
+layout(location = 0) in vec2 uv;
+layout(location = 0) out vec4 color;
+void main() { color = vec4(uv, 0, 1); }
+##GL_VERTEX_SHADER
+#version 450
+layout(location = 0) in vec3 position;
+layout(location = 0) out vec2 uv;
+void main() { uv = position.xy; gl_Position = vec4(position, 1); }
+)";
+    auto result              = Vulkan::GLSLANG::crossCompileGLSL(source, "fragment_first.glsl");
+    EXPECT_TRUE(result.ok()) << result.log;
+}
+
 TEST_F(GLSLCrossCompile, MatchesTheArrayInputsOfAGeometryShader)
 {
     const std::string source = R"(
@@ -353,6 +389,17 @@ TEST_F(VulkanSingleFile, ReloadsWhenAnIncludeChanges)
     temp.write("color.glsl", "vec4 color() { return vec4(0, 1, 0, 1); }\n");
     std::filesystem::last_write_time(temp.dir / "color.glsl",
                                      std::filesystem::file_time_type::clock::now() + std::chrono::seconds(1));
+    EXPECT_TRUE(module.autoReload());
+
+    // An include missing while an editor saves it: the reload fails and keeps the module, and the include coming back
+    // reloads it.
+    std::filesystem::remove(temp.dir / "color.glsl");
+    std::filesystem::last_write_time(file, std::filesystem::file_time_type::clock::now() + std::chrono::seconds(2));
+    EXPECT_FALSE(module.autoReload());
+    EXPECT_TRUE(module.valid());
+    temp.write("color.glsl", "vec4 color() { return vec4(0, 0, 1, 1); }\n");
+    std::filesystem::last_write_time(temp.dir / "color.glsl",
+                                     std::filesystem::file_time_type::clock::now() + std::chrono::seconds(3));
     EXPECT_TRUE(module.autoReload());
     module.destroy();
 }
