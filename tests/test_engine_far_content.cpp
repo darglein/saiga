@@ -721,6 +721,37 @@ TEST(FarSelection, BudgetsHold)
     EXPECT_GT(fw.far().stats().swaps, 3u);
 }
 
+// Regression (S27 review): the resident cap was advisory (only an installed count above it stopped refining; built
+// nodes still installed), so a world larger than the device's instance buffer exited in SubAllocatedBuffer::grow. Every
+// swap now stays below effectiveCap: completeView finishes, refusals keep the coarser node, a path stays below the cap
+TEST(FarSelection, ResidentCapHolds)
+{
+    uint64_t full = 0;
+    {
+        FarWorld fw(64, 400);
+        ASSERT_TRUE(fw.complete(kSquareCam));
+        full = fw.far().stats().residentInstances;
+    }
+    ASSERT_GT(full, 1000u);
+    FarWorld fw(64, 400);
+    // effectiveCap = 0.8 * limit = half of what the view wants
+    fw.sink.instanceLimitForTests = full * 5 / 8;
+    const uint64_t cap            = fw.far().effectiveCap();
+    ASSERT_LT(cap, full);
+    ASSERT_TRUE(fw.complete(kSquareCam)) << "completeView must not wait for refused nodes";
+    EXPECT_LE(fw.far().stats().residentInstances, cap);
+    EXPECT_GT(fw.far().stats().capLimited, 0u);
+    EXPECT_FALSE(fw.far().installedNodes().empty());
+    Vec3 cam = kSquareCam;
+    for (int frame = 0; frame < 20; ++frame)
+    {
+        cam += Vec3(15, 0, -9);
+        fw.update(cam);
+        ASSERT_LE(fw.far().stats().residentInstances, cap) << "frame " << frame;
+        for (const auto& [c, n] : coverage(fw.far())) ASSERT_EQ(n, 1) << "chunk " << c.first << " " << c.second;
+    }
+}
+
 // completeView's deadline: nothing is waited for after it (false, the far nodes incomplete); without one every desired
 // node is installed. Held jobs: the build cannot finish before the latch opens
 TEST(FarSelection, CompleteWithinDeadline)

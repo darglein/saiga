@@ -136,7 +136,9 @@ class SAIGA_ENGINE_API FarContentSystem
     // The desired nodes of the last update
     const std::vector<RegionId>& desiredNodes() const { return desired; }
     int pendingRequests() const { return int(pending.size()); }
-    // The resident instance cap (maxResidentInstances clamped to the sink's limit)
+    // The resident instance cap (maxResidentInstances clamped to 0.8 of the sink's limit: the rest is the margin of the
+    // other static sets and the far nodes' static parts). Every swap stays below it (a refused refinement keeps the
+    // coarser node, a refused new area stays empty)
     uint64_t effectiveCap() const;
     // The instances of a node as an install would give them now (the base from the cache, else built synchronously):
     // per set region its instances (the sets of a node in install order)
@@ -212,6 +214,10 @@ class SAIGA_ENGINE_API FarContentSystem
     Stats statistics;
     uint64_t requestCounter = 0;
     bool sentParameters = false, reserved = false, loggedCap = false;
+    // The desired nodes the last swap refused at the cap, and the resident count of the first refusal (0: none; the
+    // selection refines no further while the count is not below it)
+    std::set<RegionId> capSkipped;
+    uint64_t capRefusedAt = 0;
     Vulkan::FarRenderParameters lastParameters;
     // keptCount per (space, version, slot) at the levels 0..kMaxFarLevels; the slots' meshes per (space, slot, mesh
     // slot); both cleared by dropAll

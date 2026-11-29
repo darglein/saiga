@@ -108,7 +108,9 @@ void FarContentSystem::dropAll()
     for (const auto& kv : nodes) ids.push_back(kv.first);
     for (const RegionId& id : ids) removeNode(id);
     desired.clear();
-    haveSpace = false;
+    capSkipped.clear();
+    capRefusedAt = 0;
+    haveSpace    = false;
     keptCache.clear();
     meshCache.clear();
 }
@@ -165,9 +167,11 @@ std::vector<RegionId> FarContentSystem::select(SpaceId s, const Vec3& camera) co
         resident += n.instances;
         for (int l = id.level + 1; l <= top; ++l) refined.insert(ancestorOf(id, l));
     }
-    const bool capped                          = resident > effectiveCap();
-    const int32_t size                         = t.sizeChunks;
-    const double h                             = config.hysteresis;
+    // At the cap, or a refinement was refused at this resident count (swap): no node is refined further (a removal
+    // lowers the count and lets the selection try again)
+    const bool capped  = resident > effectiveCap() || (capRefusedAt > 0 && resident >= capRefusedAt);
+    const int32_t size = t.sizeChunks;
+    const double h     = config.hysteresis;
     std::function<void(const RegionId&)> visit = [&](const RegionId& n)
     {
         const double dh = nodeDistance(n, camera);
@@ -689,6 +693,41 @@ void FarContentSystem::swap(bool complete)
         return c;
     };
     auto allowed = [&](size_t c) { return complete || !any || c <= budget; };
+    // The resident cap (H6): a swap that adds instances must stay below effectiveCap (the sink's device limit), else
+    // the replaced node stays (a refinement) or the area stays empty (a new area, nearest first); a refused desired
+    // node counts as done for allInstalled. The instances of a built node: its base's tier-1 instances (the static
+    // parts are in the cap's margin)
+    uint64_t resident = 0;
+    for (const auto& kv : nodes) resident += kv.second.instances;
+    const uint64_t cap = effectiveCap();
+    capSkipped.clear();
+    auto builtInstances = [&](const std::vector<RegionId>& ids)
+    {
+        uint64_t c = 0;
+        for (const RegionId& id : ids) c += built.at(id).base->instances.size();
+        return c;
+    };
+    auto fits = [&](uint64_t removed, uint64_t added, const std::vector<RegionId>& ids)
+    {
+        if (added <= removed || resident - removed + added <= cap) return true;
+        for (const RegionId& id : ids) capSkipped.insert(id);
+        statistics.capLimited++;
+        if (capRefusedAt == 0 || resident < capRefusedAt) capRefusedAt = std::max<uint64_t>(resident, 1);
+        if (!loggedCap)
+        {
+            loggedCap = true;
+            SAIGA_LOG("far", "far content: %llu resident instances, a swap to %llu would pass the cap %llu",
+                      static_cast<unsigned long long>(resident),
+                      static_cast<unsigned long long>(resident - removed + added),
+                      static_cast<unsigned long long>(cap));
+        }
+        return false;
+    };
+    auto installedInstances = [&](const RegionId& id)
+    {
+        auto it = nodes.find(id);
+        return it == nodes.end() ? uint64_t(0) : it->second.instances;
+    };
     auto consume = [&](size_t c)
     {
         any = true;
@@ -719,10 +758,13 @@ void FarContentSystem::swap(bool complete)
         }
         const size_t c = cost(inner);
         if (!allowed(c)) continue;
+        if (!fits(installedInstances(x), builtInstances(inner), inner)) continue;
+        resident -= installedInstances(x);
         removeNode(x);
         for (const RegionId& d : inner)
         {
             install(d, built.at(d));
+            resident += installedInstances(d);
             built.erase(d);
         }
         consume(c);
@@ -742,16 +784,19 @@ void FarContentSystem::swap(bool complete)
         if (!rebuild && hasInstalledAncestor(d)) continue;
         const size_t c = cost({d});
         if (!allowed(c)) continue;
+        std::vector<RegionId> covered;
         if (rebuild)
-            removeNode(d);
+            covered.push_back(d);
         else
-        {
-            std::vector<RegionId> covered;
             for (const auto& kv : nodes)
                 if (insideNode(kv.first, d)) covered.push_back(kv.first);
-            for (const RegionId& x : covered) removeNode(x);
-        }
+        uint64_t removed = 0;
+        for (const RegionId& x : covered) removed += installedInstances(x);
+        if (!fits(removed, builtInstances({d}), {d})) continue;
+        for (const RegionId& x : covered) removeNode(x);
+        resident -= removed;
         install(d, b->second);
+        resident += installedInstances(d);
         built.erase(d);
         consume(c);
     }
@@ -766,7 +811,7 @@ bool FarContentSystem::allInstalled() const
     for (const RegionId& d : desired)
     {
         auto it = nodes.find(d);
-        if (it == nodes.end() || it->second.stale) return false;
+        if ((it == nodes.end() || it->second.stale) && !capSkipped.count(d)) return false;
     }
     return true;
 }
@@ -788,21 +833,13 @@ void FarContentSystem::update(SpaceId s, const Vec3& camera, bool complete)
     }
     drainPool();
     drainResnaps(complete);
-    desired = select(s, camera);
     {
+        // A removal below the refused count lets the selection refine again
         uint64_t resident = 0;
         for (const auto& kv : nodes) resident += kv.second.instances;
-        if (resident > effectiveCap())
-        {
-            statistics.capLimited++;
-            if (!loggedCap)
-            {
-                loggedCap = true;
-                SAIGA_LOG("far", "far content: %llu resident instances reach the cap %llu (nodes are not refined)",
-                          static_cast<unsigned long long>(resident), static_cast<unsigned long long>(effectiveCap()));
-            }
-        }
+        if (capRefusedAt > 0 && resident < capRefusedAt) capRefusedAt = 0;
     }
+    desired = select(s, camera);
     const std::set<RegionId> desiredSet(desired.begin(), desired.end());
     // Requests of nodes no longer desired are cancelled
     std::vector<RegionId> stalePending;
