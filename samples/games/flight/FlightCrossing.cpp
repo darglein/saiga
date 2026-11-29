@@ -259,9 +259,12 @@ void FlightCrossing::finish(EngineApp& app)
               << ", drawn impostors median " << far["drawn_impostors"]["median"].number_value() << "\n";
     if (!complete) std::cout << "Benchmark error: not every measured frame was sampled" << std::endl;
     if (sizeChanged) std::cout << "Benchmark error: the rendered size changed during the run" << std::endl;
-    if (stalls > 0) std::cout << "Benchmark error: " << stalls << " streaming stalls" << std::endl;
+    // The measured frames' stalls (S27 review: the gate counted the warm-up's too)
+    const uint64_t measuredStalls = stalls - stallsAtStart;
+    if (measuredStalls > 0)
+        std::cout << "Benchmark error: " << measuredStalls << " streaming stalls in the measured frames" << std::endl;
     std::cout << (written ? "Benchmark result: " + file : "Benchmark error: could not write " + file) << std::endl;
-    passed = written && complete && !sizeChanged && stalls == 0;
+    passed = written && complete && !sizeChanged && measuredStalls == 0;
     app.quit(passed ? 0 : 1);
 }
 
