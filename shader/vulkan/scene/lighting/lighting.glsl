@@ -205,7 +205,7 @@ vec3 shadeSurfaceView(SurfaceInput s, out int cascade)
         vec3 v      = normalize(-s.relPos);
         float rough = pbrRoughness(s.roughness);
         float NoV   = max(dot(s.n, v), 1e-4);
-        vec2 lut    = texture(brdfLut, vec2(NoV, rough)).rg;
+        vec2 lut    = textureLod(brdfLut, vec2(NoV, rough), 0.0).rg;  // one mip (S27f: no implicit LOD)
         VertexLight vl = surfaceVertexLight(s.relPos);
         fog            = vl.fog;
         if (lighting.mode.y == 0u)

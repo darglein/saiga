@@ -5,6 +5,7 @@
  * See LICENSE file for more information.
  */
 #extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_demote_to_helper_invocation : require
 
 // The impostor LOD of RenderScene (S27c, docs/engine_design.md §10.4, H13): the camera ray through the card point in mesh
 // space, the reconstructed surface of the three frames (impostorReconstruct: albedo, coverage, object-space normal,
@@ -53,25 +54,29 @@ vec3 frameTint(uint k)
 
 void main()
 {
-    MeshRecord m = meshes[inMesh];
+    uint mi = inMesh;
     float scale  = max(inOriginScale.w, 1e-20);
     // The camera (the origin) and the ray in mesh space
     vec3 o = rotateQuatInverse(inRotation, -inOriginScale.xyz) / scale;
     vec3 w = rotateQuatInverse(inRotation, normalize(inCardPos));
     ImpostorSurface s;
-    if (!impostorReconstruct(m, o, w, inFrames, inWeights, inViewObject, s)) discard;
+    if (!impostorReconstruct(mi, o, w, inFrames, inWeights, inViewObject, s)) discard;
     // The coverage sharpened to about one pixel around the alpha test (alpha to coverage; as the foliage's cards): the
     // frames' blend is translucent where they disagree
     float a = clamp((s.coverage - 0.5) / max(fwidth(s.coverage), 1e-4) + 0.5, 0.0, 1.0);
     if (a <= 0.0 || (lighting.camera.w < 1.5 && s.coverage < 0.5)) discard;
+    // S27f: the last derivative is above; helper and demoted lanes (discard is a demote) stop here instead of shading.
+    // Every later sample takes an explicit LOD, except the shadow comparisons, whose textures have one mip and equal
+    // min / mag filters (their implicit LOD cannot change the result)
+    if (helperInvocationEXT()) return;
 
     vec3 p        = inOriginScale.xyz + rotateQuat(inRotation, (o + s.t * w) * scale);
     vec4 clip     = pc.viewProj * vec4(p, 1.0);
     gl_FragDepth  = min(clip.z / clip.w, gl_FragCoord.z);
 
-    Material mat    = materials[m.material];
+    Material mat    = materials[meshes[mi].material];
     vec3 n          = normalize(rotateQuat(inRotation, s.normal));
-    vec3 albedo     = impostorFoliage(m) ? prototypeAlbedo(s.albedo) : s.albedo;
+    vec3 albedo     = impostorFoliage(mi) ? prototypeAlbedo(s.albedo) : s.albedo;
     SurfaceInput si = surfaceInput(albedo, n, p);
     si.roughness    = s.material.x;
     si.metalness    = s.material.y;

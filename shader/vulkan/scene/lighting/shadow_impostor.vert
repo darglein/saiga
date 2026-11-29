@@ -48,17 +48,17 @@ void main()
 #else
     ImpostorInstance inst = impostorInstance(compacted[gl_InstanceIndex], pc.alpha, true);
 #endif
-    MeshRecord m = meshes[inst.mesh];
+    uint mi = inst.mesh;
     vec3 viewObject;
 #ifdef ATLAS_DEPTH
-    vec3 p = impostorCard(m, inst, pc.light.xyz, false, vec3(0.0), inPosition.xy, viewObject);
+    vec3 p = impostorCard(mi, inst, pc.light.xyz, false, vec3(0.0), inPosition.xy, viewObject);
 #else
-    vec3 p = impostorCard(m, inst, vec3(0.0), true, normalize(lighting.shadowFitLight.xyz), inPosition.xy,
+    vec3 p = impostorCard(mi, inst, vec3(0.0), true, normalize(lighting.shadowFitLight.xyz), inPosition.xy,
                           viewObject);
 #endif
     uvec3 frames;
     vec3 weights;
-    impostorFrames(m, viewObject, frames, weights);
+    impostorFrames(mi, viewObject, frames, weights);
     outCardPos     = p;
     outMesh        = inst.mesh;
     outRotation    = inst.rotation;
@@ -66,8 +66,12 @@ void main()
     outFrames      = frames;
     outWeights     = weights;
     outViewObject  = viewObject;
-    gl_Position    = pc.viewProj * vec4(p, 1.0);
-#ifndef ATLAS_DEPTH
+#ifdef ATLAS_DEPTH
+    gl_Position = pc.viewProj * vec4(p, 1.0);
+#else
+    // S27f: the card moved towards the light by the fragment shader's bias, so the reconstructed depth (never in front
+    // of the card) is >= the card's: the fragment shader declares depth_greater and keeps early depth
+    gl_Position   = pc.viewProj * vec4(p - normalize(lighting.shadowFitLight.xyz) * pc.bias, 1.0);
     gl_Position.z = max(gl_Position.z, 0.0);
 #endif
 }

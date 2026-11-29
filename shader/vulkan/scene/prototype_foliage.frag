@@ -5,6 +5,7 @@
  * See LICENSE file for more information.
  */
 #extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_demote_to_helper_invocation : require
 
 // The PrototypeFoliage pipeline class of RenderScene (S19a): the prototype's foliage.frag with the lighting block. The
 // opaque parts (layer < 0) and the alpha tested leaf cards (alpha to coverage with MSAA, the alpha cutoff of the
@@ -75,6 +76,9 @@ void main()
         alpha = foliageCoverage(foliage, inUvLayer, lighting.foliageParams.x);
         if (alpha <= 0.0 || (lighting.camera.w < 1.5 && alpha < 0.5)) discard;
     }
+    // S27f: helper and demoted lanes stop after the last derivative (later samples: an explicit LOD, or one mip with
+    // equal min / mag filters, see impostor.frag)
+    if (helperInvocationEXT()) return;
 
     vec3 N = normalize(inNormal);
     bool card       = inUvLayer.z >= 0.0;

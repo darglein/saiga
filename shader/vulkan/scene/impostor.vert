@@ -44,12 +44,12 @@ layout(location = 6) flat out vec3 outViewObject;
 void main()
 {
     ImpostorInstance inst = impostorInstance(compacted[gl_InstanceIndex], pc.alpha, true);
-    MeshRecord m          = meshes[inst.mesh];
+    uint mi = inst.mesh;
     vec3 viewObject;
-    vec3 p = impostorCard(m, inst, vec3(0.0), false, vec3(0.0), inPosition.xy, viewObject);
+    vec3 p = impostorCard(mi, inst, vec3(0.0), false, vec3(0.0), inPosition.xy, viewObject);
     uvec3 frames;
     vec3 weights;
-    impostorFrames(m, viewObject, frames, weights);
+    impostorFrames(mi, viewObject, frames, weights);
     outCardPos     = p;
     outMesh        = inst.mesh;
     outRotation    = inst.rotation;

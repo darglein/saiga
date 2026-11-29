@@ -815,13 +815,16 @@ uint32_t SceneCulling::recordPrepass(vk::CommandBuffer cmd, uint32_t frameIndex,
            drawClass(cmd, frameIndex, 2, DrawVariant::Prepass, 1, camera);
 }
 
-uint32_t SceneCulling::recordDraw(vk::CommandBuffer cmd, uint32_t frameIndex, const SceneCamera& camera, bool prepass)
+uint32_t SceneCulling::recordDraw(vk::CommandBuffer cmd, uint32_t frameIndex, const SceneCamera& camera, bool prepass,
+                                  bool impostors)
 {
     Frame& f = frames[frameIndex];
     if (!f.culled) return 0;
     uint32_t calls = 0;
     for (int c = 0; c < pipelineClassCount; ++c)
     {
+        // S27f: the geometry classes or the impostor classes (drawn last; RenderScene times them apart)
+        if ((c == impostorOctahedralClass || c == impostorBillboardClass) != impostors) continue;
         // The prototype foliage reads the foliage texture (binding 1, written only with it): not drawn without it (a
         // frame with such instances asserts in RenderScene with SAIGA_ASSERTS). Only the draw is skipped: the GPU
         // culling still processes those instances, and its statistics (instancesPerLod, the tracked meshes) count them

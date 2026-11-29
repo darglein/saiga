@@ -101,8 +101,9 @@ class SAIGA_VULKAN_API SceneCulling
     uint32_t recordPrepass(vk::CommandBuffer cmd, uint32_t frameIndex, const SceneCamera& camera);
     // Inside the scene pass, from the frame's snapshot (not the mesh pool: the render callback may have changed it);
     // prepass: the opaque classes were drawn in the pre-pass (EQUAL, no depth write); returns the number of indirect
-    // draw calls
-    uint32_t recordDraw(vk::CommandBuffer cmd, uint32_t frameIndex, const SceneCamera& camera, bool prepass);
+    // draw calls. S27f: impostors false draws the geometry classes, true the impostor classes (drawn after them)
+    uint32_t recordDraw(vk::CommandBuffer cmd, uint32_t frameIndex, const SceneCamera& camera, bool prepass,
+                        bool impostors);
     // S36a2: inside a cascade's depth pass, the casters of view (1..) with the classes' shadow pipelines (a class
     // without an entry casts nothing; the PrototypeFoliage class only with the foliage texture); returns the number of
     // indirect draw calls

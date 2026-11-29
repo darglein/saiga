@@ -15,6 +15,9 @@
 #ifndef SHADOWS_GLSL
 #define SHADOWS_GLSL
 
+// The vertex stage takes explicit zero gradients. A fragment shader keeps the implicit form: textureGrad halved the PCF's
+// rate on NVIDIA (S27f, scene.terrain 0.65 -> 1.31 ms). The cascades have one mip and equal min / mag filters, so the
+// implicit LOD (also after helper lanes ended, S27f's helper early-outs) cannot change the result
 #ifdef SHADOWS_VERTEX
 #    define SHADOW_COMPARE(s, c) textureGrad(s, c, vec2(0.0), vec2(0.0))
 #else
