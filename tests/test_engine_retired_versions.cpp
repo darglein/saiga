@@ -483,6 +483,28 @@ TEST(Retirement, LoadWithoutCodeUsesStoredBases)
     EXPECT_EQ(g_retiredCalls.load(), calls);
 }
 
+// Regression (CodeRabbit, S27d round 3): a far base built before a retired chunk's stored base arrived (a version this
+// build cannot generate, no received far base) kept its empty band under the same key; the key now includes the
+// presence of such stored bases
+TEST(Retirement, FarKeyFollowsLocalStoredBases)
+{
+    World d(setupOf(kNoCodeBuild, true));
+    ASSERT_TRUE(d.tryLoad(convertedSave()).ok());
+    const SpaceGeneration& g     = d.generation().space(0);
+    const uint64_t farHash       = d.generators().find(g.generatorId)->farHash;
+    const ChunkId c              = recordedChunks()[0];
+    const RegionId node          = farNodeOf(c, 1);
+    const auto runs              = farVersionRuns(d, node);
+    const uint64_t with          = FarBaseBuilder::key(g, node, runs, farHash);
+    const StoredBases::Map saved = d.storedBases().all();
+    StoredBases::Map less        = saved;
+    less.erase(c);
+    d.storedBasesForUpdate().replace(less);
+    EXPECT_NE(FarBaseBuilder::key(g, node, runs, farHash), with);
+    d.storedBasesForUpdate().replace(saved);
+    EXPECT_EQ(FarBaseBuilder::key(g, node, runs, farHash), with);
+}
+
 TEST(Retirement, ReadersUseStoredBase)
 {
     World d(setupOf(kNoCodeBuild, true));

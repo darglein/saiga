@@ -36,6 +36,28 @@ uint64_t FarBaseBuilder::key(const SpaceGeneration& space, const RegionId& node,
         h.addU32(r.length);
     }
     h.addU64(farHash);
+    // The local stored bases of retired chunks this build cannot generate and without a received base: their bands
+    // come only from those bases (CodeRabbit round 3: a base built before a client's chunk snapshot brought one kept
+    // the empty band under the same key)
+    bool uncallable = false;
+    for (const VersionRun& r : runs)
+        uncallable = uncallable || (space.retirement.retired(r.version) && !space.retirement.callable(r.version));
+    if (uncallable && space.storedBases)
+    {
+        const FarNodeChunks n = farNodeChunks(node, space.settings.sizeChunks);
+        int32_t index         = 0;
+        for (const VersionRun& r : runs)
+            for (uint32_t i = 0; i < r.length; ++i, ++index)
+            {
+                if (!space.retirement.retired(r.version) || space.retirement.callable(r.version)) continue;
+                if (retired && retired->count(index)) continue;
+                ChunkId c;
+                c.space = node.space;
+                c.x     = n.x0 + index % n.nx;
+                c.z     = n.z0 + index / n.nx;
+                h.addI32(index).addU8(space.storedBases->hasVersion(c, r.version) ? 1 : 0);
+            }
+    }
     if (retired && !retired->empty())
     {
         h.addU32(uint32_t(retired->size()));
@@ -114,9 +136,8 @@ FarBaseBuilder::Block FarBaseBuilder::buildBlock(const SpaceGeneration& space, c
             {
                 if (retired)
                     if (auto it = retired->find(bc.index); it != retired->end()) stored = &it->second;
-                if (!stored && space.storedBases && space.storedBases->placement(c, v, storedPlacement) &&
-                    storedPlacement.pinnedVersion == space.pinned)
-                    stored = &storedPlacement.instances;
+                // (the plan checked as generatePlacement does; CodeRabbit round 3)
+                if (!stored && storedPlacementOf(space, c, v, storedPlacement)) stored = &storedPlacement.instances;
             }
             for (uint32_t s = 0; s < slots; ++s)
             {

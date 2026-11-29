@@ -27,6 +27,13 @@ bool StoredBases::has(const ChunkId& chunk) const
     return byChunk.count(chunk) != 0;
 }
 
+bool StoredBases::hasVersion(const ChunkId& chunk, uint16_t version) const
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    auto it = byChunk.find(chunk);
+    return it != byChunk.end() && it->second.version == version;
+}
+
 bool StoredBases::placement(const ChunkId& chunk, uint16_t version, ChunkPlacement& out) const
 {
     std::shared_ptr<const std::vector<uint8_t>> frame;

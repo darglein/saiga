@@ -50,6 +50,8 @@ class SAIGA_ENGINE_API StoredBases
     // The chunk's entry (none: no stored base)
     std::optional<StoredBase> find(const ChunkId& chunk) const;
     bool has(const ChunkId& chunk) const;
+    // The current entry of the chunk is at the version
+    bool hasVersion(const ChunkId& chunk, uint16_t version) const;
     // The decoded placement of the chunk at the version (false: none stored at that version; also a superseded entry,
     // see set). A stored frame was validated when it entered (load, conversion, snapshot): a frame that does not decode
     // stops the program

@@ -221,6 +221,10 @@ class SAIGA_ENGINE_API GenerationPipeline
 SAIGA_ENGINE_API ChunkInputs chunkInputsOf(const SpaceGeneration& space);
 SAIGA_ENGINE_API std::vector<StampRecord> computeStampList(const SpaceGeneration& space, ChunkId chunk);
 SAIGA_ENGINE_API std::vector<StaticPart> computeStaticList(const SpaceGeneration& space, ChunkId chunk);
+// S27d: the chunk's stored base of the version if it belongs to the space: its pin and its plan (the stamps and statics
+// hashes, the plan's inputs of a placement); false: none (generatePlacement, FarBaseBuilder)
+SAIGA_ENGINE_API bool storedPlacementOf(const SpaceGeneration& space, ChunkId chunk, uint16_t placementVersion,
+                                        ChunkPlacement& out);
 // inJob: the pool form of the cache (waits for a running generation of the same key; S24)
 SAIGA_ENGINE_API std::shared_ptr<const ChunkBase> generateBase(ContentCache& cache, const SpaceGeneration& space,
                                                                ChunkId chunk, bool inJob = false);

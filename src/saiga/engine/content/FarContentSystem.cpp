@@ -667,6 +667,31 @@ void FarContentSystem::recordChanged(const ChunkId& chunk)
     }
 }
 
+void FarContentSystem::storedBaseChanged(const ChunkId& chunk)
+{
+    if (!haveSpace || chunk.space != space || !sink) return;
+    const SpaceGeneration& g = w.generation().space(space);
+    const uint64_t farHash   = w.generators().find(g.generatorId)->farHash;
+    const int top            = w.spaceTemplate(space).farLevels;
+    for (int level = 0; level <= top; ++level)
+    {
+        const RegionId id = farNodeOf(chunk, level);
+        std::vector<VersionRun> runs;
+        if (!runsOf(id, runs)) continue;
+        const uint64_t key = FarBaseBuilder::key(g, id, runs, farHash, retiredBasesOf(id).get());
+        auto p             = pending.find(id);
+        if (p != pending.end() && p->second.key != key) cancelPending(id);
+        auto b = built.find(id);
+        if (b != built.end() && b->second.base->key != key) built.erase(b);
+        auto n = nodes.find(id);
+        if (n != nodes.end() && n->second.base->key != key && !n->second.stale)
+        {
+            statistics.rebuilds++;
+            n->second.stale = true;
+        }
+    }
+}
+
 void FarContentSystem::summaryChanged(const RegionId& node, const std::vector<int32_t>& chunks)
 {
     if (!haveSpace || node.space != space || !sink) return;

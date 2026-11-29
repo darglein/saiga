@@ -115,6 +115,9 @@ class SAIGA_ENGINE_API FarContentSystem
     // World::onRecordChanged: another version marks the nodes containing the chunk for a rebuild, tombstones are
     // diffed at once
     void recordChanged(const ChunkId& chunk);
+    // A stored base of the chunk was set (a client's chunk snapshot): the nodes whose far key changed with it (a
+    // retired chunk this build cannot generate, without a received base) are rebuilt (CodeRabbit, S27d round 3)
+    void storedBaseChanged(const ChunkId& chunk);
     // World::onTerrainChanged: the re-snap queue of the installed nodes
     void terrainChanged(SpaceId space, const SampleRect& box);
     // S27b: the received summary of a node changed (ClientRegionSync; the indices of the chunks whose state changed):

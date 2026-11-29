@@ -7,6 +7,7 @@
 #include "saiga/engine/net/ClientChunkSync.h"
 
 #include "saiga/engine/content/ChunkRecords.h"
+#include "saiga/engine/content/FarContentSystem.h"
 #include "saiga/engine/content/GenerationPipeline.h"
 #include "saiga/engine/content/StoredBaseCodec.h"
 #include "saiga/engine/content/StoredBases.h"
@@ -447,6 +448,7 @@ void ClientChunkSync::onSnapshot(uint8_t from, const uint8_t* data, size_t size)
     {
         if (!w.storedBases().has(c)) statistics.basesReceived++;
         w.storedBasesForUpdate().set(c, std::move(base));
+        w.farContentForUpdate().storedBaseChanged(c);
     }
     if (m.hasRecord)
         records.set(c, m.placementVersion, std::move(m.keys));
