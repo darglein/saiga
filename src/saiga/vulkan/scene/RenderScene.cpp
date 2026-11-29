@@ -1891,6 +1891,9 @@ void RenderScene::frameShadows(const SceneCamera& camera, bool enclosed, SceneLi
     }
     block.shadowParams =
         vec4(float(count), p.depthBiasTexels, p.normalOffsetTexels, lightingSet->linearShadowFilter() ? 1 : 0);
+    // The fitted light: the impostor casters face it (the exact light would turn their cards every frame)
+    const Vec3 fl        = cascades->fittedLight();
+    block.shadowFitLight = vec4(float(fl(0)), float(fl(1)), float(fl(2)), 0);
 }
 
 const std::vector<FrameLightInfo>& RenderScene::frameLights() const

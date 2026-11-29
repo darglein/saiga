@@ -126,6 +126,7 @@ struct LightingDoc
         v("cascadeInterval", p.cascadeInterval);
         v("depthBiasTexels", p.depthBiasTexels);
         v("slopeBias", p.slopeBias);
+        v("shadowLightStepDeg", p.shadowLightStepDeg);
         v("normalOffsetTexels", p.normalOffsetTexels);
         v("cascadeBlend", p.cascadeBlend);
         v("shadowLodBias", p.shadowLodBias);

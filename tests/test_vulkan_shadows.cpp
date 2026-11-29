@@ -552,12 +552,15 @@ TEST(CascadesFit, StaticViewKeepsLayout)
 
 // Regression (S36a2 review, finding 13): the light basis followed every small move of the light, so with a moving sun
 // (the flight demo's day in 10 minutes: about 0.01 degrees per frame) the texel grid rotated in every frame and every
-// shadow edge crawled. The cascades' light moves in steps of kLightStepDeg: over 12 frames at 0.01 degrees per frame
-// (static camera) the basis changes at most twice and stays within a step of the light; golden mode follows the light
+// shadow edge crawled. The cascades' light moves in steps of shadowLightStepDeg: at 0.05 degrees, over 12 frames at
+// 0.01 degrees per frame (static camera) the basis changes at most twice and stays within a step of the light; at the
+// default 1 degree (S27: 0.05 degree steps still shimmered in the far cascades) not at all; golden mode follows the
+// light
 TEST(CascadesFit, SlowLightMovesInSteps)
 {
     LightingParameters p;
-    p.sunShadows = true;
+    p.sunShadows         = true;
+    p.shadowLightStepDeg = 0.05f;
     CascadedShadows cs;
     Vec3 axis    = Vec3::Zero();
     int changes  = 0;
@@ -574,11 +577,22 @@ TEST(CascadesFit, SlowLightMovesInSteps)
         if (f > 1 && (x - axis).norm() > 0) changes++;
         axis = x;
         EXPECT_LE(std::acos(std::min(1.0, cs.fittedLight().dot(light))) * 180 / kPi,
-                  CascadedShadows::kLightStepDeg + 1e-9)
+                  double(p.shadowLightStepDeg) + 1e-9)
             << f;
     }
     EXPECT_GE(changes, 1);
     EXPECT_LE(changes, 2);
+    {
+        // The default step: 0.12 degrees of movement keep the fit
+        LightingParameters d;
+        d.sunShadows = true;
+        CascadedShadows one;
+        one.fit(cameraInput(Vec3(0, 30, 0), Vec3(0.2, -0.3, -1), lightAt(1).normalized(), 1), d, false);
+        const Vec3 first = one.fittedLight();
+        for (int f = 2; f <= 12; ++f)
+            one.fit(cameraInput(Vec3(0, 30, 0), Vec3(0.2, -0.3, -1), lightAt(f).normalized(), uint64_t(f)), d, false);
+        EXPECT_EQ(one.fittedLight(), first);
+    }
     p.forceFullUpdates = true;
     cs.fit(cameraInput(Vec3(0, 30, 0), Vec3(0.2, -0.3, -1), lightAt(13), 13), p, false);
     EXPECT_LT((cs.fittedLight() - lightAt(13).normalized()).norm(), 1e-12) << "golden mode: the exact light";

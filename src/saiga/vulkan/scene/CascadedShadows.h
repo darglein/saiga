@@ -124,10 +124,10 @@ class SAIGA_VULKAN_API CascadedShadows
         return 2 * edgeMarginTexels(p) / double(std::max(resolution, 1));
     }
     static double blendBand(const LightingParameters& p, int resolution);
-    // The shadow light's direction the cascades are fitted to moves in steps of this angle (S36a2 review, finding 13:
-    // the light basis refit to every small move of a moving sun rotated the texel grid in every frame, and every shadow
-    // edge crawled); golden mode (forceFullUpdates) uses the exact light
-    static constexpr double kLightStepDeg = 0.05;
+    // The shadow light's direction the cascades are fitted to moves in steps of LightingParameters::shadowLightStepDeg
+    // (S36a2 review, finding 13: the light basis refit to every small move of a moving sun rotated the texel grid in
+    // every frame, and every shadow edge crawled; S27 demo: 0.05 degree steps still shimmered in the far cascades' 2.5
+    // m texels, the default is 1 degree); golden mode (forceFullUpdates) uses the exact light
 
     // ---- CPU: the cascades of a frame
     // Fits the due cascades (none while frozen; every cascade on a parameter or count change) for the light; the
@@ -143,7 +143,7 @@ class SAIGA_VULKAN_API CascadedShadows
     mat4 matrix(int c, const Vec3& camera) const;
     // The camera the cascades were fitted to (frozen: the frozen camera)
     const CascadeInput& fittedCamera() const { return lastInput; }
-    // The light direction the cascades were fitted to (in steps of kLightStepDeg)
+    // The light direction the cascades were fitted to (in steps of LightingParameters::shadowLightStepDeg)
     const Vec3& fittedLight() const { return fitLight; }
 
     // ---- GPU

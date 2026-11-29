@@ -157,6 +157,9 @@ struct LightingParameters
     float shadowDistance               = 1500;          // m, the far end of the last cascade
     float splitLambda                  = 0.8f;          // the log / linear blend of the splits
     std::array<int, 4> cascadeInterval = {1, 1, 1, 2};  // frames between the updates of each cascade (the first 1)
+    // The cascades follow the shadow light in steps of this angle (degrees; 0: every frame). Each step re-rasterizes
+    // every caster, which shows as a shimmer of the far cascades' coarse texels; the shading uses the exact light
+    float shadowLightStepDeg    = 1.0f;
     float depthBiasTexels       = 1.0f;  // the receiver's constant bias along the light, in texels of its cascade
     float slopeBias             = 1.5f;  // the rasterizer's depthBiasSlopeFactor
     float normalOffsetTexels    = 1.0f;  // the receiver's offset along its normal, in texels of its cascade
@@ -439,8 +442,8 @@ struct HorizonStatistics
     float blend         = 1;
     uint64_t recomputes = 0, completed = 0, lastComplete = 0;
     // Maps in progress restarted by a terrain change (their rows would mix the old and the new terrain)
-    uint64_t restarts    = 0;
-    int levelAt10km      = 0;
+    uint64_t restarts = 0;
+    int levelAt10km   = 0;
     // The chain buffer and the maps; chainBytes: the chain's part
     uint64_t memoryBytes = 0;
     uint64_t chainBytes  = 0;

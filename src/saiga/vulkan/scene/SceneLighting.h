@@ -91,6 +91,9 @@ struct SceneLighting
     // x: the cascade count (0: no cascade shadows), y: the depth bias (texels), z: the normal offset (texels), w: 1 the
     // comparison sampler filters linearly (else nearest compares with manual bilinear weights)
     vec4 shadowParams = vec4(0, 1, 1, 1);
+    // xyz: towards the light the cascades were fitted to (CascadedShadows::fittedLight: the shadow light in steps of
+    // LightingParameters::shadowLightStepDeg; the impostor casters' card and depth), w: unused
+    vec4 shadowFitLight = vec4(0, 1, 0, 0);
     // S36a2: the horizon map (A6). Previous and front map: xy their corner relative to the camera (m), z 1 / texel (m),
     // w the layer (-1: none); horizonRef: x, y the previous and front map's reference height relative to the camera
     // (m), z the blend previous -> front, w the resolution; horizonParams: x 1 on, y tan(elevation) of the shadow
@@ -114,7 +117,7 @@ struct SceneLighting
     // the debug heat map's scale (lights per cluster at the top of the colour map)
     vec4 atlasParams = vec4(4096, 1, 1, 16);
 };
-static_assert(sizeof(SceneLighting) == 63 * 16, "SceneLighting of shader/vulkan/scene/lighting/scene_block.glsl");
+static_assert(sizeof(SceneLighting) == 64 * 16, "SceneLighting of shader/vulkan/scene/lighting/scene_block.glsl");
 
 }  // namespace Vulkan
 }  // namespace Saiga

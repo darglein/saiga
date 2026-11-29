@@ -1541,6 +1541,8 @@ void LightingTab::cascadesSection()
     if (ui.subSection("lighting/Cascades: Casters", "Casters", false) &&
         DebugUiStyle::beginProperties("##lighting cascade casters"))
     {
+        DebugUiStyle::property("light step");
+        changed = ImGui::SliderFloat("##shadow light step", &p.shadowLightStepDeg, 0, 5, "%.2f deg") || changed;
         DebugUiStyle::property("LOD bias (cascades 2-3)");
         changed = ImGui::SliderInt("##shadow lod bias", &p.shadowLodBias, 0, 3) || changed;
         DebugUiStyle::property("smallest (texels)");

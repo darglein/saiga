@@ -53,7 +53,8 @@ void main()
 #ifdef ATLAS_DEPTH
     vec3 p = impostorCard(m, inst, pc.light.xyz, false, vec3(0.0), inPosition.xy, viewObject);
 #else
-    vec3 p = impostorCard(m, inst, vec3(0.0), true, normalize(lighting.shadowLight.xyz), inPosition.xy, viewObject);
+    vec3 p = impostorCard(m, inst, vec3(0.0), true, normalize(lighting.shadowFitLight.xyz), inPosition.xy,
+                          viewObject);
 #endif
     uvec3 frames;
     vec3 weights;
