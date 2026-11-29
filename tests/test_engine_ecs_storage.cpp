@@ -65,6 +65,29 @@ struct Recorder
     }
 };
 
+// A component whose move assignment records has() of g_entity (what a resource released by the assignment would see)
+std::vector<bool> g_assignSaw;
+struct Releaser
+{
+    static constexpr const char* name = "StorageReleaser";
+    static constexpr ComponentId id   = ComponentId(kFirstGameComponent + 3);
+    static constexpr uint32_t version = 1;
+    int value                         = 0;
+    Releaser()                        = default;
+    Releaser(Releaser&& o) noexcept : value(o.value) {}
+    Releaser& operator=(Releaser&& o) noexcept
+    {
+        if (g_registry) g_assignSaw.push_back(g_registry->hasId(g_entity, id));
+        value = o.value;
+        return *this;
+    }
+    template <class V>
+    void visit(V& v)
+    {
+        v("value", value);
+    }
+};
+
 // ---- the test components of the reference model --------------------------------------------------------------------
 
 struct Health
@@ -221,6 +244,51 @@ TEST(EcsStorage, DestroyRunsDestructorsInIdOrder)
     EXPECT_EQ(g_seen[200], (std::vector<bool>{false, false, false, false}));
     EXPECT_TRUE(r.has<Recorder<0>>(other));
     EXPECT_TRUE(r.has<Recorder<3>>(other));
+}
+
+// remove<T> of a component that is not the pool's last: the membership is gone before the last component is moved over
+// it (CodeRabbit on S26b: the move assignment ran while has() was still true)
+TEST(EcsStorage, RemoveClearsMembershipBeforeTheMove)
+{
+    Registry r;
+    r.registerComponent<Releaser>();
+    const Entity a = r.create();
+    const Entity b = r.create();
+    r.add<Releaser>(a);
+    r.add<Releaser>(b);
+    r.get<Releaser>(a).value = 1;
+    r.get<Releaser>(b).value = 2;
+    g_assignSaw.clear();
+    g_registry = &r;
+    g_entity   = a;
+    r.remove<Releaser>(a);
+    g_registry = nullptr;
+    EXPECT_EQ(g_assignSaw, (std::vector<bool>{false}));
+    EXPECT_FALSE(r.has<Releaser>(a));
+    EXPECT_EQ(r.read<Releaser>(b).value, 2);
+}
+
+// ~Registry: every pool's memberships go first and every pool is alive while the components are destroyed (CodeRabbit
+// on S26b: the member destructors destroyed the pools one by one, and a destructor's has() read a destroyed pool)
+TEST(EcsStorage, RegistryDestructorKeepsThePoolsAlive)
+{
+    g_destroyed.clear();
+    g_seen.clear();
+    {
+        Registry r;
+        r.registerComponent<Recorder<0>>();
+        r.registerComponent<Recorder<3>>();
+        const Entity e = r.create();
+        r.add<Recorder<0>>(e);
+        r.add<Recorder<3>>(e);
+        r.get<Recorder<0>>(e).armed = r.get<Recorder<3>>(e).armed = true;
+        g_registry                                                = &r;
+        g_entity                                                  = e;
+    }
+    g_registry = nullptr;
+    EXPECT_EQ(g_destroyed, (std::vector<int>{1, 200}));
+    EXPECT_EQ(g_seen[1], (std::vector<bool>(4, false)));
+    EXPECT_EQ(g_seen[200], (std::vector<bool>(4, false)));
 }
 
 // The World's structural log of a destroy: Transform first, then the components in ascending ID order (not the order
@@ -554,7 +622,7 @@ TEST(EcsStorage, TransformChangesMatchFullScans)
             }
             // Reads never mark
             r.view<const Transform>().each([](Entity, const Transform&) {});
-            if (step == 20) r.markAllTransformsChanged();
+            if (step == 21) r.markAllTransformsChanged();  // a step that is not idle
         }
         std::string error;
         ASSERT_TRUE(r.checkDerivedState(&error)) << error;

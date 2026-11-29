@@ -361,8 +361,8 @@ struct Entity { uint32_t index = 0; uint32_t generation = 0; };   // {0, 0} is i
 ```
 
 - A stale handle is detected by the generation (`world.alive(e)`). Free slots are reused in FIFO order.
-- Per slot: generation, state (free / reserved / alive), flags (e.g. `Simulated`, §12.3; not component IDs), component
-  mask `std::array<uint64_t, 4>`.
+- Per slot: generation, state (free / reserved / alive), flags (e.g. `Simulated`, §12.3; not component IDs). No
+  component mask is stored (S26b): `entityMask(e)` is derived from the pools (§7.3).
 - `world.mask<A, B>()` builds a `ComponentMask`.
 
 ### 7.2 Components and IDs
@@ -431,7 +431,8 @@ struct Health
   (R-STATE-2).
 - `Transform` has ID 0, is present on every entity, and is stored in an array indexed by the entity index.
 - Per slot (S26b): generation, state, flags (8 bytes) and a separate hot state (alive bit + flags, 2 bytes) that views
-  read. No component mask is stored: `has`, `hasId` and `hasAll` ask the pools (one sparse lookup), `entityMask(e)` is
+  read. No component mask is stored: `has` and `hasId` ask the pool (one sparse lookup), `hasAll` one lookup per requested component other than
+  `Transform` (stopping at the first absent one), `entityMask(e)` is
   derived from the registered pools, and `destroy` removes the components of the registered pools that hold the entity
   in ascending ID order. Add and remove touch only the pool (the stored 32-byte mask was the whole gap to EnTT).
 
@@ -471,7 +472,8 @@ struct LocalTransform { Vec3 position = Vec3::Zero(); Quat rotation = Quat::Iden
   per-entity work per step (10^6 idle entities: 12.7 ms -> 0.011 ms). `read` does not mark. A `Transform&` is written
   in the step it was obtained in (a reference kept across a step end and written later is not marked);
   `Registry::checkDerivedState` compares the marks with a full scan and runs at the end of every step in asserts
-  builds, so such a write fails a test instead of hiding a change.
+  builds: it reports a changed flag in an unmarked block, so such a write fails a test unless another access of the same
+  step marked its block of 64 slots (the check covers blocks, not references; the rule stays).
 - The flags are members of `Transform` (no back pointers; `parallelEach` writes only its own entity). At the end of
   every step `World::step` shifts them (`changedLastStep = changedThisStep`, `changedThisStep = teleported = 0`),
   independent of any `RenderSink`. Readers: hierarchy (phase 6), spatial grid, extract (phase 8); all of them process
@@ -528,8 +530,9 @@ Health& w = world.get<Health>(e);          // write access
   run is reproducible. Reserved entities (§7.6) are skipped; in phases 2-5 entities without the `Simulated` flag are
   skipped (§12.3). S26b: a pool holds only alive entities, so a pooled view tests neither the slot state nor a mask; the
   walked pool's components are read page by page, every other one costs one sparse lookup (also the membership test),
-  the flags come from the hot state. Measured against EnTT 3.13.2 on the same workload: every Registry operation at
-  10^5 and 10^6 entities, in creation order and shuffled, at 0.4-1.0x EnTT's time (docs/stages/S26b).
+  the flags come from the hot state. Measured against EnTT 3.13.2 on the same workload: the eight benchmarked Registry
+  operations (create + adds, four views, random `get`, remove + re-add, destroy) at 10^5 and 10^6 entities, in
+  creation order and shuffled, at 0.27-0.89x EnTT's time (docs/stages/S26b).
 - `read`/`tryRead` return const references, `get`/`tryGet` mutable ones; for components other than `Transform` the
   difference documents intent; `get<Transform>` marks the change tracking (§7.4).
 - `parallelEach(fn, chunk = 256)` runs on the frame `JobPool` (§8.5) with fixed chunks of the candidate list (the
@@ -4635,7 +4638,7 @@ GitHub Actions; "local" = GPU checks with MCP.
 | S24 | Streaming (done) | Simulation radii, prefetch, results applied when ready (synchronous in `ScenarioWorld`), arrivals, `Simulated` tag, edits of non-resident or pending chunks (§12.3) | S23b, S22 | scenarios with streaming incl. the repeat and save/load variants; unit test with the asynchronous pool and a held result: an edit on a pending chunk survives when the result is applied, an edit on a non-resident chunk is in its modification state (CI); a headless run with the asynchronous pool and a player at 30 m/s has 0 streaming stalls (local); step time with 10^5 resident and 10^4 simulated entities and one player at 30 m/s within §17.10 (benchmark, local) |
 | S25 | World save directory | Chunk store with commits, entity unload/reload with group remapping, `onCatchUp`, space unloading, records of every resident chunk; players saved in the world-state file until S33; retiring generator versions moved to S27 (§9.6, §12.4, §15.1-§15.3) [exists] | S24, S11 | unload/reload scenario; the save directory survives a kill at any point of a commit, also with an unload between two commits (CI) |
 | S26 | World over the network | Handshake with schema hash (and the environment flag of `EnvironmentSetup::enabled`), the adoption of the host's pins, chunk interest, indexes and snapshots, modification sequence numbers with the client's queue and re-requests, live modifications per subscribed chunk over loopback (§13.2) [exists] | S24, S16 | host + client variant with streaming; a join with a different schema hash is rejected; a client that reloads a chunk while an edit is in flight ends with the host's heights (CI) |
-| S26b | ECS performance | Destroy by the set bits / registered pools, views without slot reads (dense position of the walked pool, sparse lookups, hot state), paged component storage, no stored component mask, block change tracking of Transforms (no per-entity work in an idle step), `SAIGA_ECS_BENCHMARK=full`; nothing visible changes (view order, structural log, saves, hash) [exists] | S26 | every Registry operation at most 1.1x EnTT at 10^5 and 10^6 entities, ordered and shuffled (local); idle `World::step` with 10^5 entities >= 5x faster; view order against a reference model, change lists against full scans (CI) |
+| S26b | ECS performance | Destroy by the set bits / registered pools, views without slot reads (dense position of the walked pool, sparse lookups, hot state), paged component storage, no stored component mask, block change tracking of Transforms (no per-entity work in an idle step), `SAIGA_ECS_BENCHMARK=full`; the view order, structural log, saves and hash are unchanged; two exceptions: `remove<T>`'s destructor (and its move assignment) sees `has<T>() == false`, and a writable `Transform&` is written in the step it was obtained in (§7.3, §7.4) [exists] | S26 | every Registry operation at most 1.1x EnTT at 10^5 and 10^6 entities, ordered and shuffled (local); idle `World::step` with 10^5 entities >= 5x faster; view order against a reference model, change lists against full scans (CI) |
 | S26c | Parallel system scheduler [planned] | Per-system access sets from the declared views, a deterministic schedule whose result equals the serial order (systems with disjoint writes run concurrently, commands applied in registration order); follow-ups of S26b with their own plans: groups (perfect SoA for a declared component set), direct storage (by entity index with membership bitsets), batch create/destroy | S26b | step results and hashes equal the serial schedule for every game's scenarios (CI); speed-up of a frame with independent systems (local) |
 | S27 | Far content | Retiring a generator version (stored bases of the affected chunks, §15.3; moved from S25), region quadtree with hierarchical placement, modification summaries in `save()` blobs and chunk messages (in chunk store records once S25 is done), relightable impostors, baking tool (§10.4), impostor shadow casters in the far cascades (the shadow pipeline table's impostor entry, S36a2); tech demo: the flight demo shows far content to the horizon over 32 km | S26, S23c | flight across 32 km at 200 m/s: p99 <= 1.5x median, no frame > 33 ms, 0 streaming stalls (local); far set equals the filtered full chunk incl. a site; a tombstoned area stays cleared at all levels; a region with mixed placement versions (CI); flight demo flight to the horizon reviewed (local) |
 | S28 | Physics core | Jolt required by the engine (CMake default, all engine CI jobs), `PhysicsWorld`, terrain and compound colliders, edit patches, bodies (recreated from components on load), `collisionAssets`, contacts (§7.9, §11); tech demo: the racing car on Jolt (vehicle constraint) | S24 | physics scenarios incl. the repeat and save/load variants; an edit on a chunk corner without a rebuild; Jolt's diagonal equals the terrain surface rule (CI); terraforming benchmark re-run with collider patches within §17.10 (local); `AGENTS.md` updated (`SAIGA_WITH_JOLT` default); the racing demo drives on Jolt (local) |

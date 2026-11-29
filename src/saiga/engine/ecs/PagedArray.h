@@ -46,7 +46,9 @@ class PagedArray
             if constexpr (std::is_trivially_default_constructible_v<T>)
                 p = std::make_unique<std::array<T, PageSize>>();  // value-initialized: zeroed
             else
-                p.reset(new std::array<T, PageSize>);  // the constructors only (no zeroing pass before them)
+                // The constructors only (no zeroing pass before them): a class type's default constructor must give
+                // every member a value (Slot and Transform use default member initializers)
+                p.reset(new std::array<T, PageSize>);
             pages.push_back(std::move(p));
         }
         T& e = (*pages[page])[count % PageSize];

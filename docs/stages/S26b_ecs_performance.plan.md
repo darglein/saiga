@@ -6,9 +6,10 @@ Status: implemented (plan review round 1, local review round 1 applied).
 
 The ECS hot paths (`src/saiga/engine/ecs/` and the World's per-step scans) are at least as fast as EnTT, the
 reference sparse-set ECS, for the named operations of the S07 benchmark, measured on the same machine with the same
-workload, and an idle `World::step` costs a fraction of today's. Nothing visible changes: the iteration order of views,
-the structural log, saves, the network format, `World::hash`, the committed goldens and content hashes and every
-existing test stay as they are.
+workload, and an idle `World::step` costs a fraction of today's. The iteration order of views, the structural log,
+saves, the network format, `World::hash`, the committed goldens and content hashes and every existing test stay as
+they are. Two differences are visible (Design changes): during `remove<T>` T's destructor and move assignment see
+`has<T>() == false`, and a writable `Transform&` must be written in the step it was obtained in.
 
 The ideas that go beyond EnTT by changing storage or adding APIs (direct storage, groups, batch operations, a parallel
 system scheduler) are follow-up stages with their own plans and a named consumer (see "Follow-up stages").
@@ -224,12 +225,15 @@ Found during the implementation (each measured with the local EnTT comparison be
   pools in ascending ID order. `Slot` shrank to 8 bytes. Semantics kept: in `destroy` a component leaves its pool
   before its destructor runs (the destructor sees `has() == false` for itself and every earlier component, as with the
   mask bits), and `clearForLoad` detaches every pool (`detachAll`) before it destroys any component
-  (`destroyDetached`), as the mask clear did; structural changes from a destructor assert during both passes. One
-  visible difference: during `remove<T>` / `removeById` T's own destructor now sees `has<T>() == false` (the mask bit
+  (`destroyDetached`), as the mask clear did, and so does `~Registry` (CodeRabbit: the member destructors destroyed the
+  pools one by one while `entityMask` reads every pool); structural changes from a destructor assert during both passes. One
+  visible difference: during `remove<T>` / `removeById` T's own destructor (and, CodeRabbit, the move assignment of the pool's last element into the gap) now sees
+  `has<T>() == false` (the mask bit
   was reset after the removal before; now consistent with `destroy`). The call sites that tested one bit of
   `entityMask` use `hasId` / `hasAll`.
 - **Paged component storage** (not in the plan): `ComponentPool<T>` keeps its components in pages of 1024 elements
-  (an array of T in a union, constructed in place). `std::vector` growth moved every component and touched twice the memory; add was 1.6x EnTT
+  (aligned raw storage, each T constructed in place in its own slot; views index a page's bytes, no T* arithmetic
+  across separately constructed objects; a page stays allocated after a load replacement, as the vector kept its capacity). `std::vector` growth moved every component and touched twice the memory; add was 1.6x EnTT
   because of it. Views walk the driving pool page by page (contiguous inside a page), so single-component views stay
   faster than EnTT. References now survive pool growth (they still end at a removal, R-STATE-2).
 - **Hot state**: 16 bits (alive bit 0x100 + the 8 flag bits: saves keep any flag byte, so bit 7 cannot be reserved) in a

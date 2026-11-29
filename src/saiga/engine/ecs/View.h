@@ -146,8 +146,9 @@ class View
             if constexpr (!isTransform)
                 if (driven)
                 {
-                    pageBase  = &pool->atDense(uint32_t(first));
-                    pageFirst = first;
+                    // The page's first index: the chunk start may lie inside the page
+                    pageBytes = pool->pageBytesOf(uint32_t(first));
+                    pageFirst = first & ~size_t(PoolBase::kDataPageSize - 1);
                 }
         }
         // index: the entity index, k: the candidate's dense position in the walked pool
@@ -173,7 +174,7 @@ class View
             {
                 if (driven)
                 {
-                    current = pageBase + (k - pageFirst);
+                    current = ComponentPool<T>::elementAt(pageBytes, k - pageFirst);
                     return true;
                 }
                 const uint32_t d = pool->denseIndex(index);
@@ -187,7 +188,7 @@ class View
         PagedArray<Transform>* transforms = nullptr;
         ComponentPool<T>* pool            = nullptr;
         bool driven                       = false;
-        T* pageBase                       = nullptr;
+        unsigned char* pageBytes          = nullptr;
         size_t pageFirst                  = 0;
         T* current                        = nullptr;
         uint32_t markedBlock              = 0xFFFFFFFFu;

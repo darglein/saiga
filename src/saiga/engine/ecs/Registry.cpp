@@ -34,7 +34,17 @@ Registry::Registry()
     registeredComponents++;
 }
 
-Registry::~Registry() = default;
+Registry::~Registry()
+{
+    // As clearForLoad: every pool's memberships first, then the components, while every pool is still alive (a
+    // component destructor that asks has() or entityMask() reads the other pools; the member destructors would destroy
+    // the pools one by one)
+    destroying = true;
+    for (auto& p : pools)
+        if (p) p->detachAll();
+    for (auto& p : pools)
+        if (p) p->destroyDetached();
+}
 
 void Registry::countRegistration()
 {

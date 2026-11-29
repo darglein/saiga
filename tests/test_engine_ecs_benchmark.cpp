@@ -516,7 +516,8 @@ bool fullRun()
 double median(std::vector<double> v)
 {
     std::sort(v.begin(), v.end());
-    return v[v.size() / 2];
+    const size_t h = v.size() / 2;
+    return v.size() % 2 ? v[h] : 0.5 * (v[h - 1] + v[h]);
 }
 const char* kOperations[] = {"create + 3 adds", "view<1>",     "view<1> Simulated",    "view<Transform, 1>",
                              "view<3>",         "random read", "remove + re-add half", "destroy"};
@@ -613,11 +614,14 @@ TEST(EcsBenchmark, RegistryMedians)
         {
             std::map<std::string, std::vector<double>> times;
             for (int rep = 0; rep < reps; ++rep) registryWorkload(n, shuffled != 0, times, checksum);
-            std::printf("ECS benchmark, Registry with %d entities, %s (ms; median of %d, first run):", n,
-                        shuffled ? "shuffled" : "in creation order", reps);
+            std::printf("ECS benchmark, Registry with %d entities, %s (ms; median of %d warm runs, first run):", n,
+                        shuffled ? "shuffled" : "in creation order", reps - 1);
             for (const char* op : kOperations)
-                std::printf(" %s %.3f (%.3f)%s", op, median(times[op]), times[op][0],
-                            op == kOperations[7] ? "\n" : ",");
+            {
+                // The warm median excludes the first (cold) run, which is printed apart
+                const std::vector<double> warm(times[op].begin() + 1, times[op].end());
+                std::printf(" %s %.3f (%.3f)%s", op, median(warm), times[op][0], op == kOperations[7] ? "\n" : ",");
+            }
         }
     }
     EXPECT_GT(checksum, 0.0);
