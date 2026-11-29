@@ -34,8 +34,9 @@ struct SAIGA_CORE_API ShaderCode
 
 // This function loads the file given by a path and replaces #include commands
 // by the respective code. All includes are
-// A missing include fails an assertion, or with assert_missing_includes = false returns invalid code (for hot reloads,
-// where an include may be missing while an editor saves it).
+// A missing include fails an assertion, or with assert_missing_includes = false returns invalid code whose
+// dependent_files still list the files found and the missing one (for hot reloads, where an include may be missing
+// while an editor saves it).
 SAIGA_CORE_API ShaderCode LoadFileAndResolveIncludes(const std::filesystem::path& file, bool add_line_directives,
                                                      bool assert_missing_includes = true);
 

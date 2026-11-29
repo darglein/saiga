@@ -246,6 +246,21 @@ void main() { color = vec4(uv, 1); }
     auto result              = Vulkan::GLSLANG::crossCompileGLSL(source, "retyped.glsl");
     EXPECT_FALSE(result.consistent);
     EXPECT_NE(result.log.find("input uv has another type"), std::string::npos) << result.log;
+
+    const std::string array = R"(
+##GL_VERTEX_SHADER
+#version 450
+layout(location = 0) out vec2 uv;
+void main() { uv = vec2(0); gl_Position = vec4(0); }
+##GL_FRAGMENT_SHADER
+#version 450
+layout(location = 0) in vec2 uv[2];
+layout(location = 0) out vec4 color;
+void main() { color = vec4(uv[0], uv[1]); }
+)";
+    result                  = Vulkan::GLSLANG::crossCompileGLSL(array, "array.glsl");
+    EXPECT_FALSE(result.consistent);
+    EXPECT_NE(result.log.find("input uv has another type"), std::string::npos) << result.log;
 }
 
 TEST_F(GLSLCrossCompile, MatchesTheStagesInTheOrderOfThePipeline)
@@ -400,6 +415,18 @@ TEST_F(VulkanSingleFile, ReloadsWhenAnIncludeChanges)
     temp.write("color.glsl", "vec4 color() { return vec4(0, 0, 1, 1); }\n");
     std::filesystem::last_write_time(temp.dir / "color.glsl",
                                      std::filesystem::file_time_type::clock::now() + std::chrono::seconds(3));
+    EXPECT_TRUE(module.autoReload());
+
+    // A new include that does not exist yet: the reload fails, and creating it reloads.
+    temp.write("main.glsl",
+               "##GL_FRAGMENT_SHADER\n#version 450\n#include \"color.glsl\"\n#include \"scale.glsl\"\n"
+               "layout(location = 0) out vec4 outColor;\nvoid main() { outColor = color() * scale(); }\n");
+    std::filesystem::last_write_time(file, std::filesystem::file_time_type::clock::now() + std::chrono::seconds(4));
+    EXPECT_FALSE(module.autoReload());
+    EXPECT_TRUE(module.valid());
+    temp.write("scale.glsl", "float scale() { return 0.5; }\n");
+    std::filesystem::last_write_time(temp.dir / "scale.glsl",
+                                     std::filesystem::file_time_type::clock::now() + std::chrono::seconds(5));
     EXPECT_TRUE(module.autoReload());
     module.destroy();
 }

@@ -164,7 +164,23 @@ ShaderCode LoadFileAndResolveIncludes(const std::filesystem::path& file, bool ad
                 std::cerr << "Extracted filename: '" << includeFileName << "'" << std::endl;
                 std::cerr << "Basefile: " << file << std::endl;
                 std::cerr << "Make sure it exists and the search pathes are set." << std::endl;
-                if (!assert_missing_includes) return ShaderCode();
+                if (!assert_missing_includes)
+                {
+                    // Invalid, with the files found so far and the missing one, so a hot reload watches them. A
+                    // missing file is not in the search paths; it is watched next to the including file.
+                    if (includeFileName.empty() && !include_name.empty())
+                    {
+                        result.dependent_files.push_back(file.parent_path() / include_name);
+                    }
+                    else
+                    {
+                        result.dependent_files.insert(result.dependent_files.end(),
+                                                      included_code.dependent_files.begin(),
+                                                      included_code.dependent_files.end());
+                    }
+                    result.code.clear();
+                    return result;
+                }
                 SAIGA_ASSERT(0);
             }
             result.dependent_files.insert(result.dependent_files.end(), included_code.dependent_files.begin(),

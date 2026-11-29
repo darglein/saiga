@@ -680,17 +680,18 @@ std::vector<uint32_t> loadGLSLStage(const std::string& _file, vk::ShaderStageFla
         return {};
     }
     ShaderCode code = LoadFileAndResolveIncludes(file, true, false);
-    if (!code.valid)
-    {
-        std::cout << "Could not load " << file.string() << std::endl;
-        return {};
-    }
+    // Also if an include is missing: a hot reload watches it and tries again when it appears.
     if (includedFiles)
     {
         for (size_t i = 1; i < code.dependent_files.size(); ++i)
         {
             includedFiles->push_back(code.dependent_files[i].string());
         }
+    }
+    if (!code.valid)
+    {
+        std::cout << "Could not load " << file.string() << std::endl;
+        return {};
     }
     return compileSingleFileStage(code, stage, injection, file.string());
 }
@@ -728,6 +729,26 @@ static int pipelineOrder(vk::ShaderStageFlagBits stage)
     }
 }
 
+// The array sizes of an input or output, without the outer array of the per-vertex inputs of a geometry or
+// tessellation stage and the per-vertex outputs of a tessellation control stage.
+static std::vector<int> arraySizes(const glslang::TObjectReflection& object, bool perVertex)
+{
+    std::vector<int> sizes;
+    auto* arrays = object.getType()->getArraySizes();
+    if (arrays)
+    {
+        for (int i = 0; i < arrays->getNumDims(); ++i) sizes.push_back(arrays->getDimSize(i));
+    }
+    if (perVertex && !object.getType()->getQualifier().patch && !sizes.empty()) sizes.erase(sizes.begin());
+    return sizes;
+}
+
+static bool perVertexInputs(vk::ShaderStageFlagBits stage)
+{
+    return stage == vk::ShaderStageFlagBits::eTessellationControl ||
+           stage == vk::ShaderStageFlagBits::eTessellationEvaluation || stage == vk::ShaderStageFlagBits::eGeometry;
+}
+
 // The inputs of stage to the outputs of previous, in the Vulkan compiles.
 static void checkInterface(const StageCompile& previous, vk::ShaderStageFlagBits previousStage,
                            const StageCompile& current, vk::ShaderStageFlagBits stage, const std::string& name,
@@ -753,7 +774,9 @@ static void checkInterface(const StageCompile& previous, vk::ShaderStageFlagBits
             continue;
         }
         // The type of an element: the inputs of a geometry or tessellation stage are arrays of the outputs.
-        if (input.glDefineType != it->second->glDefineType)
+        if (input.glDefineType != it->second->glDefineType ||
+            arraySizes(input, perVertexInputs(stage)) !=
+                arraySizes(*it->second, previousStage == vk::ShaderStageFlagBits::eTessellationControl))
         {
             log += where + " has another type than the output of " + singleFileStageName(previousStage) + "\n";
             continue;
