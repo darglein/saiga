@@ -219,9 +219,11 @@ bool impostorInShell(uint mi, uint k, vec3 h, vec3 X, vec3 Y, vec3 d, float R, f
     if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return false;
     vec3 luv     = impostorLayerUv(mi, k, uv, inset);
     float cov    = textureGrad(impostorAlbedo, luv, gx, gy).a;
+    // S27f: no depth fetch where the coverage already fails (explicit gradients: no uniform control flow needed)
+    if (cov < 0.5) return false;
     float depth  = textureGrad(impostorNormalDepth, luv, gx, gy).a * 2.0 - 1.0;
     float height = dot(h, d) / R;
-    return cov >= 0.5 && height <= depth && height >= -depth;
+    return height <= depth && height >= -depth;
 }
 
 // Per frame a: the ray against the frame plane through the centre (t_a, uv_a), the baked depth there, one parallax step

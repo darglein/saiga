@@ -214,15 +214,27 @@ vec2 horizonHeights(vec4 map, float refRel, vec3 relPos, out bool inside)
 // receivers outside the previous map are shadowed by the front map at once; S36a2 review, major 4); -1e9 outside both.
 // During the blend a map's "no occluder" (-1e9) is blended as the lit height min(other, 0), not as a height (a mix
 // with -1e9 kept the receiver lit until the blend's end; CodeRabbit #85 round 2)
+// The map covers the receiver (horizonHeights's inside, without the fetch)
+bool horizonCovers(vec4 map, vec3 relPos)
+{
+    if (map.w < 0.0) return false;
+    float res = lighting.horizonRef.w;
+    vec2 st   = (relPos.xz - map.xy) * map.z;
+    return !(any(lessThan(st, vec2(0.5))) || any(greaterThan(st, vec2(res - 0.5))));
+}
+
 vec2 horizonRg(vec3 relPos)
 {
     if (lighting.horizonParams.x < 0.5) return vec2(-1.0e9);
-    bool inPrev, inFront;
-    vec2 a  = horizonHeights(lighting.horizonPrev, lighting.horizonRef.x, relPos, inPrev);
-    vec2 b  = horizonHeights(lighting.horizonFront, lighting.horizonRef.y, relPos, inFront);
-    float w = !inPrev ? 1.0 : !inFront ? 0.0 : lighting.horizonRef.z;
-    if (w <= 0.0) return a;
+    // S27f: the weight first, then only the maps it uses (outside a blend one map's fetches)
+    bool inPrev  = horizonCovers(lighting.horizonPrev, relPos);
+    bool inFront = horizonCovers(lighting.horizonFront, relPos);
+    float w      = !inPrev ? 1.0 : !inFront ? 0.0 : lighting.horizonRef.z;
+    bool unused;
+    if (w <= 0.0) return horizonHeights(lighting.horizonPrev, lighting.horizonRef.x, relPos, unused);
+    vec2 b = horizonHeights(lighting.horizonFront, lighting.horizonRef.y, relPos, unused);
     if (w >= 1.0) return b;
+    vec2 a = horizonHeights(lighting.horizonPrev, lighting.horizonRef.x, relPos, unused);
     for (int k = 0; k < 2; ++k)
     {
         bool noneA = a[k] < -1.0e8, noneB = b[k] < -1.0e8;

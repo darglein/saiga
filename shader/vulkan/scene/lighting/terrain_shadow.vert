@@ -13,6 +13,7 @@
 
 #include "../terrain_common.glsl"
 #include "../terrain_heights.glsl"
+#define TERRAIN_NO_NORMAL
 #include "../terrain_vertex.glsl"
 
 layout(push_constant) uniform PushConstants
