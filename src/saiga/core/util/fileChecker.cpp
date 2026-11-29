@@ -66,6 +66,24 @@ std::filesystem::path FileChecker::getRelative(const std::filesystem::path& base
     return getFile(file);
 }
 
+std::vector<std::filesystem::path> FileChecker::relativeCandidates(const std::filesystem::path& baseFile,
+                                                                   const std::filesystem::path& file)
+{
+    std::vector<std::filesystem::path> candidates;
+    if (file.empty()) return candidates;
+    auto add = [&](const std::filesystem::path& candidate)
+    {
+        if (isAllowed(candidate) && std::find(candidates.begin(), candidates.end(), candidate) == candidates.end())
+        {
+            candidates.push_back(candidate);
+        }
+    };
+    add(getParentDirectory(baseFile) / file);
+    add(file);
+    for (const std::filesystem::path& path : searchPathes) add(path / file);
+    return candidates;
+}
+
 void FileChecker::getFiles(std::vector<std::string>& out, const std::string& predir, const std::string& ending)
 {
     std::vector<std::filesystem::path> visited;

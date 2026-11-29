@@ -45,6 +45,7 @@ ShaderModule& ShaderModule::operator=(ShaderModule&& other) noexcept
         file               = std::move(other.file);
         injection          = std::move(other.injection);
         isSpirv            = other.isSpirv;
+        singleFile         = other.singleFile;
         dependencies       = std::move(other.dependencies);
         lastWrites         = std::move(other.lastWrites);
         lastCheck          = other.lastCheck;
@@ -87,7 +88,8 @@ void ShaderModule::createSPIRV(vk::Device device, vk::ShaderStageFlagBits _stage
     injection.clear();
     dependencies.clear();
     lastWrites.clear();
-    isSpirv = true;
+    isSpirv    = true;
+    singleFile = false;
     createModule(device, _stage, data, size);
 }
 
@@ -115,11 +117,30 @@ bool ShaderModule::loadSPIRV(vk::Device device, vk::ShaderStageFlagBits _stage, 
 bool ShaderModule::loadGLSL(vk::Device _device, vk::ShaderStageFlagBits _stage, const std::string& _file,
                             const std::string& _injection)
 {
+    return loadFile(_device, _stage, _file, _injection, false);
+}
+
+bool ShaderModule::loadGLSLStage(vk::Device _device, vk::ShaderStageFlagBits _stage, const std::string& _file,
+                                 const std::string& _injection)
+{
+    return loadFile(_device, _stage, _file, _injection, true);
+}
+
+std::vector<uint32_t> ShaderModule::compileFile(std::vector<std::string>& includes) const
+{
+    return singleFile ? GLSLANG::loadGLSLStage(file, stage, injection, &includes)
+                      : GLSLANG::loadGLSL(file, stage, injection, &includes);
+}
+
+bool ShaderModule::loadFile(vk::Device _device, vk::ShaderStageFlagBits _stage, const std::string& _file,
+                            const std::string& _injection, bool _singleFile)
+{
     destroy();
-    device    = _device;
-    stage     = _stage;
-    isSpirv   = false;
-    injection = _injection;
+    device     = _device;
+    stage      = _stage;
+    isSpirv    = false;
+    singleFile = _singleFile;
+    injection  = _injection;
     file      = SearchPathes::shader(_file).string();
     if (file.empty())
     {
@@ -135,7 +156,7 @@ bool ShaderModule::loadGLSL(vk::Device _device, vk::ShaderStageFlagBits _stage, 
     lastCheck    = std::chrono::steady_clock::now();
 
     std::vector<std::string> includes;
-    auto spirv = GLSLANG::loadGLSL(file, _stage, injection, &includes);
+    auto spirv = compileFile(includes);
     dependencies.insert(dependencies.end(), includes.begin(), includes.end());
     lastWrites.resize(1);
     auto includeTimes = getWriteTimes();
@@ -201,7 +222,7 @@ bool ShaderModule::reload()
     lastCheck      = std::chrono::steady_clock::now();
 
     std::vector<std::string> includes;
-    auto spirv = GLSLANG::loadGLSL(file, stage, injection, &includes);
+    auto spirv = compileFile(includes);
     dependencies.insert(dependencies.end(), includes.begin(), includes.end());
 
     if (spirv.empty())

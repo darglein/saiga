@@ -57,7 +57,8 @@ static std::filesystem::path getFileFromInclude(const std::filesystem::path& fil
 }
 
 
-ShaderCode LoadFileAndResolveIncludes(const std::filesystem::path& file, bool add_line_directives)
+ShaderCode LoadFileAndResolveIncludes(const std::filesystem::path& file, bool add_line_directives,
+                                      bool assert_missing_includes)
 {
     ShaderCode result;
     result.dependent_files.push_back(file);
@@ -154,7 +155,8 @@ ShaderCode LoadFileAndResolveIncludes(const std::filesystem::path& file, bool ad
             ShaderCode included_code;
             if (!include_name.empty())
             {
-                included_code = LoadFileAndResolveIncludes(includeFileName, add_line_directives);
+                included_code =
+                    LoadFileAndResolveIncludes(includeFileName, add_line_directives, assert_missing_includes);
             }
             if (!included_code.valid)
             {
@@ -162,6 +164,25 @@ ShaderCode LoadFileAndResolveIncludes(const std::filesystem::path& file, bool ad
                 std::cerr << "Extracted filename: '" << includeFileName << "'" << std::endl;
                 std::cerr << "Basefile: " << file << std::endl;
                 std::cerr << "Make sure it exists and the search pathes are set." << std::endl;
+                if (!assert_missing_includes)
+                {
+                    // Invalid, with the files found so far and the missing one, so a hot reload watches them. A
+                    // missing file is watched at each place it may appear.
+                    if (includeFileName.empty() && !include_name.empty())
+                    {
+                        auto candidates = SearchPathes::shader.relativeCandidates(file, include_name);
+                        result.dependent_files.insert(result.dependent_files.end(), candidates.begin(),
+                                                      candidates.end());
+                    }
+                    else
+                    {
+                        result.dependent_files.insert(result.dependent_files.end(),
+                                                      included_code.dependent_files.begin(),
+                                                      included_code.dependent_files.end());
+                    }
+                    result.code.clear();
+                    return result;
+                }
                 SAIGA_ASSERT(0);
             }
             result.dependent_files.insert(result.dependent_files.end(), included_code.dependent_files.begin(),
