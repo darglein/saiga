@@ -880,6 +880,8 @@ class ImpostorShadows : public ImpostorTest
     {
         ImpostorTest::SetUp();
         if (!scene || IsSkipped()) return;
+        // Regression: the far cascade's fit followed the wall clock (433 or 445 shadowed pixels after a build)
+        fixedFrameTime = 1.0 / 60;
         LightingParameters p;
         p.sunShadows        = true;
         p.cascadeResolution = 1024;

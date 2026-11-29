@@ -126,6 +126,7 @@ class RenderSceneTest : public ::testing::Test
     {
         auto img = std::make_shared<TemplatedImage<ucvec4>>();
         scene->requestScreenshot([img](const TemplatedImage<ucvec4>& shot) { *img = shot; });
+        if (fixedFrameTime > 0) scene->setFrameTime(fixedFrameTime);
         scene->renderFrame([](vk::CommandBuffer) {}, [](vk::CommandBuffer) {}, nullptr);
         return *img;
     }
@@ -144,6 +145,9 @@ class RenderSceneTest : public ::testing::Test
         return std::string(scene->base().physicalDevice.getProperties().deviceName.data());
     }
 
+    // > 0: every RenderFrame's frame time (the staggered cascades' margin on the frames' clock, not the wall clock's: a
+    // slow first frame, e.g. cold shader caches, fitted the cascades differently)
+    double fixedFrameTime = 0;
     int width = 0, height = 0;
     SpaceId cameraSpace = 0;
     Vec3 cameraEye      = Vec3::Zero();
