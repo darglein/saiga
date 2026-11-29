@@ -1,6 +1,6 @@
 # S27f: Rendering efficiency
 
-Status: planned (not reviewed).
+Status: Tier 1 implemented (Tier 2 open).
 
 ## Goal
 
@@ -171,8 +171,54 @@ own and dropped if it does not pay off.
 
 ## Deviations
 
-(filled in during implementation)
+- **Step 0's sub-sections show the real cost split.** The cascades' terrain casters cost 0.02-0.08 ms per cascade
+  (not the 2 M triangles' weight the plan assumed); the cascades' instance casters and the impostor shader dominate.
+  Splitting the 2.34 ms of impostors at noon:
+
+  | part | time |
+  |---|---|
+  | vertex and raster | 0.52 ms |
+  | reconstruction | 0.86 ms |
+  | shading (`shadeSurface`) | 0.96 ms |
+
+  These were measured by short-circuiting the fragment shader. The section names are nested
+  (`scene.instances.meshes`, `shadow.cascades.c0.terrain`), and the section test sums direct children only.
+- **Shadow compares keep `texture()` in fragment shaders.** Explicit zero gradients (`textureGrad`) for the shadow and
+  atlas compares halved the PCF's rate on NVIDIA: `scene.terrain` went 0.65 -> 1.31 ms, and the impostors and foliage
+  were slower too. The compares keep the implicit form. Their textures have one mip and equal min / mag filters, so the
+  implicit LOD cannot change the result, also after the helper early-outs. The BRDF LUT takes `textureLod`.
+- **Measured without a gain, reverted:**
+  - the impostor distance bands (draw order): from the flight altitude the impostors barely overlap;
+  - the device-local placement of the per-frame host tables.
+- **Not done:**
+  - The terrain front-to-back sort: the same overlap argument, and the terrain costs 0.65 ms.
+  - The descriptor rewrite cache: a recreated buffer may reuse a destroyed one's handle value, so comparing handles is
+    unsafe, for tens of microseconds.
+  - The far conversion on the pool: `cpu_work` p99 is below 0.9 ms and the frame follows the GPU. The per-instance map
+    lookups are memoized instead (one-entry memos), and the upload batch no longer zero-fills its payload.
+  - The tighter impostor card: the crossing's impostors are a few pixels; it needs per-mesh bounding-cylinder data
+    from the bake. Left for Tier 2's work on small impostors.
+- **The receiver footprint's gain depends on the heading.** At 16:00 on the crossing's path the projected frustum spans
+  nearly 180 degrees around the light direction, so little is culled (cascades 0-2 there draw trees seen from the side,
+  overlapping along the low light: fill rate; Tier 2's coarser casters target it).
 
 ## Results
 
-(filled in during implementation)
+The crossing (RTX 5080 Laptop, 1920 x 1080, MSAA 4x, Release; means). The new baselines are `crossing` (noon) and
+`crossing_16`.
+
+| | noon: Step 0 | noon: final | 16:00: Step 0 | 16:00: final |
+|---|---|---|---|---|
+| GPU frame | 4.43 | **3.92 (-11 %)** | 5.91 | **5.68 (-4 %)** |
+| `shadow.cascades` | 1.16 | 0.76 (-34 %) | 2.40 | 2.26 (-6 %) |
+| cascade 0 / 1 / 2 / 3 | 0.19 / 0.24 / 0.37 / 0.34 | 0.15 / 0.19 / 0.28 / 0.14 | 0.74 / 0.65 / 0.67 / 0.33 | 0.66 / 0.61 / 0.64 / 0.34 |
+| `scene.instances.impostors` | 2.37 | 2.29 | 2.55 | 2.50 |
+| `scene.terrain` | 0.65 | 0.63 | 0.69 | 0.67 |
+| frame interval median / p99 | 4.61 / 6.99 | 4.19 / 5.95 | 6.08 / 9.35 | 5.84 / 8.83 |
+
+All goldens are unchanged (Tier 1). New test: `CascadesFit.ReceiverFootprintCullsCastersBehindTheCamera`. The full
+ctest passes on lavapipe.
+
+The remaining cost is the impostor shader (reconstruction and shading of up to a million few-pixel cards) and, at a
+low sun, the alpha-tested casters of cascades 0-2. These are Tier 2's targets: small-impostor simplification, coarser
+far casters, and the 4-tap PCF.

@@ -95,7 +95,8 @@ src/
                         (chunk-relative grass from masks), TerrainTiles (pure tile / pyramid / mask generation);
                         prototype passes (S19a): setFoliageTexture (S36; the foliage texture and the S20 sky), the
                         PrototypeFoliage pipeline class of the trees, the depth pre-pass (off for the prototype) and the
-                        SAMPLE_ZERO depth resolve; GPU sections with sub-sections (scene.terrain, scene.instances, ...);
+                        SAMPLE_ZERO depth resolve; GPU sections with sub-sections (scene.terrain, scene.instances, ...; S27f:
+                        scene.instances.meshes / .impostors, shadow.cascades.c0-c3 with .terrain);
                         lighting (S36, shader/vulkan/scene/lighting/): SceneLighting (the block) and its owner
                         SceneLightingSet (the set-1 layout of every scene pipeline incl. terrain, grass and sky, 1x1
                         dummies), lighting.glsl (shadeSurface, the one light model: clay's studio environment, which
@@ -577,8 +578,10 @@ ctest -R test_core_ini --output-on-failure             # one test
   # S27e: the flight crossing (32 km at 200 m/s; also --headless; the far cache cold: a fresh temporary directory;
   # warm: --far-cache <dir> filled by an earlier run), committed as the baseline `crossing`; exit code 1 only on
   # streaming stalls in the measured frames or an unfinished run (the frame times are reported):
+  # S27f: the crossing at noon (the default) and at 16:00 (--time-of-day 16: a low sun, the baseline `crossing_16`)
   cmake --build build-bench --target game_flight --parallel
   (cd build-bench/samples/games && ./game_flight --headless --benchmark crossing)
+  (cd build-bench/samples/games && ./game_flight --headless --benchmark crossing --time-of-day 16)
   # S25: the save benchmark (memory file system; freeze, unload / reload, save(), open), reported only:
   cmake --build build-bench --target test_engine_save_benchmark --parallel
   SAIGA_SAVE_BENCHMARK=full ./build-bench/tests/test_engine_save_benchmark
