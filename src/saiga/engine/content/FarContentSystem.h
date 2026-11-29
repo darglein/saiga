@@ -240,6 +240,13 @@ class SAIGA_ENGINE_API FarContentSystem
     // slot); both cleared by dropAll
     std::map<std::tuple<SpaceId, uint16_t, uint32_t>, std::array<uint32_t, kMaxFarLevels + 1>> keptCache;
     std::map<std::tuple<SpaceId, uint32_t, uint16_t>, MeshId> meshCache;
+    // S27f: one-entry memos in front of both caches (a chunk's instances come in slot order: most lookups repeat the
+    // previous key); reset with the caches
+    std::tuple<SpaceId, uint16_t, uint32_t> lastKeptKey{};
+    const std::array<uint32_t, kMaxFarLevels + 1>* lastKept = nullptr;
+    std::tuple<SpaceId, uint32_t, uint16_t> lastMeshKey{};
+    MeshId lastMesh   = 0;
+    bool haveLastMesh = false;
 
     // S27b: a streaming client's node of level >= 1 (its inputs come from the region summary)
     bool remoteNode(const RegionId& id) const;
