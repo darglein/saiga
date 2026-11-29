@@ -396,6 +396,15 @@ void ClientChunkSync::onSnapshot(uint8_t from, const uint8_t* data, size_t size)
             reject(from, "ChunkSnapshot: the stored base's versions differ from the record's and the pin", true);
             return;
         }
+        // Each instance's slot and counter in range (S27 review: an index into the slot table later)
+        std::vector<InstanceKey> keys;
+        keys.reserve(placement.instances.size());
+        for (const TierOneInstance& t : placement.instances) keys.push_back(t.key);
+        if (!checkKeys(w, g, keys, error))
+        {
+            reject(from, "ChunkSnapshot: the stored base: " + error, true);
+            return;
+        }
         auto frame = std::make_shared<std::vector<uint8_t>>();
         zstdCompress(m.storedBase.data(), m.storedBase.size(), 3, *frame);
         base.version = m.placementVersion;
@@ -429,14 +438,15 @@ void ClientChunkSync::onSnapshot(uint8_t from, const uint8_t* data, size_t size)
         st.setSequence(c, m.sequence);
     else
         st.removeEntry(c);
-    // The stored base before the record's listeners (they read the placement)
+    // The stored base before the record's listeners (they read the placement). A received base is kept when the record
+    // moves on (also on drop and resync, S27 review): it is a pure function of (seed, pin, chunk, version), and a pool
+    // job queued for the old record may still read it (generatePlacement stops the program on a missing base of a
+    // version this build cannot generate)
     if (base.frame)
     {
         if (!w.storedBases().has(c)) statistics.basesReceived++;
         w.storedBasesForUpdate().set(c, std::move(base));
     }
-    else
-        w.storedBasesForUpdate().erase(c);
     if (m.hasRecord)
         records.set(c, m.placementVersion, std::move(m.keys));
     else
@@ -882,8 +892,7 @@ void ClientChunkSync::drop(const ChunkId& c)
     // The shared border with another subscribed chunk (Pending or Synced) stays
     st.dropChunk(c, [&](const ChunkId& n) { return table.count(n) != 0; });
     records.erase(c);
-    // S27d: the received stored base goes with its record
-    w.storedBasesForUpdate().erase(c);
+    // S27d: the received stored base stays (a queued job of the record may read it; see handleSnapshot)
     if (hadDeltas)
     {
         w.reserveTerrainChange();

@@ -1143,6 +1143,15 @@ bool WorldLoader::stageStoredBases(const std::vector<uint8_t>& data)
         if (placement.hashes.stamps != hashStamps(computeStampList(g, c)) ||
             placement.hashes.statics != hashStatics(computeStaticList(g, c)))
             return fail(where + ": the stored base's stamp or static hashes differ from the plan's");
+        // Each instance's slot and counter in the generator's range (S27 review: an index into the slot table later)
+        {
+            const uint32_t slots = uint32_t(plans.generators->find(g.generatorId)->slots.size());
+            for (const TierOneInstance& t : placement.instances)
+                if (t.key.generatorSlot >= slots ||
+                    t.key.counter >= g.generator->candidatesPerChunk(t.key.generatorSlot))
+                    return fail(where + ": an instance of slot " + std::to_string(t.key.generatorSlot) + ", counter " +
+                                std::to_string(t.key.counter) + " beyond the generator's slots or counters");
+        }
         StoredBase b;
         b.version      = version;
         b.frame        = std::make_shared<const std::vector<uint8_t>>(std::move(frame));

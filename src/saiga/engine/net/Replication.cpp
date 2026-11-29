@@ -2496,8 +2496,8 @@ void Replication::clearReplicatedChunkState()
     w.reserveTerrainChange(cleared.size());
     st.clear();
     records.clear();
-    // S27d: the received stored bases go with their records
-    w.storedBasesForUpdate().clear();
+    // S27d: the received stored bases stay (queued jobs may read them; a base of another pin is ignored by its readers,
+    // generatePlacement and FarBaseBuilder; S27 review)
     for (const ChunkId& c : cleared) w.onTerrainChanged(c.space, chunkBox(st, c));
     for (const ChunkId& c : clearedRecords) w.onRecordChanged(c);
 }

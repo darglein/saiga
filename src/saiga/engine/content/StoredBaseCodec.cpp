@@ -63,6 +63,8 @@ bool decodeChunkInstances(WireReader& r, uint64_t maxCount, std::vector<TierOneI
         TierOneInstance inst;
         inst.key.generatorSlot = r.u8();
         const uint64_t c       = r.varint();
+        // The delta itself first (S27 review: a delta near 2^64 wrapped the sum below 2^24)
+        if (c >= (uint64_t(1) << 24)) return fail("a counter beyond 2^24");
         auto it                = previous.find(inst.key.generatorSlot);
         const uint64_t counter = it == previous.end() ? c : uint64_t(it->second) + c;
         if (counter >= (uint64_t(1) << 24)) return fail("a counter beyond 2^24");
@@ -82,6 +84,8 @@ bool decodeChunkInstances(WireReader& r, uint64_t maxCount, std::vector<TierOneI
         const uint64_t fl = r.varint();
         if (fl > 0xFFFFFFFFull) return fail("flags beyond 32 bits");
         inst.flags = uint32_t(fl);
+        // Strictly in (slot, counter) order within the chunk (every caller relies on it: binary searches, merges)
+        if (i > 0 && !(out.back().key < inst.key)) return fail("the instances are not in (slot, counter) order");
         out.push_back(inst);
     }
     if (!r.ok) return fail("truncated instances");

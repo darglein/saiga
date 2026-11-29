@@ -212,25 +212,18 @@ void ClientRegionSync::onSnapshot(uint8_t from, const uint8_t* data, size_t size
                 return;
             }
     }
-    // S27d (H16): a full snapshot carries the far base of every retired chunk (this client never generates them)
+    // S27d (H16): a full snapshot carries the far bases of the retired chunks (this client never generates them); the
+    // host leaves them out beyond a byte budget, and a partial snapshot may introduce a retired chunk: a retired chunk
+    // without a far base is drawn without tier-1 instances at this level (FarBaseBuilder; S27 review)
     auto bases = std::make_shared<std::map<int32_t, std::vector<TierOneInstance>>>();
     {
-        size_t b = 0;
-        for (const FarChunkState& st : states)
-        {
-            if (!g.retirement.retired(st.version)) continue;
-            while (b < farBases.size() && farBases[b].index < st.index) b++;
-            if (!m.partial && (b == farBases.size() || farBases[b].index != st.index))
-            {
-                w.rejectInput(from, "RegionSnapshot: a retired chunk without its far base");
-                return;
-            }
-        }
+        // The states by index (a merge: both lists are in index order; S27 review: a linear scan per base was
+        // quadratic for a hostile host)
+        size_t si = 0;
         for (FarChunkBase& fb : farBases)
         {
-            const FarChunkState* st = nullptr;
-            for (const FarChunkState& x : states)
-                if (x.index == fb.index) st = &x;
+            while (si < states.size() && states[si].index < fb.index) si++;
+            const FarChunkState* st = si < states.size() && states[si].index == fb.index ? &states[si] : nullptr;
             if (!st || st->version != fb.version || !g.retirement.retired(fb.version))
             {
                 w.rejectInput(from, "RegionSnapshot: a far base of a chunk that is not retired at its version");

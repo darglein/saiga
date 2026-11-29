@@ -22,6 +22,8 @@
 #include "saiga/engine/net/JoinCheck.h"
 #include "saiga/engine/net/JoinMessages.h"
 #include "saiga/engine/net/RegionMessages.h"
+#include "saiga/engine/net/Varint.h"
+#include "saiga/engine/net/WireFormat.h"
 #include "saiga/engine/save/ChunkRecordCodec.h"
 #include "saiga/engine/save/MemorySaveFileSystem.h"
 #include "saiga/engine/save/SaveDiff.h"
@@ -269,6 +271,48 @@ TEST(Retirement, StoredBaseCodecRoundTripAndBounds)
     EXPECT_TRUE(samePlacement(*p, back));
     std::cout << "stored base of chunk (2, 2): " << p->instances.size() << " instances, grass " << p->grass.size
               << "^2, " << raw.size() << " bytes raw, " << b.frame->size() << " bytes zstd" << std::endl;
+}
+
+// Regression (S27 review): a counter delta near 2^64 wrapped the sum below 2^24, and the far cache's decode had no
+// order check; decodeChunkInstances refuses both itself now (every caller: stored bases, far summaries, the far cache)
+TEST(Retirement, ChunkInstanceDecodeRefusesWrapAndDisorder)
+{
+    auto instance = [](std::vector<uint8_t>& out, uint8_t slot, uint64_t counterDelta)
+    {
+        putU8(out, slot);
+        writeVarint(out, counterDelta);
+        writeVarint(out, 0);  // mesh slot
+        putU16(out, 0);
+        putU16(out, 0);
+        writeVarint(out, 0);  // y (zigzag delta)
+        putU16(out, 0);
+        putU16(out, 0);
+        writeVarint(out, 0);  // flags
+    };
+    auto decode = [](const std::vector<uint8_t>& bytes, std::string& error)
+    {
+        WireReader r(bytes.data(), bytes.size());
+        std::vector<TierOneInstance> out;
+        return decodeChunkInstances(r, 100, out, error);
+    };
+    std::string error;
+    std::vector<uint8_t> ok;
+    writeVarint(ok, 2);
+    instance(ok, 0, 5);
+    instance(ok, 0, 3);  // counter 8
+    EXPECT_TRUE(decode(ok, error)) << error;
+    std::vector<uint8_t> wrap;
+    writeVarint(wrap, 2);
+    instance(wrap, 0, 5);
+    instance(wrap, 0, ~uint64_t(0) - 2);  // 5 + (2^64 - 3) wraps to 2
+    EXPECT_FALSE(decode(wrap, error));
+    EXPECT_NE(error.find("2^24"), std::string::npos) << error;
+    std::vector<uint8_t> disorder;
+    writeVarint(disorder, 2);
+    instance(disorder, 1, 5);
+    instance(disorder, 0, 7);  // slot 0 after slot 1
+    EXPECT_FALSE(decode(disorder, error));
+    EXPECT_NE(error.find("order"), std::string::npos) << error;
 }
 
 // ---- the conversion
@@ -631,10 +675,15 @@ TEST(Retirement, BaseSnapshotsToClients)
         EXPECT_EQ(g_retiredCalls.load(), calls);
         if (streaming)
         {
-            // An unsubscribed chunk drops its base with its record
+            // Regression (S27 review): an unsubscribed chunk dropped its base with its record, and a pool job queued
+            // for the record (the residency's placement) stopped the program on the missing base. The base stays
+            // (a pure function of seed, pin, chunk and version); the record goes
             p.client().replication().chunkSync().release(recordedChunks()[5]);
             p.peers->step(2);
-            EXPECT_FALSE(p.client().storedBases().has(recordedChunks()[5]));
+            EXPECT_TRUE(p.client().storedBases().has(recordedChunks()[5]));
+            EXPECT_EQ(p.client().contentRecords().find(recordedChunks()[5]), nullptr);
+            EXPECT_TRUE(samePlacement(*p.client().generation().chunkPlacement(recordedChunks()[5], 1),
+                                      *v1Placement(recordedChunks()[5])));
         }
     }
 }

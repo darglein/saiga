@@ -505,7 +505,10 @@ std::shared_ptr<const ChunkPlacement> generatePlacement(ContentCache& cache, con
     {
         // S27d (H16): the chunk's stored base of the version (a retired version: never generated again)
         ChunkPlacement stored;
-        if (space.storedBases && space.storedBases->placement(chunk, placementVersion, stored)) return stored;
+        // (a base of another pin, kept by a client across a resync, is not this space's)
+        if (space.storedBases && space.storedBases->placement(chunk, placementVersion, stored) &&
+            stored.pinnedVersion == space.pinned)
+            return stored;
         if (!space.retirement.callable(placementVersion))
             SAIGA_EXIT_ERROR("chunk (" + std::to_string(chunk.space) + ", " + std::to_string(chunk.x) + ", " +
                              std::to_string(chunk.z) + ") needs placement version " + std::to_string(placementVersion) +

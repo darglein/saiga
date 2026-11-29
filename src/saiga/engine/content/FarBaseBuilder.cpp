@@ -105,7 +105,8 @@ FarBaseBuilder::Block FarBaseBuilder::buildBlock(const SpaceGeneration& space, c
             {
                 if (retired)
                     if (auto it = retired->find(bc.index); it != retired->end()) stored = &it->second;
-                if (!stored && space.storedBases && space.storedBases->placement(c, v, storedPlacement))
+                if (!stored && space.storedBases && space.storedBases->placement(c, v, storedPlacement) &&
+                    storedPlacement.pinnedVersion == space.pinned)
                     stored = &storedPlacement.instances;
             }
             for (uint32_t s = 0; s < slots; ++s)
@@ -121,6 +122,12 @@ FarBaseBuilder::Block FarBaseBuilder::buildBlock(const SpaceGeneration& space, c
                     for (const TierOneInstance& t : *stored)
                         if (t.key.generatorSlot == s && t.key.counter >= lo && t.key.counter < hi)
                             bc.instances.push_back(t);
+                }
+                else if (!space.retirement.callable(v))
+                {
+                    // A retired chunk without a far base on this peer (a client: the host leaves the far bases out
+                    // beyond a snapshot's byte budget, HostRegionSubscriptions::farBasesOf): nothing at this level
+                    // (S27 review: the band of a version this build cannot generate)
                 }
                 else
                     generateFarBand(in, c, v, s, lo, hi, bc.instances);

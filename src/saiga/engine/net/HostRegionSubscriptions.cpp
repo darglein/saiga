@@ -8,6 +8,7 @@
 
 #include "saiga/engine/content/FarSummary.h"
 #include "saiga/engine/content/GenerationPipeline.h"
+#include "saiga/engine/content/StoredBaseCodec.h"
 #include "saiga/engine/content/StoredBaseConversion.h"
 #include "saiga/engine/content/StoredBases.h"
 #include "saiga/engine/core/Log.h"
@@ -245,9 +246,20 @@ bool HostRegionSubscriptions::farBasesOf(const RegionId& node, const std::vector
     const SpaceGeneration& g = w.generation().space(node.space);
     const FarNodeChunks n    = farNodeChunks(node, g.settings.sizeChunks);
     bool complete            = true;
+    // The far bases stay below half the body limit (S27 review: a retired version is not thinned, so a coarse node of
+    // many retired chunks passed kMaxRegionSnapshotBody and the client rejected the snapshot): the chunks beyond the
+    // budget, in index order (deterministic), get no far base; the client draws nothing for them at this level (the
+    // finer nodes carry them)
+    const size_t budget = kMaxRegionSnapshotBody / 2 / kMaxEncodedInstanceBytes;
+    size_t instances    = 0;
     for (const FarChunkState& st : states)
     {
         if (!g.retirement.retired(st.version)) continue;
+        if (instances >= budget)
+        {
+            statistics.farBasesOmitted++;
+            continue;
+        }
         ChunkId c;
         c.space = node.space;
         c.x     = n.x0 + st.index % n.nx;
@@ -265,6 +277,7 @@ bool HostRegionSubscriptions::farBasesOf(const RegionId& node, const std::vector
         for (const TierOneInstance& t : p.instances)
             if (t.key.counter < g.generator->keptCount(st.version, t.key.generatorSlot, node.level))
                 b.instances.push_back(t);
+        instances += b.instances.size();
         out.push_back(std::move(b));
     }
     return complete;

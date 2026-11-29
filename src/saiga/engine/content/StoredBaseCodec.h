@@ -41,9 +41,12 @@ struct WireReader;
 constexpr size_t kMaxStoredBaseBytes = size_t(64) << 20;
 
 // The instances [first, last) of one chunk (sorted by (slot, counter))
+// The largest encoded instance (slot 1, counter 4, mesh 3, x and z 4, y 5, yaw and scale 4, flags 5 bytes)
+constexpr size_t kMaxEncodedInstanceBytes = 26;
 SAIGA_ENGINE_API void encodeChunkInstances(const TierOneInstance* first, const TierOneInstance* last,
                                            std::vector<uint8_t>& out);
-// One chunk's instances appended to out; maxCount bounds the count (untrusted input); false with the error
+// One chunk's instances appended to out (strictly in (slot, counter) order, counters below 2^24); maxCount bounds the
+// count (untrusted input); false with the error
 SAIGA_ENGINE_API bool decodeChunkInstances(WireReader& r, uint64_t maxCount, std::vector<TierOneInstance>& out,
                                            std::string& error);
 

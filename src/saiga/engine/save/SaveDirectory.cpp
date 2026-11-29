@@ -1253,6 +1253,9 @@ SaveOpenResult SaveDirectory::open()
                     if (!rc.storedBase) return fail(where + ": the record has no stored base, its index entry has");
                     dir.storedBases[ie.key] = *rc.storedBase;
                 }
+                else if (rc.storedBase)
+                    // S27 review: was dropped silently (the tombstones' count is checked the same way)
+                    return fail(where + ": the record has a stored base, its index entry has none");
                 sp.records.push_back(std::move(r));
             }
             dir.store.indexEntries[ie.key] = std::move(ce);

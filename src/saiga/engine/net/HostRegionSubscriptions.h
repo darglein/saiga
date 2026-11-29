@@ -43,8 +43,8 @@ class SAIGA_ENGINE_API HostRegionSubscriptions
     {
         uint64_t interestMessages = 0, adds = 0, removes = 0, droppedEpoch = 0;
         // Full and partial snapshots sent, their encoded bytes; S27d: the far bases of retired chunks sent, the
-        // snapshots deferred for a stored base
-        uint64_t sent = 0, resent = 0, bytes = 0, farBases = 0, deferredForBase = 0;
+        // snapshots deferred for a stored base, the far bases left out beyond a snapshot's byte budget
+        uint64_t sent = 0, resent = 0, bytes = 0, farBases = 0, deferredForBase = 0, farBasesOmitted = 0;
         // Chunks whose terrain deltas were left out of a snapshot to fit its body (CodeRabbit #98)
         uint64_t deltasOmitted = 0;
     };
