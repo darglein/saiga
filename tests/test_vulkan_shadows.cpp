@@ -1071,6 +1071,9 @@ TEST_F(Shadows, ReceiverFootprintKeepsTheImage)
         return img;
     };
     uint32_t on = 0, off = 0;
+    // The frames' clock (CodeRabbit: the staggered cascade's margin followed the wall clock, so the two runs could fit
+    // it differently)
+    fixedFrameTime                 = 1.0 / 60.0;
     const TemplatedImage<ucvec4> a = run(true, on);
     const TemplatedImage<ucvec4> b = run(false, off);
     ASSERT_EQ(a.w, b.w);

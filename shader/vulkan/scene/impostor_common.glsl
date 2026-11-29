@@ -235,7 +235,10 @@ float impostorCardCoverage(uint mi, vec3 o, vec3 w, uint k)
     vec3 d  = impostorFrameDirection(mi, k);
     vec3 X, Y;
     impostorFrameBasis(d, X, Y);
-    float t           = dot(c - o, d) / min(dot(w, d), -1e-4);
+    // The signed ray-plane intersection (CodeRabbit: the front-facing clamp of the reconstruction reversed t for a frame
+    // the light reaches from behind, e.g. a billboard's view opposite a low sun, and the card cast nothing)
+    float dd          = dot(w, d);
+    float t           = dot(c - o, d) / (abs(dd) < 1e-4 ? (dd < 0.0 ? -1e-4 : 1e-4) : dd);
     vec3 h            = o + t * w - c;
     vec2 uv           = vec2(dot(h, X), dot(h, Y)) / (2.0 * R) + 0.5;
     vec2 gx           = dFdx(uv) * meshes[mi].padding.w;
