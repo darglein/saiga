@@ -22,7 +22,8 @@ namespace Vulkan
 // (keep both in sync), the decoded .impostor file and its codec.
 
 // The version of the baker (part of every source hash: a change of the capture or the encoding re-bakes every file)
-constexpr uint32_t kImpostorBakerVersion = 1;
+// 2: one-sided classes captured with back-face culling (CodeRabbit, S27c round 1)
+constexpr uint32_t kImpostorBakerVersion = 2;
 
 // The frames of a layer: octahedral grid x grid frames at tile (i, j) of a grid x grid tiling; billboard: grid views
 // and the top view (last) at tile (k mod G, k / G) of a G x G tiling, G = ceil(sqrt(views + top)). frameSize texels per
