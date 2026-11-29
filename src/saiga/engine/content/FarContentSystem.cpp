@@ -616,7 +616,9 @@ void FarContentSystem::drainResnaps(bool all)
     const auto& slots        = w.generators().find(g.generatorId)->slots;
     for (auto& [id, n] : nodes)
     {
-        if (n.dirty.empty() || n.stale) continue;
+        // A stale node waits for its replacement, except one the cap keeps (its re-snaps still apply; CodeRabbit #97
+        // round 3)
+        if (n.dirty.empty() || (n.stale && !capSkipped.count(id))) continue;
         if (budget <= 0) break;
         const SampleRect box     = n.dirty.front();
         const FarSummary summary = deriveFarSummary(w, id);
@@ -834,7 +836,7 @@ void FarContentSystem::swap(bool complete)
 bool FarContentSystem::resnapsPending() const
 {
     for (const auto& kv : nodes)
-        if (!kv.second.dirty.empty() && !kv.second.stale) return true;
+        if (!kv.second.dirty.empty() && (!kv.second.stale || capSkipped.count(kv.first))) return true;
     return false;
 }
 
