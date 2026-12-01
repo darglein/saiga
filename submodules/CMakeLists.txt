@@ -39,15 +39,16 @@ message("Adding Submodule ZLIB")
 
 set(ZLIB_BUILD_SHARED OFF CACHE INTERNAL "")
 set(ZLIB_BUILD_STATIC ON CACHE INTERNAL "")
-set(ZLIB_BUILD_EXAMPLES OFF CACHE INTERNAL "")
+set(ZLIB_BUILD_TESTING OFF CACHE INTERNAL "")
 
 # Need this because for some reason assimps exports zlib as well
 if (SAIGA_WITH_ASSIMP)
-    set(SKIP_INSTALL_ALL ON CACHE INTERNAL "")
+    set(ZLIB_INSTALL OFF CACHE INTERNAL "")
+else ()
+    set(ZLIB_INSTALL ON CACHE INTERNAL "")
 endif ()
 set(ZLIB_TARGET zlibstatic)
 add_subdirectory(zlib)
-set(SKIP_INSTALL_ALL OFF CACHE INTERNAL "")
 
 # libPNG uses include_directory(ZLIB_INCLUDE_DIR) therefore we have to set these variables
 set(ZLIB_INCLUDE_DIR ${CMAKE_CURRENT_LIST_DIR}/zlib ${CMAKE_CURRENT_BINARY_DIR}/zlib CACHE PATH "zlib dir" FORCE)
