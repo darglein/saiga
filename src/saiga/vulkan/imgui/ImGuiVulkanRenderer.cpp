@@ -80,6 +80,7 @@ void ImGuiVulkanRenderer::initResources(VulkanBase& _base, const RenderingFormat
     PipelineBase::init(_base, 1);
 
     ImGuiIO& io = ImGui::GetIO();
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;
 
 
 
@@ -263,7 +264,8 @@ void ImGuiVulkanRenderer::render(vk::CommandBuffer commandBuffer, size_t frameIn
                 scissorRect.extent.width  = (uint32_t)(x1 - x0);
                 scissorRect.extent.height = (uint32_t)(y1 - y0);
                 vkCmdSetScissor(commandBuffer, 0, 1, &scissorRect);
-                vkCmdDrawIndexed(commandBuffer, pcmd->ElemCount, 1, indexOffset, vertexOffset, 0);
+                vkCmdDrawIndexed(commandBuffer, pcmd->ElemCount, 1, indexOffset,
+                                 vertexOffset + (int32_t)pcmd->VtxOffset, 0);
                 indexOffset += pcmd->ElemCount;
             }
             vertexOffset += cmd_list->VtxBuffer.Size;
