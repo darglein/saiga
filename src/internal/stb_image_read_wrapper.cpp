@@ -26,12 +26,12 @@ bool loadImageSTB(const std::filesystem::path& path, Image& img)
         return false;
     }
 
-    int x, y, n;
+    int x = 0, y = 0, n = 0;
     unsigned char* data = stbi_load_from_file(file, &x, &y, &n, 0);
     fclose(file);
 
-    int pitch           = x * n;
     if (!data) return false;
+    int pitch = x * n;
 
     ImageType it = TYPE_UNKNOWN;
 
@@ -71,11 +71,11 @@ bool loadImageSTB(const std::filesystem::path& path, Image& img)
 
 bool decompressImageSTB(Image& img, std::vector<uint8_t>& _data)
 {
-    int x, y, n;
+    int x = 0, y = 0, n = 0;
     unsigned char* data = stbi_load_from_memory(_data.data(), _data.size(), &x, &y, &n, 0);
 
-    int pitch = x * n;
     if (!data) return false;
+    int pitch = x * n;
 
     ImageType it = TYPE_UNKNOWN;
 
