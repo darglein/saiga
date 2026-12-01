@@ -27,8 +27,7 @@
 	url = ../../jkriege2/TinyTIFF.git
 [submodule "submodules/libtiff"]
 	path = submodules/libtiff
-	url = ../../pkurth/libtiff.git
-	branch = master
+	url = https://gitlab.com/libtiff/libtiff.git
 [submodule "submodules/zstd"]
 	path = submodules/zstd
 	url = ../../facebook/zstd.git
