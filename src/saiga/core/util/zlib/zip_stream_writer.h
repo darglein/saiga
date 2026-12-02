@@ -26,6 +26,8 @@ struct SAIGA_CORE_API ZipStreamSink
     virtual ~ZipStreamSink() = default;
     // Takes all `size` bytes or throws.
     virtual void write(const void* data, size_t size) = 0;
+    // Hands the bytes taken so far on, so that readers of the file they end up in see them.
+    virtual void flush() {}
 };
 
 // Writes to a file, which it creates or truncates. Throws std::runtime_error when it cannot.
@@ -35,7 +37,7 @@ class SAIGA_CORE_API ZipFileSink : public ZipStreamSink
     explicit ZipFileSink(const std::filesystem::path& path);
     void write(const void* data, size_t size) override;
     // Hands buffered bytes to the OS, so that other readers of the file see them.
-    void flush();
+    void flush() override;
 
    private:
     std::ofstream file_;
@@ -86,8 +88,9 @@ class SAIGA_CORE_API ZipStreamWriter : public ZipStreamSink
     // Bytes written so far, which is where the next byte will lie in the archive.
     uint64_t offset() const { return offset_; }
 
-    // Flushes the file when writing to a path, so that other readers see the bytes written so far. No-op for a sink.
-    void flush();
+    // Flushes the sink, and through it any writers this one is nested in, so that readers of the file see the bytes
+    // written so far.
+    void flush() override;
 
    private:
     struct Entry
