@@ -275,13 +275,9 @@ void ZipStreamWriter::finish()
 
 void ZipStreamWriter::flush()
 {
-    if (!file_)
-    {
-        return;
-    }
     try
     {
-        file_->flush();
+        sink_->flush();
     }
     catch (...)
     {

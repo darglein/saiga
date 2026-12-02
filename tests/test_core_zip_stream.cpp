@@ -194,6 +194,21 @@ TEST(ZipStreamWriter, ArchiveNestedInAStreamedEntry)
     EXPECT_EQ(read_entry(inner, "x/data.bin"), inner_data);
 }
 
+TEST(ZipStreamWriter, FlushReachesTheFileThroughNestedWriters)
+{
+    TempFile tmp("zip_stream_flush_nested.zip");
+    const auto data = pattern(100, 5);
+    ZipStreamWriter outer(tmp.path);
+    const uint64_t inner_offset = outer.begin_entry("inner.zip");
+    ZipStreamWriter inner(&outer);
+    const uint64_t data_offset = inner_offset + inner.add_entry("a.bin", data.data(), data.size());
+
+    inner.flush();
+    const auto bytes = file_bytes(tmp.path);
+    ASSERT_GE(bytes.size(), data_offset + data.size());
+    EXPECT_TRUE(std::equal(data.begin(), data.end(), bytes.begin() + static_cast<std::ptrdiff_t>(data_offset)));
+}
+
 TEST(ZipStreamWriter, ManyEntriesUseTheZip64EndRecord)
 {
     TempFile tmp("zip_stream_many.zip");
