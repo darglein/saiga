@@ -11,6 +11,8 @@
 #include "saiga/core/util/assert.h"
 #include "saiga/core/util/statistics.h"
 
+#include "internal/imgui_impl_opengl3.h"
+
 #include <algorithm>
 #include <string>
 
@@ -62,6 +64,15 @@ void ImGuiOpenGLRenderer::checkTextures() const
     const std::vector<ImTextureID> unknown = unknownTextures();
     SAIGA_ASSERT(unknown.empty(), "ImGui draws texture " + std::to_string(unknown.empty() ? 0 : unknown.front()) +
                                       ", which was not added with ImGuiOpenGLRenderer::addTexture");
+}
+
+void ImGuiOpenGLRenderer::uploadFontAtlas()
+{
+    // The same uploads ImGui_ImplOpenGL3_RenderDrawData() does first; it then finds nothing left to do.
+    for (ImTextureData* tex : ImGui::GetIO().Fonts->TexList)
+    {
+        if (tex->Status != ImTextureStatus_OK) ImGui_ImplOpenGL3_UpdateTexture(tex);
+    }
 }
 
 }  // namespace Saiga
