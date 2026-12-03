@@ -29,15 +29,7 @@ ImGui_Headless_Renderer::~ImGui_Headless_Renderer()
 void ImGui_Headless_Renderer::beginFrame()
 {
     ImGui::SetCurrentContext(imguiContext());
-    // Creates the device objects, the font texture among them, on the first frame.
     ImGui_ImplOpenGL3_NewFrame();
-    ImGuiIO& io = ImGui::GetIO();
-    if (!io.Fonts->IsBuilt())
-    {
-        // The font settings changed: replace the texture of the old atlas.
-        ImGui_ImplOpenGL3_DestroyFontsTexture();
-        ImGui_ImplOpenGL3_CreateFontsTexture();
-    }
 
     int w = window.getWidth();
     int h = window.getHeight();

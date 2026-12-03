@@ -36,7 +36,6 @@ std::vector<ImTextureID> ImGuiOpenGLRenderer::unknownTextures() const
 {
     std::vector<ImTextureID> unknown;
     if (ImGui::GetCurrentContext() != imguiContext()) return unknown;
-    const ImTextureID font = ImGui::GetIO().Fonts->TexRef.GetTexID();
     for (ImGuiViewport* viewport : ImGui::GetPlatformIO().Viewports)
     {
         const ImDrawData* data = viewport->DrawData;
@@ -45,9 +44,11 @@ std::vector<ImTextureID> ImGuiOpenGLRenderer::unknownTextures() const
         {
             for (const ImDrawCmd& cmd : list->CmdBuffer)
             {
-                if (cmd.UserCallback) continue;
+                // Textures ImGui manages itself, such as the font atlas, are created by the backend during
+                // rendering, so they may have no id yet.
+                if (cmd.UserCallback || cmd.TexRef._TexData != nullptr) continue;
                 const ImTextureID id = cmd.GetTexID();
-                if (id == font || textures.count(id) > 0) continue;
+                if (textures.count(id) > 0) continue;
                 if (std::find(unknown.begin(), unknown.end(), id) == unknown.end()) unknown.push_back(id);
             }
         }
