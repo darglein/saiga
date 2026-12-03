@@ -181,6 +181,12 @@
 #define IMGUI_IMPL_OPENGL_MAY_HAVE_VTX_OFFSET
 #endif
 
+// Desktop GL has GL_UNPACK_ROW_LENGTH, which GL ES 2 and WebGL don't have.
+// glbinding declares it as a constant, not a macro, so saiga's GL header counts too.
+#if defined(GL_UNPACK_ROW_LENGTH) || (!defined(IMGUI_IMPL_OPENGL_ES2) && !defined(IMGUI_IMPL_OPENGL_ES3) && defined(SAIGA_OPENGL_INCLUDED))
+#define IMGUI_IMPL_OPENGL_HAS_UNPACK_ROW_LENGTH
+#endif
+
 // Desktop GL 3.3+ and GL ES 3.0+ have glBindSampler()
 #if !defined(IMGUI_IMPL_OPENGL_ES2) && (defined(IMGUI_IMPL_OPENGL_ES3) || defined(GL_VERSION_3_3))
 #define IMGUI_IMPL_OPENGL_MAY_HAVE_BIND_SAMPLER
@@ -689,7 +695,7 @@ void ImGui_ImplOpenGL3_UpdateTexture(ImTextureData* tex)
     const bool last_unpack_state_save_and_restore = (tex->Status == ImTextureStatus_WantCreate || tex->Status == ImTextureStatus_WantUpdates);
     if (last_unpack_state_save_and_restore)
     {
-#ifdef GL_UNPACK_ROW_LENGTH // Not on WebGL/ES
+#ifdef IMGUI_IMPL_OPENGL_HAS_UNPACK_ROW_LENGTH // Not on WebGL/ES
         GL_CALL(glGetIntegerv(GL_UNPACK_ROW_LENGTH, &last_unpack_row_length));
         GL_CALL(glGetIntegerv(GL_UNPACK_ALIGNMENT, &last_unpack_alignment));
         GL_CALL(glPixelStorei(GL_UNPACK_ALIGNMENT, 1));
@@ -715,7 +721,7 @@ void ImGui_ImplOpenGL3_UpdateTexture(ImTextureData* tex)
         GL_CALL(glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR));
         GL_CALL(glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE));
         GL_CALL(glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE));
-#if GL_UNPACK_ROW_LENGTH // Not on WebGL/ES
+#ifdef IMGUI_IMPL_OPENGL_HAS_UNPACK_ROW_LENGTH // Not on WebGL/ES
         GL_CALL(glPixelStorei(GL_UNPACK_ROW_LENGTH, 0));
 #endif
         GL_CALL(glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, tex->Width, tex->Height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels));
@@ -736,7 +742,7 @@ void ImGui_ImplOpenGL3_UpdateTexture(ImTextureData* tex)
 
         GLuint gl_tex_id = (GLuint)(intptr_t)tex->TexID;
         GL_CALL(glBindTexture(GL_TEXTURE_2D, gl_tex_id));
-#if GL_UNPACK_ROW_LENGTH // Not on WebGL/ES
+#ifdef IMGUI_IMPL_OPENGL_HAS_UNPACK_ROW_LENGTH // Not on WebGL/ES
         GL_CALL(glPixelStorei(GL_UNPACK_ROW_LENGTH, tex->Width));
         for (ImTextureRect& r : tex->Updates)
             GL_CALL(glTexSubImage2D(GL_TEXTURE_2D, 0, r.x, r.y, r.w, r.h, GL_RGBA, GL_UNSIGNED_BYTE, tex->GetPixelsAt(r.x, r.y)));
@@ -763,7 +769,7 @@ void ImGui_ImplOpenGL3_UpdateTexture(ImTextureData* tex)
     // Restore GL_UNPACK state
     if (last_unpack_state_save_and_restore)
     {
-#ifdef GL_UNPACK_ROW_LENGTH
+#ifdef IMGUI_IMPL_OPENGL_HAS_UNPACK_ROW_LENGTH
         GL_CALL(glPixelStorei(GL_UNPACK_ROW_LENGTH, last_unpack_row_length));
         GL_CALL(glPixelStorei(GL_UNPACK_ALIGNMENT, last_unpack_alignment));
 #endif
