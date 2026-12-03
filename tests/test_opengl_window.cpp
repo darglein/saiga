@@ -22,6 +22,7 @@
 #include <cstdio>
 #include <fstream>
 #include <memory>
+#include <vector>
 
 using namespace Saiga;
 
@@ -243,6 +244,46 @@ TEST_F(OpenGLWindowTest, FindsTexturesThatWereNotAdded)
     const std::vector<ImTextureID> unknown = app->ImGuiGL().unknownTextures();
     ASSERT_EQ(unknown.size(), 1u);
     EXPECT_EQ(unknown.front(), app->image);
+}
+
+// A glyph rasterized before ImGui renders the frame is on the GPU only after uploadFontAtlas().
+TEST_F(OpenGLWindowTest, UploadsNewGlyphsBeforeTheFrameIsRendered)
+{
+    ImFontAtlas* atlas = ImGui::GetIO().Fonts;
+    // A size no frame drew, so its glyphs are new.
+    const ImFontGlyph* glyph = atlas->Fonts[0]->GetFontBaked(57.f)->FindGlyph('W');
+    ASSERT_TRUE(glyph != nullptr && glyph->Visible);
+    const float u0 = glyph->U0, v0 = glyph->V0, u1 = glyph->U1, v1 = glyph->V1;
+    EXPECT_NE(atlas->TexData->Status, ImTextureStatus_OK);
+
+    app->ImGuiGL().uploadFontAtlas();
+    ImTextureData* tex = atlas->TexData;
+    ASSERT_EQ(tex->Status, ImTextureStatus_OK);
+    ASSERT_NE(tex->TexID, ImTextureID_Invalid);
+
+    // RGBA, 4 bytes per pixel, as the atlas keeps its pixels.
+    std::vector<unsigned char> gpu(static_cast<size_t>(tex->Width) * tex->Height * 4);
+    glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(tex->TexID));
+    glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, gpu.data());
+    glBindTexture(GL_TEXTURE_2D, 0);
+
+    const int x0 = static_cast<int>(u0 * tex->Width), x1 = static_cast<int>(u1 * tex->Width);
+    const int y0 = static_cast<int>(v0 * tex->Height), y1 = static_cast<int>(v1 * tex->Height);
+    int covered = 0;
+    for (int y = y0; y < y1; ++y)
+    {
+        for (int x = x0; x < x1; ++x)
+        {
+            const unsigned char* cpu      = static_cast<const unsigned char*>(tex->GetPixelsAt(x, y));
+            const unsigned char* uploaded = &gpu[(static_cast<size_t>(y) * tex->Width + x) * 4];
+            for (int c = 0; c < 4; ++c)
+            {
+                ASSERT_EQ(int(uploaded[c]), int(cpu[c])) << "at " << x << ", " << y;
+            }
+            if (cpu[3] > 0) covered++;
+        }
+    }
+    EXPECT_GT(covered, 0);
 }
 
 TEST_F(OpenGLWindowTest, KeepsTheClipboardInTheProcess)

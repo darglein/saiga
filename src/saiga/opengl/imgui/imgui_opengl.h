@@ -43,6 +43,10 @@ class SAIGA_OPENGL_API ImGuiOpenGLRenderer : public ImGuiRenderer
     // Asserts after each frame that unknownTextures() is empty.
     bool requireAddedTextures = false;
 
+    // Uploads the glyphs the font atlas rasterized since the last upload, which otherwise reach the GPU only when the
+    // frame is rendered. For code that draws with the atlas texture before that, such as text in a 3D scene.
+    void uploadFontAtlas();
+
    protected:
     // Checks the textures with requireAddedTextures; the renderers call it in render().
     void checkTextures() const;
