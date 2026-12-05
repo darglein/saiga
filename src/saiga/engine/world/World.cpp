@@ -85,7 +85,8 @@ World::World(const WorldSetup& setup)
                      setup.config.maxStepsPerAdvance >= 1,
                  "invalid WorldConfig");
     reg.setJobPool(&pool);
-    envSetup = setup.environment;
+    parallelFlag = setup.parallelSchedule;
+    envSetup     = setup.environment;
     // The spaces (S20) and their content generation (S23a, phase A of the pipeline): the templates are checked first (a
     // template error is a setup error, fatal in every build, D1), then the generators, the space list and every plan
     {
@@ -201,6 +202,8 @@ World::World(const WorldSetup& setup)
         systems.add(Phase::Streaming, "space_unload", spaceUnloadSystem, RunOn::Host);
     }
     if (setup.systems) setup.systems(systems);
+    // S26c: the list is fixed now (WorldSetup owns it); the levels of both roles
+    buildSchedules();
 
     if (setup.classes) setup.classes(classes);
     classes.validateRegistration();
@@ -309,6 +312,8 @@ void World::setupProfiler()
     commandsCounter = prof.counter("commands_applied");
     recordsCounter  = prof.counter("structural_records");
     gridCounter     = prof.counter("grid_items");
+    // S26c: the levels run concurrently per step
+    levelsCounter = prof.counter("schedule.levels");
     if (net)
     {
         counterSentBytes     = prof.counter("net/sent_bytes");
@@ -409,6 +414,7 @@ bool World::reparentNow(Entity child, Entity parent)
 {
     SAIGA_ASSERT(!inStep(), "reparentNow: between steps");
     checkNotParallel("reparentNow");
+    exclusiveOnly("reparentNow");
     if (!reg.alive(child) || !reg.has<Parent>(child))
     {
         // Refused in every build
@@ -439,6 +445,7 @@ bool World::reparentNow(Entity child, Entity parent)
 Entity World::spawnByClass(const ClassList::ClassInfo& info, SpaceId space, const Vec3& position,
                            const std::function<void(Entity)>& initial)
 {
+    exclusiveOnly("spawn");
     SAIGA_ASSERT(!inStep(), "spawnByClass: between steps");
     const Entity e = beginSpawn(space);
     if (!e.valid()) return e;
@@ -459,6 +466,7 @@ Entity World::spawnByClass(const ClassList::ClassInfo& info, SpaceId space, cons
 Entity World::spawnByClassDeferred(const ClassList::ClassInfo& info, SpaceId space, const Vec3& position,
                                    const Quat& rotation, std::function<void(World&, Entity)> afterStart)
 {
+    exclusiveOnly("spawn");
     const Entity e = beginSpawn(space);
     if (!e.valid()) return e;
     const ClassList::ClassInfo* type = &info;
@@ -489,6 +497,12 @@ Entity World::spawnByClassDeferred(const ClassList::ClassInfo& info, SpaceId spa
 void World::recordOrRun(std::function<void(World&)> fn)
 {
     checkNotParallel("recordOrRun");
+    // S26c: routed inside a declared system (replayed after the level, then recorded as today)
+    if (SystemTask* task = currentSystemTask())
+    {
+        task->defer(makeCommand([f = std::move(fn)](World& w) mutable { w.recordOrRun(std::move(f)); }));
+        return;
+    }
     if (deferring())
         record(makeCommand(std::move(fn)));
     else
@@ -528,6 +542,7 @@ void World::runStepListeners()
 Entity World::beginSpawn(SpaceId space)
 {
     checkNotParallel("spawn");
+    exclusiveOnly("spawn");
     // An unknown space is refused in every build too (no entity, no hooks; PR review, S21)
     if (space >= spaceCount())
     {
@@ -594,6 +609,7 @@ void World::abandonSpawn(Entity e)
 void World::queueAction(const PlayerAction& action)
 {
     checkNotParallel("queueAction");
+    exclusiveOnly("queueAction");
     if (!reg.alive(action.player) || !reg.has<Player>(action.player))
     {
         // Refused in every build
@@ -617,6 +633,7 @@ void World::queueAction(const PlayerAction& action)
 void World::setOwner(Entity root, uint8_t peer)
 {
     checkNotParallel("setOwner");
+    exclusiveOnly("setOwner");
     // Refused in every build
     if (!isHost())
     {
@@ -669,6 +686,7 @@ void World::setOwner(Entity root, uint8_t peer)
 void World::ownerTeleport(Entity root, const Vec3& position, const Quat& rotation)
 {
     checkNotParallel("ownerTeleport");
+    exclusiveOnly("ownerTeleport");
     if (!isHost())
     {
         SAIGA_ASSERT(false, "ownerTeleport on a client (a host command)");
@@ -685,6 +703,7 @@ void World::ownerTeleport(Entity root, const Vec3& position, const Quat& rotatio
 void World::moveToSpace(Entity e, SpaceId space, const Vec3& position, const Quat& rotation)
 {
     checkNotParallel("moveToSpace");
+    exclusiveOnly("moveToSpace");
     // Code errors (the world API checks them and returns errors instead); refused without asserts too
     if (!reg.alive(e))
     {
@@ -739,6 +758,7 @@ void World::moveToSpace(Entity e, SpaceId space, const Vec3& position, const Qua
 bool World::requestTransition(Entity e, Entity link)
 {
     checkNotParallel("requestTransition");
+    exclusiveOnly("requestTransition");
     if (!isHost())
     {
         SAIGA_ASSERT(false, "requestTransition on a client (a host command)");
@@ -977,6 +997,7 @@ void World::deliverActions()
 PersistentId World::makePersistent(Entity e)
 {
     checkNotParallel("makePersistent");
+    exclusiveOnly("makePersistent");
     // The client's counter would collide with the host's IDs; refused in every build
     if (!isHost())
     {
@@ -1042,6 +1063,7 @@ const GeneratorList& World::generators() const
 
 bool World::spaceHasTerrain(SpaceId space) const
 {
+    checkResource(SystemResource::Residency, false, "spaceHasTerrain");
     SAIGA_ASSERT(space < spaceCount(), "World::spaceHasTerrain: unknown space");
     return pipeline->spaceHasTerrain(space);
 }
@@ -1073,6 +1095,7 @@ bool World::checkTombstone(ChunkId chunk, InstanceKey key, std::string* error) c
 void World::tombstone(ChunkId chunk, InstanceKey key)
 {
     checkNotParallel("tombstone");
+    exclusiveOnly("tombstone");
     std::string error;
     // Checked at the call in every build, also during a step (the error points at the caller); the placement version
     // cannot change before the flush (only tombstones and loads change records)
@@ -1143,6 +1166,7 @@ void World::onRecordChanged(const ChunkId& chunk)
 
 uint64_t World::contentHash(ChunkId chunk) const
 {
+    exclusiveOnly("contentHash");
     SAIGA_ASSERT(chunk.space < spaceCount(), "World::contentHash: unknown space");
     const SpaceGeneration& g = pipeline->space(chunk.space);
     return pipeline->chunkPlacement(chunk, g.current)->hashes.total;
@@ -1150,11 +1174,13 @@ uint64_t World::contentHash(ChunkId chunk) const
 
 double World::terrainHeight(SpaceId space, double x, double z) const
 {
+    checkResource(SystemResource::Terrain, false, "terrainHeight");
     return terrainSys->height(space, x, z);
 }
 
 int32_t World::terrainSample(SpaceId space, int64_t i, int64_t k) const
 {
+    checkResource(SystemResource::Terrain, false, "terrainSample");
     SAIGA_ASSERT(space < terrainSys->spaceCount(), "World::terrainSample: unknown space");
     return terrainSys->editedSample(space, i, k);
 }
@@ -1188,6 +1214,7 @@ bool World::checkTerrainEdit(SpaceId space, const TerrainBrush& brush, std::stri
 void World::editTerrain(SpaceId space, const TerrainBrush& brush)
 {
     checkNotParallel("editTerrain");
+    exclusiveOnly("editTerrain");
     // Refused like the other mutations of a load hook: catchable, the loader reports it as the hook's error
     if (loadHookPhase != 0) throw std::logic_error(kTerrainEditDuringLoad);
     std::string error;
@@ -1215,6 +1242,7 @@ void World::editTerrain(SpaceId space, const TerrainBrush& brush)
 
 void World::onTerrainChanged(SpaceId space, const SampleRect& box, bool load)
 {
+    exclusiveOnly("onTerrainChanged");
     if (box.empty()) return;
     // S25: every chunk whose closed range intersects the box differs from the newest commit (host, with a directory)
     if (isHost() && !load && !loadInProgress && store->trackingDirty() && space < terrainEditStore->spaceCount())
@@ -1339,6 +1367,7 @@ void World::queryRadius(SpaceId space, const Vec3& center, double radius, const 
 Entity World::create()
 {
     checkNotParallel("create");
+    exclusiveOnly("create");
     // A refused create still returns an entity handle the caller expects: refused only with asserts
     if (loadHookPhase) checkLoadHook("create", Entity{}, Transform::id);
     if (deferring())
@@ -1372,6 +1401,13 @@ Entity World::createIn(SpaceId space)
 void World::destroy(Entity e)
 {
     checkNotParallel("destroy");
+    // S26c: routed inside a declared system before any check (the checks read and may rebuild the link cache):
+    // replayed after the level in registration order, where they run exactly as in the serial order
+    if (SystemTask* task = currentSystemTask())
+    {
+        task->defer(makeCommand([e](World& w) { w.destroy(e); }));
+        return;
+    }
     if (loadHookPhase && !checkLoadHook("destroy", e, Transform::id)) return;
     if (!isHost() && repl->netIdOf(e) != 0)
     {
@@ -1681,6 +1717,8 @@ void World::abortStep()
     // dropped like its commands. None of this allocates (the capacity for the releases was reserved when the entities
     // were reserved; the event restore is a swap), so the cleanup cannot fail while the exception propagates.
     commands.clear();
+    // S26c: the routed calls of an interrupted level
+    for (SystemTask& t : levelTasks) t.deferred.clear();
     if (restore) events.abortStep();
     // The replication bookkeeping staged in the aborted phase is dropped (S16)
     repl->abort(aborted);
@@ -1765,7 +1803,163 @@ void World::checkNotParallel(const char* operation) const
 Rng& World::random()
 {
     checkNotParallel("random");
+    checkResource(SystemResource::Random, true, "random");
     return rng;
+}
+
+void World::exclusiveViolation(const AccessCheck& a, const char* operation)
+{
+    SAIGA_EXIT_ERROR(std::string(operation) + " in the declared system " + a.system + ": register it exclusive");
+}
+
+void World::resourceViolation(const AccessCheck& a, SystemResource r, bool write, const char* operation)
+{
+    SAIGA_EXIT_ERROR(std::string(a.system) + ": " + operation + (write ? " writes " : " reads ") + resourceName(r) +
+                     ", not declared (SystemAccess::" + (write ? "writes" : "reads") +
+                     "(SystemResource::" + resourceName(r) + "))");
+}
+
+void World::setParallelSchedule(bool on)
+{
+    SAIGA_ASSERT(!inStep(), "World::setParallelSchedule inside a step");
+    parallelFlag = on;
+}
+
+void World::buildSchedules()
+{
+    for (int p = kFirstPhase; p <= kLastPhase; ++p)
+    {
+        schedules[0][size_t(p)] = buildPhaseSchedule(systems.systems(Phase(p)), RunOn::Client);
+        schedules[1][size_t(p)] = buildPhaseSchedule(systems.systems(Phase(p)), RunOn::Host);
+    }
+}
+
+namespace
+{
+// Installs a task (and its access) on this thread for its call; restores the previous ones (also on an exception)
+class TaskScope
+{
+   public:
+    explicit TaskScope(SystemTask& task) : previousTask(currentSystemTask()), previousCheck(currentAccessCheck())
+    {
+        currentSystemTask()  = &task;
+        currentAccessCheck() = &task.check;
+    }
+    ~TaskScope()
+    {
+        currentSystemTask()  = previousTask;
+        currentAccessCheck() = previousCheck;
+    }
+    TaskScope(const TaskScope&)            = delete;
+    TaskScope& operator=(const TaskScope&) = delete;
+
+   private:
+    SystemTask* previousTask;
+    const AccessCheck* previousCheck;
+};
+}  // namespace
+
+void World::runLevel(Phase p, const std::vector<SystemList::System>& list, const ScheduleLevel& level, bool parallel)
+{
+    // ownerOf/ownedBy must not rebuild the cache inside the systems or their parallel loops (R-PAR-1); nothing inside
+    // a level dirties it (setOwner is exclusive-only, NetOwner and Parent changes are routed commands)
+    if (ownerCacheDirty) rebuildOwnerCache();
+    if (level.exclusive)
+    {
+        const uint32_t i = level.systems[0];
+        Profiler::Timer systemTimer(prof, systemScopes[size_t(p)][i]);
+        list[i].fn(*this, stepDt);
+        return;
+    }
+    const size_t n        = level.systems.size();
+    const bool concurrent = parallel && n >= 2;
+    if (levelTasks.size() < n) levelTasks.resize(n);
+    for (size_t k = 0; k < n; ++k)
+    {
+        SystemTask& t                = levelTasks[k];
+        const SystemList::System& sy = list[level.systems[k]];
+        t.world                      = this;
+        t.systemIndex                = level.systems[k];
+        t.name                       = sy.name.c_str();
+        t.access                     = &*sy.access;
+        t.check.reads                = &sy.access->readMask;
+        t.check.writes               = &sy.access->writeMask;
+        t.check.system               = t.name;
+        t.check.resourceReads        = sy.access->resourceReads;
+        t.check.resourceWrites       = sy.access->resourceWrites;
+        // The task's own parallelEach depth only where its parallelEach is nested (a concurrent level, item 6)
+        t.check.parallelDepth = concurrent ? &t.parallelDepth : nullptr;
+        t.deferred.clear();
+        t.replayIndex   = 0;
+        t.parallelDepth = 0;
+        t.milliseconds  = 0;
+        t.error         = nullptr;
+    }
+    if (concurrent)
+    {
+        // One chunk per system, also when only one of them has work this step (no per-step decision)
+        const bool timing = prof.enabled;
+        pool.parallelFor(
+            0, int64_t(n), 1,
+            [&](int64_t b, int64_t e)
+            {
+                for (int64_t k = b; k < e; ++k)
+                {
+                    SystemTask& t = levelTasks[size_t(k)];
+                    TaskScope scope(t);
+                    const auto start =
+                        timing ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
+                    try
+                    {
+                        list[t.systemIndex].fn(*this, stepDt);
+                    }
+                    catch (...)
+                    {
+                        t.error = std::current_exception();
+                    }
+                    if (timing)
+                        t.milliseconds =
+                            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+                }
+            });
+        prof.addCounter(levelsCounter, 1);
+        // The profiler is main-thread only: the systems' times in registration order
+        if (timing)
+            for (size_t k = 0; k < n; ++k)
+                prof.add(systemScopes[size_t(p)][levelTasks[k].systemIndex], levelTasks[k].milliseconds);
+        // The error of the lowest system index; the step aborts and no deferred call is applied
+        for (size_t k = 0; k < n; ++k)
+            if (levelTasks[k].error)
+            {
+                std::exception_ptr error = levelTasks[k].error;
+                for (size_t j = 0; j < n; ++j)
+                {
+                    levelTasks[j].deferred.clear();
+                    levelTasks[j].error = nullptr;
+                }
+                std::rethrow_exception(error);
+            }
+    }
+    else
+    {
+        // The serial order with the same routing and validation (an exception propagates at once, as before)
+        for (size_t k = 0; k < n; ++k)
+        {
+            SystemTask& t = levelTasks[k];
+            Profiler::Timer systemTimer(prof, systemScopes[size_t(p)][t.systemIndex]);
+            TaskScope scope(t);
+            list[t.systemIndex].fn(*this, stepDt);
+        }
+    }
+    // The routed calls of the level on this thread: tasks in registration order, calls in recording order (the original
+    // calls, with their checks, on the unchanged structural state)
+    for (size_t k = 0; k < n; ++k)
+    {
+        SystemTask& t = levelTasks[k];
+        for (t.replayIndex = 0; t.replayIndex < t.deferred.size(); ++t.replayIndex)
+            t.deferred[t.replayIndex]->apply(*this);
+        t.deferred.clear();
+    }
 }
 
 void World::runStep()
@@ -1796,17 +1990,11 @@ void World::runStep()
                 receiveMessages();
                 repl->afterReceive(false);
             }
-            const auto& list = systems.systems(phase);
-            const RunOn skip = isHost() ? RunOn::Client : RunOn::Host;
-            for (size_t i = 0; i < list.size(); ++i)
-            {
-                // RunOn filtering (§8.2): the host runs Host and Both, a client Client and Both
-                if (list[i].runOn == skip) continue;
-                // ownerOf/ownedBy must not rebuild the cache inside the system's parallel loops (R-PAR-1)
-                if (ownerCacheDirty) rebuildOwnerCache();
-                Profiler::Timer systemTimer(prof, systemScopes[size_t(p)][i]);
-                list[i].fn(*this, stepDt);
-            }
+            // The levels of the phase's schedule (S26c; RunOn filtered for this role, §8.2): concurrently with the
+            // parallel schedule and workers, else in registration order
+            const auto& list    = systems.systems(phase);
+            const bool parallel = parallelFlag && pool.workerThreads() > 0;
+            for (const ScheduleLevel& level : schedule(phase).levels) runLevel(phase, list, level, parallel);
             {
                 Profiler::Timer flushTimer(prof, flushScopes[size_t(p)]);
                 prof.addCounter(commandsCounter, double(commands.size()));
@@ -2030,6 +2218,7 @@ uint64_t World::hash() const
 {
     // TerrainEditStore::contentHash caches without synchronization (PR review): not from parallelEach bodies
     checkNotParallel("hash");
+    exclusiveOnly("hash");
     SAIGA_ASSERT(!inStep() && commands.empty(), "World::hash inside a step");
     Hasher h;
     reg.hashInto(h);
@@ -2103,6 +2292,7 @@ uint64_t World::hash() const
 
 void World::enqueueMessage(uint8_t peer, const MessageList::Entry& entry, std::vector<uint8_t> payload)
 {
+    checkResource(SystemResource::Outbox, true, "send");
     checkNotParallel("send");
     if (!net) SAIGA_EXIT_ERROR("World::send " + entry.name + ": the world has no transport");
     if (peer == net->localPeer()) SAIGA_EXIT_ERROR("World::send " + entry.name + ": to the own peer");
@@ -2138,6 +2328,7 @@ void World::enqueueMessage(uint8_t peer, const MessageList::Entry& entry, std::v
 
 void World::sendRaw(uint8_t peer, MessageId id, const uint8_t* data, size_t size)
 {
+    exclusiveOnly("sendRaw");
     const MessageList::Entry* e = messages.find(id);
     if (!e || !e->raw) SAIGA_EXIT_ERROR("World::sendRaw: the message " + std::to_string(id) + " is not a raw message");
     // The size before the buffer is read
@@ -2154,6 +2345,7 @@ void World::endSendBatch()
 
 void World::flushOutbox()
 {
+    exclusiveOnly("flushOutbox");
     if (outbox.empty() || !net) return;
     // Groups per (peer, channel, reliability) in first-seen order; send order inside a group
     struct Group
@@ -2629,6 +2821,7 @@ void World::renderMeshWritten(Entity e, bool added, const std::string* previous)
 void World::setRenderMesh(Entity e, const std::string& name)
 {
     checkNotParallel("setRenderMesh");
+    exclusiveOnly("setRenderMesh");
     std::string resolved = name;
     Vulkan::MeshId id    = 0;
     if (!resolveRenderMesh(resolved, id))

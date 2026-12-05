@@ -38,6 +38,7 @@ void World::setLoadedTransform(Entity e, const Transform& t)
 
 void World::unloadNow(Entity root, const ChunkId& chunk)
 {
+    exclusiveOnly("unloadNow");
     checkNotParallel("unloadNow");
     if (deferring())
     {
@@ -86,6 +87,7 @@ void World::unloadNow(Entity root, const ChunkId& chunk)
 
 void World::reloadChunkNow(const ChunkId& chunk)
 {
+    exclusiveOnly("reloadChunkNow");
     checkNotParallel("reloadChunkNow");
     if (deferring())
     {

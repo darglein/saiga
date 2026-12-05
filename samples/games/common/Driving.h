@@ -25,6 +25,7 @@ class Registry;
 namespace Game
 {
 using Engine::Entity;
+using Engine::SystemAccess;
 using Engine::World;
 
 /**
@@ -91,6 +92,8 @@ void removeDriver(World& host, uint8_t peer);
 // Transform (the host: the vehicle's Transform; a client: its RenderPose), so tools, the grid and interest see the
 // player at its vehicle. Plain setPose (nothing renders the driver)
 void driverPoseSystem(World& w, double dt);
+// Its declared access (S26c): the drivers' Transform, Driver, the vehicles' Transform / RenderPose
+SystemAccess driverPoseAccess();
 
 // --coop --demo: the demo pilots' gains stay stable up to a delay of 8 steps (EngineAppSetup::checkOptions)
 bool clampCoopDemoDelay(Engine::AppOptions& options, std::string& error);

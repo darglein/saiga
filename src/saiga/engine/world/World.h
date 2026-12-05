@@ -45,6 +45,8 @@
 #include "saiga/engine/world/SpatialGrid.h"
 #include "saiga/engine/world/StructuralLog.h"
 #include "saiga/engine/world/SystemList.h"
+#include "saiga/engine/world/SystemSchedule.h"
+#include "saiga/engine/world/SystemTask.h"
 #include "saiga/export.h"
 #include "saiga/vulkan/scene/RenderSceneTypes.h"
 
@@ -112,8 +114,11 @@ struct WorldConfig
 struct WorldSetup
 {
     uint64_t seed = 1;
-    // Threads of the frame JobPool for parallelEach, including the calling thread (1: serial)
+    // Threads of the frame JobPool for parallelEach and the parallel schedule, including the calling thread (1: serial)
     int workerThreads = 1;
+    // S26c: the declared systems of a level run concurrently on the frame JobPool (with more than 1 thread); false: the
+    // serial order (registration order, one system at a time; validation and routing as with the schedule)
+    bool parallelSchedule = true;
     WorldConfig config;
     // The game's registration lists; the engine's lists are always registered first
     void (*components)(Registry&)  = nullptr;
@@ -419,29 +424,38 @@ class SAIGA_ENGINE_API World
     // do not change (end-of-scenario sync, §17.3)
     void stepNetworkOnly();
     // Replication state (engine-internal; S16)
-    Replication& replication() { return *repl; }
+    Replication& replication()
+    {
+        exclusiveOnly("replication");
+        return *repl;
+    }
     const Replication& replication() const { return *repl; }
     // World-state components (registerGlobal) on the world-state entity, space-state components (registerSpaceState)
     // on the space-state entity of the space (one per space, S21). A component that is not registered as global or
     // space state asserts.
+    // S26c: in a declared system the component is checked as usual, plus the resource Globals (read)
     template <class T>
     T& global()
     {
+        checkResource(SystemResource::Globals, false, "global");
         return reg.get<T>(globalEntity<T>());
     }
     template <class T>
     const T& readGlobal() const
     {
+        checkResource(SystemResource::Globals, false, "readGlobal");
         return reg.read<T>(const_cast<World*>(this)->globalEntity<T>());
     }
     template <class T>
     T& spaceState(SpaceId space)
     {
+        checkResource(SystemResource::Globals, false, "spaceState");
         return reg.get<T>(spaceStateEntityOf<T>(space));
     }
     template <class T>
     const T& readSpaceState(SpaceId space) const
     {
+        checkResource(SystemResource::Globals, false, "readSpaceState");
         return reg.read<T>(const_cast<World*>(this)->spaceStateEntityOf<T>(space));
     }
     // The world-state entity (Entity{} if no global component is registered) and the space-state entity of a space
@@ -484,9 +498,17 @@ class SAIGA_ENGINE_API World
     // Never allocates; const and thread safe (parallelEach)
     int32_t terrainSample(SpaceId space, int64_t i, int64_t k) const;
     // The terrain modification state (tests, tools, the visual path; read-only)
-    const TerrainEditStore& terrainEdits() const { return *terrainEditStore; }
+    const TerrainEditStore& terrainEdits() const
+    {
+        checkResource(SystemResource::Terrain, false, "terrainEdits");
+        return *terrainEditStore;
+    }
     // Engine-internal: the mutable state (the edit path, the replication's handlers, loads; store tests)
-    TerrainEditStore& terrainEditsForUpdate() { return *terrainEditStore; }
+    TerrainEditStore& terrainEditsForUpdate()
+    {
+        exclusiveOnly("terrainEditsForUpdate");
+        return *terrainEditStore;
+    }
     // Host: terraforms a space with a brush (§12.2; S22). The space must exist and be an open world (with or without a
     // height hook: base 0 without one, D1) and the brush must pass validateBrush for it; the role, the space and the
     // brush are checked at the call (also during a step, before anything is recorded): a violation stops the program
@@ -539,7 +561,11 @@ class SAIGA_ENGINE_API World
     bool writesGenerationState() const;
     // The chunk records (state: the placement version and the tombstones per recorded chunk, the host's stamped chunks)
     const ChunkRecords& contentRecords() const { return *chunkRecords; }
-    ChunkRecords& contentRecordsForUpdate() { return *chunkRecords; }
+    ChunkRecords& contentRecordsForUpdate()
+    {
+        exclusiveOnly("contentRecordsForUpdate");
+        return *chunkRecords;
+    }
     // S23b: the effective record of a chunk (§12.1): its record, else {the space's current placement version, no
     // tombstones} (equal on host and clients: a client adopts the host's pins, S26)
     uint16_t effectivePlacementVersion(const ChunkId& chunk) const;
@@ -568,9 +594,17 @@ class SAIGA_ENGINE_API World
     // saved in BASE / RBAS, sent with ChunkSnapshot bit 3; not in hash()); the background conversion after a load or
     // an open (host)
     const StoredBases& storedBases() const { return *storedBaseStore; }
-    StoredBases& storedBasesForUpdate() { return *storedBaseStore; }
+    StoredBases& storedBasesForUpdate()
+    {
+        exclusiveOnly("storedBasesForUpdate");
+        return *storedBaseStore;
+    }
     const StoredBaseConversion& storedBaseConversion() const { return *baseConversion; }
-    StoredBaseConversion& storedBaseConversionForUpdate() { return *baseConversion; }
+    StoredBaseConversion& storedBaseConversionForUpdate()
+    {
+        exclusiveOnly("storedBaseConversionForUpdate");
+        return *baseConversion;
+    }
     // Engine-internal: the listeners of onRecordChanged (the content render system, the terrain's grass path)
     int addRecordListener(std::function<void(const ChunkId&)> fn)
     {
@@ -589,15 +623,31 @@ class SAIGA_ENGINE_API World
     // Players (ScenarioWorld); a mode other than None needs a render sink (asserted)
     void setContentRenderSettings(const ContentRenderSettings& settings);
     const ContentRenderSystem& contentRender() const { return *contentRenderSys; }
-    ContentRenderSystem& contentRenderForUpdate() { return *contentRenderSys; }
+    ContentRenderSystem& contentRenderForUpdate()
+    {
+        exclusiveOnly("contentRenderForUpdate");
+        return *contentRenderSys;
+    }
     // S27a (§10.4): the far content of the view camera's space (spaces with farLevels > 0 and View centres); runtime
     // settings (not saved; between steps)
     void setFarContentSettings(const FarContentSettings& settings);
     const FarContentSystem& farContent() const { return *farContentSys; }
-    FarContentSystem& farContentForUpdate() { return *farContentSys; }
+    FarContentSystem& farContentForUpdate()
+    {
+        exclusiveOnly("farContentForUpdate");
+        return *farContentSys;
+    }
     // The terrain of the spaces (streaming, samples; engine-internal and the app)
-    TerrainSystem& terrain() { return *terrainSys; }
-    const TerrainSystem& terrain() const { return *terrainSys; }
+    TerrainSystem& terrain()
+    {
+        exclusiveOnly("terrain");
+        return *terrainSys;
+    }
+    const TerrainSystem& terrain() const
+    {
+        exclusiveOnly("terrain");
+        return *terrainSys;
+    }
 
     // ---- streaming (§12.3, §12.4; S24) ----------------------------------------------------------------------------
 
@@ -609,8 +659,17 @@ class SAIGA_ENGINE_API World
     const StreamingSettings& streamingSettings() const { return streamSettings; }
     void setStreamingSynchronous(bool on);
     // The resident chunk set (engine-internal; tests, tools)
-    ChunkResidency& residency() { return *residencyPtr; }
-    const ChunkResidency& residency() const { return *residencyPtr; }
+    // S26c: in a declared system the resource Residency (write; const: read)
+    ChunkResidency& residency()
+    {
+        checkResource(SystemResource::Residency, true, "residency");
+        return *residencyPtr;
+    }
+    const ChunkResidency& residency() const
+    {
+        checkResource(SystemResource::Residency, false, "residency");
+        return *residencyPtr;
+    }
     // The chunk at (x, z) (clamped to the space's chunk range) is requested and resident (G7); true in a world without
     // streaming (everything is available on demand)
     bool chunkReady(SpaceId space, double x, double z) const;
@@ -625,7 +684,11 @@ class SAIGA_ENGINE_API World
     // no-op without streaming
     void refreshSimulated(Entity e);
     // The Simulated evaluation (engine-internal; tests)
-    SimulationSet& simulationSet() { return *simulation; }
+    SimulationSet& simulationSet()
+    {
+        exclusiveOnly("simulationSet");
+        return *simulation;
+    }
     const SimulationSet& simulationSet() const { return *simulation; }
     // Host: an arrival of a root at a pose in a space (§12.4; G12): adds PendingTransition (rotation: the root's
     // current one). In a streaming world a player root is held (frozen, hidden, its pose unchanged) until the arrival's
@@ -648,7 +711,11 @@ class SAIGA_ENGINE_API World
     // on a client also until the move's OwnerCommand is applied)
     bool heldRoot(Entity root) const;
     // Engine-internal: the entity and its descendants, parents before children; whether it has children
-    std::vector<Entity> subtree(Entity root) const { return collectSubtree(root); }
+    std::vector<Entity> subtree(Entity root) const
+    {
+        exclusiveOnly("subtree");
+        return collectSubtree(root);
+    }
     bool hasChildren(Entity e) const { return childCount(e) > 0; }
     // Engine-internal (S24 interface 5, added by S25): fn runs at every step start of a streaming world, after the
     // residency refresh and before phase 1 (between steps: structural changes apply at once)
@@ -693,9 +760,21 @@ class SAIGA_ENGINE_API World
     // The stored entity groups and space records (tools, tests)
     const ChunkStore& chunkStoreView() const { return *store; }
     // Engine-internal
-    ChunkStore& chunkStore() { return *store; }
-    EntityUnloading& entityUnloading() { return *unloading; }
-    SaveDirectory* saveDirectory() { return saveDir.get(); }
+    ChunkStore& chunkStore()
+    {
+        exclusiveOnly("chunkStore");
+        return *store;
+    }
+    EntityUnloading& entityUnloading()
+    {
+        exclusiveOnly("entityUnloading");
+        return *unloading;
+    }
+    SaveDirectory* saveDirectory()
+    {
+        exclusiveOnly("saveDirectory");
+        return saveDir.get();
+    }
     // Engine-internal: the unload command of a root into the chunk's groups (at once between steps and at a flush,
     // else a command); no onDestroy, the structural log's records are unloaded
     void unloadNow(Entity root, const ChunkId& chunk);
@@ -708,6 +787,7 @@ class SAIGA_ENGINE_API World
     // ---- time and steps (§8.3, §8.6) -----------------------------------------------------------------------------
 
     // The world's random stream (PCG32 seeded from WorldSetup::seed; part of the hash and saves). Not in parallelEach.
+    // S26c: in a declared system the resource Random (write)
     Rng& random();
     double dt() const { return stepDt; }
     // The setup's context (WorldSetup::setContext); a missing context or another type stops the program in every build
@@ -744,9 +824,16 @@ class SAIGA_ENGINE_API World
     void setTimeScale(double s);
     double timeScale() const { return scale; }
     uint64_t droppedSteps() const { return dropped; }
-    // Threads of parallelEach including the caller (1: serial); between steps
+    // Threads of parallelEach and the parallel schedule including the caller (1: serial); between steps
     void setWorkerThreads(int n);
     int workerThreads() const { return pool.workerThreads() + 1; }
+    // S26c (docs/engine_design.md §8.2): the declared systems of a level run concurrently when this is on and the
+    // frame pool has workers (WorldSetup::parallelSchedule); off or with 1 thread: the serial order. The result is the
+    // same either way. Between steps
+    void setParallelSchedule(bool on);
+    bool parallelSchedule() const { return parallelFlag; }
+    // The levels of a phase for this world's role (built once at the end of the constructor)
+    const PhaseSchedule& schedule(Phase p) const { return schedules[isHost() ? 0 : 1][size_t(p)]; }
     // The time not yet stepped by advance (app state, not saved; a replacement world of a scenario continues with it)
     double accumulatedTime() const { return accumulator; }
     void setAccumulatedTime(double t) { accumulator = t; }
@@ -838,7 +925,11 @@ class SAIGA_ENGINE_API World
     void setRenderSink(RenderSink* sink);
     RenderSink* renderSink() const;
     // The extract (catch-up, interpolatedPose; §10.3)
-    ExtractSystem& extract() { return *extractor; }
+    ExtractSystem& extract()
+    {
+        exclusiveOnly("extract");
+        return *extractor;
+    }
     const ExtractSystem& extract() const { return *extractor; }
     // The mesh an entity renders (adds RenderInstance if missing; empty: tracked, not drawn). An unknown name is
     // refused in every build (asserts). During a step a command (applied at the phase's flush)
@@ -886,13 +977,23 @@ class SAIGA_ENGINE_API World
 
     // ---- engine-internal -----------------------------------------------------------------------------------------
 
-    Registry& registry() { return reg; }
+    // S26c: the escape hatches below (non-const) are exclusive-only: a fatal error inside a declared system. The const
+    // registry() is allowed (registration queries; component reads through it are checked by the registry)
+    Registry& registry()
+    {
+        exclusiveOnly("registry");
+        return reg;
+    }
     const Registry& registry() const { return reg; }
     const ClassList& classList() const { return classes; }
     const SystemList& systemList() const { return systems; }
     const ActionList& actionList() const { return actionNames; }
     // Step timings and counters (§17.1, S10); the app adds frame and GPU numbers from S13
-    Profiler& profiler() { return prof; }
+    Profiler& profiler()
+    {
+        exclusiveOnly("profiler");
+        return prof;
+    }
     int objectsUpdatedCounter() const { return updatedCounter; }
     const Profiler& profiler() const { return prof; }
     const WorldConfig& worldConfig() const { return config; }
@@ -900,12 +1001,17 @@ class SAIGA_ENGINE_API World
     // test or tool setting); the next tickSystem evaluates every object again when it changes.
     void setTickEveryStep(bool on) { tickAll = on; }
     bool tickEveryStep() const { return tickAll; }
+    // The public members below are engine state of exclusive systems (S26c: exclusive-only, not guarded)
     // The value the last tick evaluation used (gameplay/TickSystem)
     bool tickEveryStepApplied = false;
     // Player cells of the last tick evaluation (space, x, z in TickPolicy::ringSize cells), sorted
     // (gameplay/TickSystem)
     std::vector<std::array<int64_t, 3>> tickPlayerCells;
-    StructuralLog& structuralLog() { return log; }
+    StructuralLog& structuralLog()
+    {
+        exclusiveOnly("structuralLog");
+        return log;
+    }
     // Unsorted queryRadius for order-insensitive engine callers (interest sets, ticking): fn(Entity, const Vec3&
     // gridPosition) for each alive entity of the space within radius that has all components of mask, in an
     // unspecified order. gridPosition is the position the decision was made with (the last phase 6), so a caller that
@@ -915,6 +1021,7 @@ class SAIGA_ENGINE_API World
     template <class F>
     void forEachWithin(SpaceId space, const Vec3& center, double radius, const ComponentMask& mask, F&& fn) const
     {
+        checkResource(SystemResource::SpatialGrid, false, "queryRadius");
         grid.forEachWithin(space, center, radius,
                            [&](const SpatialGrid::Item& it)
                            {
@@ -924,8 +1031,16 @@ class SAIGA_ENGINE_API World
                            });
     }
     // The grid of queryRadius (updated by spatialGridSystem in phase 6) and its structural log consumer
-    SpatialGrid& spatialGrid() { return grid; }
-    const SpatialGrid& spatialGrid() const { return grid; }
+    SpatialGrid& spatialGrid()
+    {
+        exclusiveOnly("spatialGrid");
+        return grid;
+    }
+    const SpatialGrid& spatialGrid() const
+    {
+        exclusiveOnly("spatialGrid");
+        return grid;
+    }
     int spatialGridConsumer() const { return gridConsumer; }
     Phase currentPhase() const { return phase; }
     bool inStep() const { return phase != Phase::None; }
@@ -933,7 +1048,11 @@ class SAIGA_ENGINE_API World
     bool canSave() const { return isHost() && !inStep() && hookDepth == 0 && loadHookPhase == 0; }
     // Entities whose Transform changed in this or the previous step, sorted by index (built in phase 6)
     const std::vector<uint32_t>& changedTransforms() const { return changed; }
-    std::vector<uint32_t>& changedTransformsForUpdate() { return changed; }
+    std::vector<uint32_t>& changedTransformsForUpdate()
+    {
+        exclusiveOnly("changedTransformsForUpdate");
+        return changed;
+    }
     // Set when Parent components or entities change: phase 6 rebuilds the depth-sorted child list
     bool hierarchyDirty = true;
     // The entities with a Parent, parents before children (depth, then index); rebuilt by phase 6 when dirty
@@ -1156,6 +1275,41 @@ class SAIGA_ENGINE_API World
     void flushCommands();
     void runStep();
     void checkNotParallel(const char* operation) const;
+
+    // ---- the parallel schedule (S26c)
+    // A fatal error in every build inside a declared system (the exclusive-only APIs, the escape hatches)
+    void exclusiveOnly(const char* operation) const
+    {
+        if (const AccessCheck* a = currentAccessCheck()) exclusiveViolation(*a, operation);
+    }
+    static void exclusiveViolation(const AccessCheck& a, const char* operation);
+    // The resource checks of the validation mode (builds with asserts)
+    void checkResource(SystemResource r, bool write, const char* operation) const
+    {
+#ifdef SAIGA_ASSERTS
+        if (const AccessCheck* a = currentAccessCheck())
+        {
+            const uint8_t bit = SystemAccess::bit(r);
+            if (write ? !(a->resourceWrites & bit) : !((a->resourceReads | a->resourceWrites) & bit))
+                resourceViolation(*a, r, write, operation);
+        }
+#else
+        (void)r;
+        (void)write;
+        (void)operation;
+#endif
+    }
+    static void resourceViolation(const AccessCheck& a, SystemResource r, bool write, const char* operation);
+    // The systems of one level of phase p
+    void runLevel(Phase p, const std::vector<SystemList::System>& list, const ScheduleLevel& level, bool parallel);
+    // Builds the schedules of both roles (the end of the constructor)
+    void buildSchedules();
+    // [0]: the host's, [1]: a client's; by phase
+    std::array<std::array<PhaseSchedule, size_t(kLastPhase) + 1>, 2> schedules;
+    bool parallelFlag = true;
+    // The tasks of the running level (reused: their deferred lists keep their capacity)
+    std::vector<SystemTask> levelTasks;
+    int levelsCounter = -1;
 
     void activateNow(Entity e);
     // spawn: the entity (reserved during a step), then at the flush Transform and Behaviour, the initial components,
@@ -1390,6 +1544,13 @@ void World::add(Entity e, A&&... args)
     static_assert(T::id != ComponentId(EngineComponent::Persistent), "Persistent is added by makePersistent");
     checkNotParallel("add");
     T value = makeComponent<T>(std::forward<A>(args)...);
+    // S26c: inside a declared system the call is routed: replayed (this function again, with its checks) after the
+    // level in registration order
+    if (SystemTask* task = currentSystemTask())
+    {
+        task->defer(makeCommand([e, v = std::move(value)](World& w) mutable { w.add<T>(e, std::move(v)); }));
+        return;
+    }
     // During a flush an entity (or a parent) reserved later in the phase is not active yet: the add follows its
     // activation
     bool defer = deferring() || (flushing && reg.reserved(e));
@@ -1420,6 +1581,11 @@ template <class T>
 void World::remove(Entity e)
 {
     checkNotParallel("remove");
+    if (SystemTask* task = currentSystemTask())
+    {
+        task->defer(makeCommand([e](World& w) { w.remove<T>(e); }));
+        return;
+    }
     if (deferring() || (flushing && reg.reserved(e)))
     {
         SAIGA_ASSERT(reg.alive(e) || reg.reserved(e), std::string("remove<") + T::name + ">: the entity is not alive");

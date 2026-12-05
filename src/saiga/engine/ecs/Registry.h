@@ -10,6 +10,7 @@
 #include "saiga/engine/components/Transform.h"
 #include "saiga/engine/core/Hash.h"
 #include "saiga/engine/core/JobPool.h"
+#include "saiga/engine/ecs/AccessCheck.h"
 #include "saiga/engine/ecs/ComponentMask.h"
 #include "saiga/engine/ecs/ComponentPool.h"
 #include "saiga/engine/ecs/Entity.h"
@@ -206,8 +207,15 @@ class SAIGA_ENGINE_API Registry
 
     // True while a view iterates (structural changes assert); atomic: views nested in parallelEach run on workers
     bool iterating() const { return iterationDepth.load(std::memory_order_relaxed) > 0; }
-    // True while a parallelEach body runs (structural changes, commands, events and random() assert)
-    bool inParallelEach() const { return parallelDepth.load(std::memory_order_relaxed) > 0; }
+    // True while a parallelEach body runs (structural changes, commands, events and random() assert). S26c: inside a
+    // declared system of a level with two or more systems, the task's own depth (its parallelEach is nested and runs
+    // on its thread; another system of the level is not inside it); everywhere else the global depth
+    bool inParallelEach() const
+    {
+        const AccessCheck* a = currentAccessCheck();
+        if (a && a->parallelDepth) return *a->parallelDepth > 0;
+        return parallelDepth.load(std::memory_order_relaxed) > 0;
+    }
     // The pool of parallelEach (the World's frame JobPool); without one parallelEach runs serially
     void setJobPool(JobPool* pool) { jobPool = pool; }
 
@@ -485,6 +493,7 @@ bool Registry::has(Entity e) const
 template <class T>
 T& Registry::get(Entity e)
 {
+    checkComponentWrite<T>("get");
     checkAlive(e, "get");
     if constexpr (T::id == Transform::id)
     {
@@ -502,6 +511,7 @@ T& Registry::get(Entity e)
 template <class T>
 T* Registry::tryGet(Entity e)
 {
+    checkComponentWrite<T>("tryGet");
     checkAlive(e, "tryGet");
     if constexpr (T::id == Transform::id)
     {
@@ -512,9 +522,11 @@ T* Registry::tryGet(Entity e)
         return pool<T>().find(e.index);
 }
 
+// S26c: read and tryRead have their own path (a read checks a declared read, never a write)
 template <class T>
 const T& Registry::read(Entity e) const
 {
+    checkComponentRead<T>("read");
     if constexpr (T::id == Transform::id)
     {
         // No change mark: read-only
@@ -522,19 +534,28 @@ const T& Registry::read(Entity e) const
         return transforms[e.index];
     }
     else
-        return const_cast<Registry*>(this)->get<T>(e);
+    {
+        checkAlive(e, "get");
+        const auto& p = pool<T>();
+        SAIGA_ASSERT(p.has(e.index), "get: " + describe(e) + " has no " + T::name);
+        return p.at(e.index);
+    }
 }
 
 template <class T>
 const T* Registry::tryRead(Entity e) const
 {
+    checkComponentRead<T>("tryRead");
     if constexpr (T::id == Transform::id)
     {
         checkAlive(e, "tryGet");
         return &transforms[e.index];
     }
     else
-        return const_cast<Registry*>(this)->tryGet<T>(e);
+    {
+        checkAlive(e, "tryGet");
+        return pool<T>().find(e.index);
+    }
 }
 
 template <class... C>
@@ -557,11 +578,13 @@ namespace Engine
 template <class... C>
 View<C...> Registry::view(uint8_t requiredFlags)
 {
+    checkViewAccess<C...>();
     return View<C...>(*this, requiredFlags);
 }
 template <class... C>
 View<C...> Registry::ownedView(uint8_t requiredFlags, const OwnerTable& owners, uint8_t peer)
 {
+    checkViewAccess<C...>();
     return View<C...>(*this, requiredFlags, owners, peer);
 }
 

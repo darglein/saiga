@@ -93,6 +93,7 @@ bool World::checkArrival(Entity e, SpaceId space, const Vec3& position, std::str
 
 bool World::requestArrival(Entity e, SpaceId space, const Vec3& position, std::optional<Quat> rotation)
 {
+    exclusiveOnly("requestArrival");
     checkNotParallel("requestArrival");
     // Code errors (asserts, refused in every build): the role and the entity, as requestTransition
     if (!isHost())

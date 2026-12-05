@@ -212,10 +212,24 @@ ScenarioResult runScenario(const WorldSetup& setup, const ScenarioList::Entry& e
     }
     else if (variant == ScenarioVariant::Repeat)
     {
-        auto record   = [](ScenarioWorld& w, Run& r) { w.control.hashes = &r.hashes; };
-        Run a         = runOnce(setup, entry, options, record);
+        auto record = [](ScenarioWorld& w, Run& r) { w.control.hashes = &r.hashes; };
+        // S26c: run 1 in the serial order, run 2 on the parallel schedule (compareSchedules)
+        WorldSetup s1 = setup;
         WorldSetup s2 = setup;
+        if (options.compareSchedules)
+        {
+            s1.parallelSchedule = false;
+            s2.parallelSchedule = true;
+            s2.workerThreads    = std::max(3, setup.workerThreads);
+        }
         if (options.varyThreads) s2.workerThreads = setup.workerThreads > 1 ? 1 : 3;
+        auto configuration = [](const WorldSetup& w)
+        {
+            return std::string(w.parallelSchedule ? "parallel schedule" : "serial order") + ", " +
+                   std::to_string(w.workerThreads) + (w.workerThreads == 1 ? " thread" : " threads");
+        };
+        const std::string configurations = "\n  (run 1: " + configuration(s1) + "; run 2: " + configuration(s2) + ")";
+        Run a                            = runOnce(s1, entry, options, record);
         // After the deadline no second run and no comparison (they would report a difference that is not one)
         Run b;
         bool stopped = stoppedByDeadline(a);
@@ -268,7 +282,7 @@ ScenarioResult runScenario(const WorldSetup& setup, const ScenarioList::Entry& e
                             w.control.stopSave = out;
                         };
                     };
-                    const Run ra = runOnce(setup, entry, options, stopAt(&saveA));
+                    const Run ra = runOnce(s1, entry, options, stopAt(&saveA));
                     Run rb;
                     if (pastDeadline(options))
                         rb.failures.push_back(kDeadlineFailure);  // not started
@@ -301,7 +315,7 @@ ScenarioResult runScenario(const WorldSetup& setup, const ScenarioList::Entry& e
                 else
                     message = "repeat: the final states differ (hash " + hex(a.finalHash) + " != " + hex(b.finalHash) +
                               "): a change after the last step" + describeDiff(a.finalSave, b.finalSave);
-                result.failures.push_back(message);
+                result.failures.push_back(message + configurations);
             }
         }
     }

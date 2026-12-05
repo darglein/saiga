@@ -51,6 +51,7 @@ ChunkId World::chunkAt(SpaceId space, double x, double z) const
 
 bool World::chunkReady(SpaceId space, double x, double z) const
 {
+    checkResource(SystemResource::Residency, false, "chunkReady");
     if (!config.streaming) return true;
     if (space >= spaceCount()) return false;
     return residencyPtr->ready(chunkAt(space, x, z));
@@ -68,6 +69,7 @@ bool World::completeResidency(double timeoutSeconds)
 
 void World::refreshSimulated(Entity e)
 {
+    exclusiveOnly("refreshSimulated");
     if (!config.streaming) return;
     simulation->refresh(e);
 }
