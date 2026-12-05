@@ -212,7 +212,7 @@ class SAIGA_ENGINE_API Registry
     // on its thread; another system of the level is not inside it); everywhere else the global depth
     bool inParallelEach() const
     {
-        const AccessCheck* a = currentAccessCheck();
+        const AccessCheck* a = activeAccessCheck();
         if (a && a->parallelDepth) return *a->parallelDepth > 0;
         return parallelDepth.load(std::memory_order_relaxed) > 0;
     }

@@ -78,7 +78,7 @@ class View
         const Traversal tr = traversal();
         const int64_t n    = int64_t(tr.count);
         // S26c: the declared system's access is installed on the workers for each chunk (validation of the bodies)
-        const AccessCheck* check = currentAccessCheck();
+        const AccessCheck* check = activeAccessCheck();
         auto body                = [&](int64_t begin, int64_t end)
         {
             AccessCheckScope scope(check);
@@ -117,7 +117,7 @@ class View
         int* local;
         explicit ParallelGuard(Registry& r) : r(r)
         {
-            const AccessCheck* a = currentAccessCheck();
+            const AccessCheck* a = activeAccessCheck();
             local                = a ? a->parallelDepth : nullptr;
             if (local)
                 ++*local;
