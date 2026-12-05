@@ -754,6 +754,7 @@ void ScenarioWorld::saveLoad()
     fresh->setTimeScale(w->timeScale());
     fresh->setAccumulatedTime(w->accumulatedTime());
     fresh->setWorkerThreads(w->workerThreads());
+    fresh->setParallelSchedule(w->parallelSchedule());
     w->removeStepListener(stepListener);
     w->removeStepListener(countListener);
     for (int id : ownListeners) w->removeStepListener(id);

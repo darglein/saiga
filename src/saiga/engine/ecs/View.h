@@ -77,7 +77,13 @@ class View
         ParallelGuard parallel(*reg);
         const Traversal tr = traversal();
         const int64_t n    = int64_t(tr.count);
-        auto body          = [&](int64_t begin, int64_t end) { run(fn, tr, size_t(begin), size_t(end)); };
+        // S26c: the declared system's access is installed on the workers for each chunk (validation of the bodies)
+        const AccessCheck* check = currentAccessCheck();
+        auto body                = [&](int64_t begin, int64_t end)
+        {
+            AccessCheckScope scope(check);
+            run(fn, tr, size_t(begin), size_t(end));
+        };
         if (reg->jobPool)
             reg->jobPool->parallelFor(0, n, chunk, body);
         else if (n > 0)
@@ -103,11 +109,28 @@ class View
         IterationGuard(const IterationGuard&)            = delete;
         IterationGuard& operator=(const IterationGuard&) = delete;
     };
+    // S26c: a task inside a level of two or more systems counts its own depth (its parallelEach runs nested on its
+    // thread), everything else the registry's global depth (Registry::inParallelEach)
     struct ParallelGuard
     {
         Registry& r;
-        explicit ParallelGuard(Registry& r) : r(r) { r.parallelDepth++; }
-        ~ParallelGuard() { r.parallelDepth--; }
+        int* local;
+        explicit ParallelGuard(Registry& r) : r(r)
+        {
+            const AccessCheck* a = currentAccessCheck();
+            local                = a ? a->parallelDepth : nullptr;
+            if (local)
+                ++*local;
+            else
+                r.parallelDepth++;
+        }
+        ~ParallelGuard()
+        {
+            if (local)
+                --*local;
+            else
+                r.parallelDepth--;
+        }
         ParallelGuard(const ParallelGuard&)            = delete;
         ParallelGuard& operator=(const ParallelGuard&) = delete;
     };

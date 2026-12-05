@@ -268,10 +268,14 @@ WorldSetup racingWorldSetup(std::shared_ptr<const RacingContext> context)
     };
     s.systems = [](SystemList& l)
     {
-        l.add(Phase::Gameplay, "racingDemoPilot", racingDemoPilotSystem, RunOn::Client);
-        l.add(Phase::Gameplay, "vehicle", vehicleSystem);
-        l.add(Phase::Gameplay, "lapTimer", lapTimerSystem);
-        l.add(Phase::Gameplay, "driverPose", driverPoseSystem, RunOn::Both);
+        // S26c: declared systems (the access of their bodies and helpers: seatControls, vehicleOf)
+        l.add(Phase::Gameplay, "racingDemoPilot", racingDemoPilotSystem, RunOn::Client,
+              SystemAccess().view<VehicleControls, DemoPilot, const Driver>().reads<Transform, VehicleState>());
+        l.add(Phase::Gameplay, "vehicle", vehicleSystem, RunOn::Host,
+              SystemAccess().view<Transform, VehicleState>().reads<VehicleSeat, VehicleControls>());
+        l.add(Phase::Gameplay, "lapTimer", lapTimerSystem, RunOn::Host,
+              SystemAccess().view<const Transform, const VehicleState, LapState>());
+        l.add(Phase::Gameplay, "driverPose", driverPoseSystem, RunOn::Both, driverPoseAccess());
     };
     s.classes = [](ClassList& c)
     {

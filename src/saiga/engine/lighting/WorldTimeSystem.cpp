@@ -73,7 +73,9 @@ void worldTimeSystem(World& world, double dt)
 
 void addEnvironmentSystems(SystemList& systems)
 {
-    systems.add(Phase::Gameplay, "world_time", worldTimeSystem, RunOn::Host);
+    // S26c: declared (readGlobal / global<WorldTime>, read / get<Weather> of the space-state entities)
+    systems.add(Phase::Gameplay, "world_time", worldTimeSystem, RunOn::Host,
+                SystemAccess().writes<WorldTime, Weather>().reads(SystemResource::Globals));
 }
 
 }  // namespace Engine

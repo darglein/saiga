@@ -1604,8 +1604,13 @@ TEST(ScenarioRunner, ThreadDependenceOnlyWithVaryThreads)
                        for (int i = 0; i < 4000; ++i) w.world().add<WorkerFlag>(w.world().create());
                        w.step();
                    });
-    EXPECT_TRUE(runScenario(scenarioSetup(), e, ScenarioVariant::Repeat).passed);
-    ScenarioOptions vary;
+    // S26c: the Repeat variant compares the serial order with the parallel schedule at 3 threads by default, and
+    // workerFlagSystem's result depends on the thread count (on purpose): the comparison is turned off here to test
+    // the thread rule alone (the one deliberate change of this test)
+    ScenarioOptions same;
+    same.compareSchedules = false;
+    EXPECT_TRUE(runScenario(scenarioSetup(), e, ScenarioVariant::Repeat, same).passed);
+    ScenarioOptions vary   = same;
     vary.varyThreads       = true;
     const ScenarioResult r = runScenario(scenarioSetup(), e, ScenarioVariant::Repeat, vary);
     EXPECT_FALSE(r.passed);

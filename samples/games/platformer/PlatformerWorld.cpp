@@ -455,7 +455,9 @@ WorldSetup platformerWorldSetup(std::shared_ptr<const PlatformerContext> context
         // The pilot runs on the hero's owner: a client's (--coop --demo), or a host-owned hero with DemoPilot (the
         // single-world scenario variants)
         l.add(Phase::Behaviour, "platformerDemoPilot", platformerDemoPilotSystem, RunOn::Both);
-        l.add(Phase::Gameplay, "characterController", characterControllerSystem, RunOn::Both);
+        // S26c: declared; platformerInteract (emits, reads doors of every space) and space_link stay exclusive
+        l.add(Phase::Gameplay, "characterController", characterControllerSystem, RunOn::Both,
+              SystemAccess().view<Transform, CharacterMotion, const PlayerInput>());
         // S21: the doors (the game's interact rule, then the engine's entrance system; one step apart, §12.4)
         l.add(Phase::Gameplay, "platformerInteract", platformerInteractSystem, RunOn::Host);
         l.add(Phase::Gameplay, "space_link", spaceLinkSystem, RunOn::Host);
