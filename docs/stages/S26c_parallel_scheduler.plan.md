@@ -422,7 +422,8 @@ Scenario variants (`tools/ScenarioRunner.cpp`, `ScenarioWorld`):
   `WorldSetup::parallelSchedule = false`; run 2 turns it on with at least 3 worker threads (`max(3,
   setup.workerThreads)`). If the setup already has more than one thread, run 1 keeps that thread count with the serial
   schedule, so the comparison is always serial vs parallel.
-- `varyThreads` keeps its meaning (vary the thread count of run 2 for systems whose result depends on it).
+- `varyThreads` still varies the thread count between the runs: with `compareSchedules` run 1 uses 1 thread and run 2
+  `max(3, setup.workerThreads)` (run 2 is never serial; Deviation 10).
   `ScenarioRunner.ThreadDependenceOnlyWithVaryThreads` (`test_engine_scenarios.cpp:1598-1613`) uses an exclusive
   `workerFlagSystem` whose result depends on the thread count; with `compareSchedules` its Repeat would now fail. That
   test sets `compareSchedules = false` and says why (a deliberate change of the test, the only one).
@@ -451,7 +452,7 @@ their budgets, and `test_engine_ecs_benchmark` (default form within 2 s).
 cmake --build build --parallel
 (cd build && ctest --output-on-failure --parallel 4)
 ./build/tests/test_engine_scheduler --gtest_print_time=1
-fail=0; for g in world flight platformer racing; do ./build/samples/games/game_$g --scenarios || { echo "FAIL $g"; fail=1; }; done; test $fail = 0
+fail=0; for g in world flight platformer racing; do ./build/samples/games/game_$g --scenarios || { echo "FAIL $g"; fail=1; }; done; test "$fail" = 0 || exit 1
 # benchmark (build-bench as in AGENTS.md, with -DSAIGA_BUILD_TESTS=ON), before and after:
 cmake --build build-bench --target test_engine_ecs_benchmark --parallel
 SAIGA_ECS_BENCHMARK=full ./build-bench/tests/test_engine_ecs_benchmark
@@ -526,8 +527,9 @@ Smallest sound changes where the code's reality differed from the plan; the desi
    systems (phase 4 has the declared `player_control` and `character_move`, which would join the levels). The monotone
    remove/add world and the passing read of a declared read are tests of their own
    (`Schedule.MonotoneLevelsKeepRemoveBeforeAdd`, `Schedule.ReadOfADeclaredReadPasses`).
-10. **`varyThreads` with `compareSchedules`**: run 2 uses the parallel schedule with `varyThreads`' thread rule (1 if
-    the setup has more, else 3); without `varyThreads` it uses max(3, the setup's threads).
+10. **`varyThreads` with `compareSchedules`**: run 1 uses 1 thread and run 2 the parallel schedule at max(3, the
+    setup's threads), so the thread counts differ and run 2 still runs levels concurrently (CodeRabbit round 1: the
+    first form gave run 2 1 thread, which made both runs serial).
 11. **The benchmark kernel** is about 400 flops per entity (the plan said "a few dozen") to reach the plan's 0.3 ms per
     system over 10^4 entities on this machine (2.5 ms for the eight systems serially).
 12. **The Engine tab** had no system list (the per-system times are in the Performance tab): a new collapsed

@@ -1076,7 +1076,8 @@ s.add(Phase::Gameplay, "character_move", characterMoveSystem, RunOn::Both,
 - Declared in S26c: `player_control`, `character_move`, `world_time`; flight's `flightDemoPilot`, `flightModel`,
   `driverPose`; racing's `racingDemoPilot`, `vehicle`, `lapTimer`, `driverPose`; the platformer's `characterController`.
   The other engine systems, `platformerInteract`, `space_link` and `game_world`'s `lampPolicy` are exclusive. The games
-  run their world on the parallel schedule with `--world-threads N` (`EngineAppSetup::worldWorkerThreads`, default 1).
+  run their world on the parallel schedule with `--world-threads N` (`EngineAppSetup::worldWorkerThreads`; its default 0 keeps
+  `WorldSetup::workerThreads`, whose default is 1).
 
 ### 8.3 Application and main loop [exists: S13; `World::advance` and `step`: S08]
 
@@ -4983,8 +4984,8 @@ The sample keeps running and all tests stay green after every stage.
 - **Synchronous edits** (§12.2, §11): terrain results, collider patches and compound cell rebuilds run in the
   requesting step. Add later (asynchronous preparation, a shape filter for removed sub-shapes) if the S22/S30
   measurements exceed the step budget.
-- **No access declarations per system** (`Reads<>`/`Writes<>` with asserts): systems run serially, R-NET-2 is a
-  convention. Add later if systems are scheduled in parallel.
+- **Access declarations are opt-in** (S26c, §8.2): an undeclared system runs alone in its own level, so R-NET-2 stays
+  a convention for the exclusive systems; only declared systems are validated and scheduled in parallel.
 - **Full-state snapshots** (§13.4): no per-client delta baselines and no far-visible replication tier. Add later when
   the network budget of §17.10 is exceeded.
 - **No runtime content-hash check** (§13.2): CI tests generation on every compiler. Add later (per-chunk hash with
