@@ -795,15 +795,21 @@ ScheduleRun scheduleRun(void (*systems)(SystemList&), int n, int threads, bool p
 // pinned (it measures threads). Default (ctest): the independent case at 10^3 entities with 1 and 3 threads.
 TEST(EcsBenchmark, ParallelSchedule)
 {
+    // Each configuration runs twice, in a forward and a reversed order (a counterbalanced ABBA order, so cache,
+    // clock and thermal drift do not favour the configurations measured first); the mean of its two medians counts
     if (!fullRun())
     {
-        const ScheduleRun one   = scheduleRun(independentSystems, 1000, 1, true, 5);
-        const ScheduleRun three = scheduleRun(independentSystems, 1000, 3, true, 5);
+        const ScheduleRun one1   = scheduleRun(independentSystems, 1000, 1, true, 5);
+        const ScheduleRun three1 = scheduleRun(independentSystems, 1000, 3, true, 5);
+        const ScheduleRun three2 = scheduleRun(independentSystems, 1000, 3, true, 5);
+        const ScheduleRun one2   = scheduleRun(independentSystems, 1000, 1, true, 5);
         std::printf(
-            "ECS benchmark, parallel schedule, 8 independent systems over 1000 entities (ms per step): 1 "
-            "thread %.3f, 3 threads %.3f\n",
-            one.medianMs, three.medianMs);
-        EXPECT_EQ(one.hash, three.hash);
+            "ECS benchmark, parallel schedule, 8 independent systems over 1000 entities (ms per step; order 1, 3, 3, "
+            "1 threads): 1 thread %.3f / %.3f, 3 threads %.3f / %.3f\n",
+            one1.medianMs, one2.medianMs, three1.medianMs, three2.medianMs);
+        EXPECT_EQ(one1.hash, three1.hash);
+        EXPECT_EQ(one1.hash, one2.hash);
+        EXPECT_EQ(three1.hash, three2.hash);
         return;
     }
     struct Case
@@ -816,20 +822,35 @@ TEST(EcsBenchmark, ParallelSchedule)
     const Case cases[] = {{"independent", independentSystems, 10000, 200},
                           {"chained", chainedSystems, 10000, 200},
                           {"tiny", independentSystems, 10, 2000}};
+    // Configuration 0: the serial order; 1-4: the parallel schedule at 1, 2, 4, 8 threads
+    const int threadsOf[5] = {1, 1, 2, 4, 8};
     for (const Case& c : cases)
     {
-        const ScheduleRun serial = scheduleRun(c.systems, c.entities, 1, false, c.steps);
-        std::printf("ECS benchmark, parallel schedule, %s (8 systems, %d entities; ms per step, median): serial %.4f",
-                    c.name, c.entities, serial.medianMs);
-        for (int threads : {1, 2, 4, 8})
+        std::vector<ScheduleRun> runs[5];
+        std::string order;
+        for (int pass = 0; pass < 2; ++pass)
+            for (int k = 0; k < 5; ++k)
+            {
+                const int cfg = pass == 0 ? k : 4 - k;
+                runs[cfg].push_back(scheduleRun(c.systems, c.entities, threadsOf[cfg], cfg != 0, c.steps));
+                order += (order.empty() ? "" : ",") + (cfg == 0 ? std::string("S") : std::to_string(threadsOf[cfg]));
+            }
+        auto ms = [&](int cfg) { return 0.5 * (runs[cfg][0].medianMs + runs[cfg][1].medianMs); };
+        std::printf(
+            "ECS benchmark, parallel schedule, %s (8 systems, %d entities; ms per step, mean of two medians, order "
+            "%s): serial %.4f (%.4f / %.4f)",
+            c.name, c.entities, order.c_str(), ms(0), runs[0][0].medianMs, runs[0][1].medianMs);
+        for (int cfg = 1; cfg < 5; ++cfg)
         {
-            const ScheduleRun r = scheduleRun(c.systems, c.entities, threads, true, c.steps);
-            std::printf(", %d thread%s %.4f (%.2fx)", threads, threads == 1 ? "" : "s", r.medianMs,
-                        r.medianMs / serial.medianMs);
+            const int threads = threadsOf[cfg];
+            std::printf(", %d thread%s %.4f (%.4f / %.4f, %.2fx)", threads, threads == 1 ? "" : "s", ms(cfg),
+                        runs[cfg][0].medianMs, runs[cfg][1].medianMs, ms(cfg) / ms(0));
             if (std::string(c.name) == "tiny" && threads == 4)
-                std::printf(" [dispatch %.1f us per level]", (r.medianMs - serial.medianMs) * 1000.0);
-            EXPECT_EQ(r.hash, serial.hash) << c.name << " at " << threads << " threads";
+                std::printf(" [dispatch %.1f us per level]", (ms(cfg) - ms(0)) * 1000.0);
         }
+        for (int cfg = 0; cfg < 5; ++cfg)
+            for (const ScheduleRun& r : runs[cfg])
+                EXPECT_EQ(r.hash, runs[0][0].hash) << c.name << " at " << threadsOf[cfg] << " threads";
         std::printf("\n");
     }
 }

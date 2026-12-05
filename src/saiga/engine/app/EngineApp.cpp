@@ -141,7 +141,8 @@ EngineApp::EngineApp(const EngineAppSetup& setup, const AppOptions& options)
     }
 
     // S26c: the world threads (--world-threads) of the game world and the co-op host world
-    appSetup.world.workerThreads = appSetup.worldWorkerThreads;
+    // (0: world.workerThreads as given, so an explicit nested value is not replaced by a default)
+    if (appSetup.worldWorkerThreads > 0) appSetup.world.workerThreads = appSetup.worldWorkerThreads;
     if (appOptions.coop)
     {
         // --coop (S16b): a hidden host world (peer 0) and the client world (peer 1) the app renders, over a loopback

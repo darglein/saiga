@@ -498,7 +498,7 @@ void World::recordOrRun(std::function<void(World&)> fn)
 {
     checkNotParallel("recordOrRun");
     // S26c: routed inside a declared system (replayed after the level, then recorded as today)
-    if (SystemTask* task = currentSystemTask())
+    if (SystemTask* task = routedTask(this, "recordOrRun"))
     {
         task->defer(makeCommand([f = std::move(fn)](World& w) mutable { w.recordOrRun(std::move(f)); }));
         return;
@@ -1403,7 +1403,7 @@ void World::destroy(Entity e)
     checkNotParallel("destroy");
     // S26c: routed inside a declared system before any check (the checks read and may rebuild the link cache):
     // replayed after the level in registration order, where they run exactly as in the serial order
-    if (SystemTask* task = currentSystemTask())
+    if (SystemTask* task = routedTask(this, "destroy"))
     {
         task->defer(makeCommand([e](World& w) { w.destroy(e); }));
         return;
@@ -1879,6 +1879,7 @@ void World::runLevel(Phase p, const std::vector<SystemList::System>& list, const
         SystemTask& t                = levelTasks[k];
         const SystemList::System& sy = list[level.systems[k]];
         t.world                      = this;
+        t.events                     = &events;
         t.systemIndex                = level.systems[k];
         t.name                       = sy.name.c_str();
         t.access                     = &*sy.access;

@@ -97,7 +97,8 @@ automatically.
   concurrently on the frame `JobPool` (§8.2: levels monotone in registration order, routed calls replayed after the
   level in registration order, so the result equals the serial order). A declared system's access is validated in
   builds with asserts, also with 1 thread; the exclusive-only APIs stop the program inside a declared system in every
-  build. Inside a level of two or more systems a system's own `parallelEach` is nested and runs serially on its thread:
+  build. Inside a level that runs concurrently (workers, the flag on, two or more systems) a system's own `parallelEach`
+  is nested and runs serially on its thread (a level run serially leaves it the whole pool):
   a system whose main work is a large `parallelEach` stays exclusive, so it keeps the whole pool.
 - **R-DET-1** (from S08) Simulation code uses `world.random()` (§8.6) and the step `dt`. Never wall-clock time, never
   `rand()`. A scenario in `ScenarioWorld` gives the same result on every run (§8.6); the live game is not required to be
@@ -1039,7 +1040,8 @@ s.add(Phase::Gameplay, "character_move", characterMoveSystem, RunOn::Both,
   read; the component itself is declared as usual). A write conflicts with every other access to the same component or
   resource; reads overlap. Not declared (a level never changes them): `alive`, `has`, `valid`, `ownerOf` / `ownedBy`
   (the cache is rebuilt before each level), `events.read`, `context`, `localPeer`, `isHost`, `stepDt`, `stepIndex`,
-  `resolve`, `tierOnePosition`, the const `registry()`.
+  `resolve`, the const `registry()`. `tierOnePosition` needs `Terrain` (read): a re-snapped instance samples the
+  terrain.
 - **Levels** (`World::schedule(phase)`, built at the end of the constructor for both roles, `RunOn` filtered): runs of
   consecutive systems, monotone in registration order. An exclusive system is a level of its own; a declared system
   joins the current level if it conflicts with none of its systems and the level is not exclusive, otherwise it opens a
@@ -1047,7 +1049,7 @@ s.add(Phase::Gameplay, "character_move", characterMoveSystem, RunOn::Both,
   hashed in emit order, the destroy order sets the free list, `remove<T>` then `add<T>` is legal only in that order).
 - **Execution** (`World::setParallelSchedule`, `WorldSetup::parallelSchedule`, default on): with workers and the flag a
   level of two or more systems is one `parallelFor` with one chunk per system; otherwise the systems run in registration
-  order. Either way a declared system runs with its `SystemTask` and `AccessCheck` installed, so routing and validation
+  order (and a system's `parallelEach` may then use the whole pool). Either way a declared system runs with its `SystemTask` and `AccessCheck` installed, so routing and validation
   are the same with 1 thread. Counter `schedule.levels` (levels run concurrently per step); the systems' times reach the
   profiler after the level in registration order.
 - **Routed calls**: `add`, `remove`, `destroy`, `events.emit` and `recordOrRun` inside a declared system are deferred
@@ -1067,7 +1069,8 @@ s.add(Phase::Gameplay, "character_move", characterMoveSystem, RunOn::Both,
   against the declaration, also on the workers of the system's `parallelEach` chunks. Message: "<system>: view writes
   Health, not declared (SystemAccess::view<Health>)". A process-wide count of installed accesses lets the checks skip
   the thread-local lookup while no declared system runs (one relaxed load in exclusive systems).
-- **`parallelEach` inside a level**: in a level of two or more systems the task counts its own `parallelEach` depth
+- **`parallelEach` inside a level**: only in a level that runs concurrently (workers, the flag on, two or more
+  systems) a system's `parallelEach` is nested and runs on its thread; there the task counts its own `parallelEach` depth
   (its loop runs nested on its thread), so another system of the level may still call `random()` or `emit`; elsewhere
   the global depth applies, which the workers of a fanned-out `parallelEach` see.
 - Declared in S26c: `player_control`, `character_move`, `world_time`; flight's `flightDemoPilot`, `flightModel`,
@@ -1307,7 +1310,8 @@ hysteresis, G7). Ensured by: fixed `dt`; one PCG32 stream
 `parallelEach` without cross-entity effects. S26c: the parallel schedule gives the same result as the serial order
 with any number of threads (levels monotone in registration order, routed calls replayed in registration order); the
 Repeat variant compares the serial order (run 1) with the parallel schedule at max(3, the setup's threads) (run 2;
-`ScenarioOptions::compareSchedules`, default on). Log lines of concurrent systems may interleave: logs are diagnostics,
+`ScenarioOptions::compareSchedules`, default on; with `varyThreads` run 1 uses 1 thread, so the thread counts differ
+and run 2 still runs levels concurrently). Log lines of concurrent systems may interleave: logs are diagnostics,
 not state (not saved, not hashed).
 
 The live game is **not** required to be reproducible: the frame rate, streaming timing and the worker thread count

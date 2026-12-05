@@ -57,6 +57,7 @@ class View
     template <class F>
     void each(F&& fn)
     {
+        checkViewAccess<C...>();  // also a view made outside the declared system (asserts builds; cheap without one)
         refreshOwners();
         IterationGuard guard(*reg);
         const Traversal tr = traversal();
@@ -72,6 +73,7 @@ class View
     template <class F>
     void parallelEach(F&& fn, int64_t chunk = 256)
     {
+        checkViewAccess<C...>();
         refreshOwners();  // before the parallel guard (a rebuild inside parallelEach asserts)
         IterationGuard guard(*reg);
         ParallelGuard parallel(*reg);

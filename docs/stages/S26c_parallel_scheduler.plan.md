@@ -192,8 +192,9 @@ PhaseSchedule buildPhaseSchedule(const std::vector<SystemList::System>& systems,
     called directly.
   - `WorldSetup::parallelSchedule` (default `true`) sets the flag at construction, so `ScenarioWorld` and the save/load
     swap (`ScenarioWorld.cpp:756`, which copies the thread count) carry it.
-- Inside a level, a system's own `parallelEach` is a nested `parallelFor` on the same pool, so it runs serially on
-  that system's thread (`JobPool.h:29`). Its result is identical, since chunks are fixed (R-PAR-1). A system whose
+- Inside a level that runs concurrently (workers, the flag on, two or more systems), a system's own `parallelEach` is
+  a nested `parallelFor` on the same pool, so it runs serially on that system's thread (a level run serially leaves it
+  the whole pool) (`JobPool.h:29`). Its result is identical, since chunks are fixed (R-PAR-1). A system whose
   main work is a large `parallelEach` should stay exclusive, so it keeps the whole pool. The plan records this in
   §8.2, and the benchmark (item 7) shows the trade-off.
 - Before each level: `rebuildOwnerCache()` if dirty, as today before each system. Nothing inside a level dirties it:
@@ -231,7 +232,7 @@ or are documented as exclusive-only where an accessor would cost.
 
 | Class | APIs | Inside a declared system |
 |---|---|---|
-| Free | `alive`, `has`, `valid`, `ownerOf` / `ownedBy` (cache built before the level), `events.read`, `context`, `localPeer`, `isHost`, the members `stepDt`, `phase`, `stepIndex`; the pure reads `resolve`, `tierOnePosition` | allowed |
+| Free | `alive`, `has`, `valid`, `ownerOf` / `ownedBy` (cache built before the level), `events.read`, `context`, `localPeer`, `isHost`, the members `stepDt`, `phase`, `stepIndex`; the pure read `resolve` (`tierOnePosition` needs `Terrain`: a re-snapped instance samples the terrain) | allowed |
 | Component | `view`, `viewAll`, `ownedBy<...>`, `read`/`tryRead` (read), `get`/`tryGet` (write); `global`/`spaceState` (write of the component, plus `Globals`), `readGlobal`/`readSpaceState` (read, plus `Globals`) | checked against `readMask` / `writeMask` (item 5) |
 | Routed | `add`, `remove`, `destroy`, `events.emit`, `recordOrRun` | appended to `task->deferred` as a `Command` that makes the original call; replayed serially after the level |
 | Resource | `random` (`Random`, write), `terrainHeight` / `terrainSample` / thread-safe `terrainEdits()` reads (`Terrain`, read), `queryRadius` / `forEachWithin` (`SpatialGrid`, read), `send` (`Outbox`, write), `chunkReady` / `spaceHasTerrain` (`Residency`, read), residency stats (`Residency`, write) | checked against the declared resource |
@@ -446,18 +447,21 @@ their budgets, and `test_engine_ecs_benchmark` (default form within 2 s).
 ## Verification
 
 ```shell
+# build/ configured as in AGENTS.md but with -DSAIGA_BUILD_SAMPLES=ON (the games' scenarios need the samples)
 cmake --build build --parallel
 (cd build && ctest --output-on-failure --parallel 4)
 ./build/tests/test_engine_scheduler --gtest_print_time=1
-for g in world flight platformer racing; do ./build/samples/games/game_$g --scenarios || echo "FAIL $g"; done
+fail=0; for g in world flight platformer racing; do ./build/samples/games/game_$g --scenarios || { echo "FAIL $g"; fail=1; }; done; test $fail = 0
 # benchmark (build-bench as in AGENTS.md, with -DSAIGA_BUILD_TESTS=ON), before and after:
 cmake --build build-bench --target test_engine_ecs_benchmark --parallel
 SAIGA_ECS_BENCHMARK=full ./build-bench/tests/test_engine_ecs_benchmark
 ```
 
 The scheduler case is not pinned with `taskset` (it measures threads). The S26b cases are run pinned as before.
-Also run the scheduler case with `SAIGA_DEBUG_TSAN=ON` locally, in a separate build directory, over
-`test_engine_scheduler` and the parallel Repeat runs of `test_engine_scenarios`: no reported race.
+Also run TSAN locally in a separate build directory (`SAIGA_DEBUG_TSAN=ON` does not build with GCC 15, Deviation 13):
+`-DCMAKE_C_FLAGS=-fsanitize=thread -DCMAKE_CXX_FLAGS=-fsanitize=thread -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=thread
+-DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=thread`, over `test_engine_scheduler` and the parallel Repeat runs of
+`test_engine_scenarios`: no reported race.
 
 ## Files
 

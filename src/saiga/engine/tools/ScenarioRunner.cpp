@@ -221,8 +221,12 @@ ScenarioResult runScenario(const WorldSetup& setup, const ScenarioList::Entry& e
             s1.parallelSchedule = false;
             s2.parallelSchedule = true;
             s2.workerThreads    = std::max(3, setup.workerThreads);
+            // varyThreads: the thread counts differ by run 1 at 1 thread, so run 2 still runs levels concurrently (at
+            // 1 thread both runs would be the serial order)
+            if (options.varyThreads) s1.workerThreads = 1;
         }
-        if (options.varyThreads) s2.workerThreads = setup.workerThreads > 1 ? 1 : 3;
+        else if (options.varyThreads)
+            s2.workerThreads = setup.workerThreads > 1 ? 1 : 3;
         auto configuration = [](const WorldSetup& w)
         {
             return std::string(w.parallelSchedule ? "parallel schedule" : "serial order") + ", " +
