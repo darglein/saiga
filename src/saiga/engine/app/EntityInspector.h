@@ -211,7 +211,6 @@ class SAIGA_ENGINE_API EntityInspector
     // The edit buffers of active widgets: kept while active (the refresh does not overwrite them)
     std::map<std::string, std::string> textBuffers;
     std::map<std::string, json11::Json> editBuffers;
-    bool confirmDestroy = false;
 };
 
 }  // namespace Engine
