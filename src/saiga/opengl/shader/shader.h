@@ -86,8 +86,10 @@ class SAIGA_OPENGL_API Shader
 
     /**
      * Binds this shader to opengl. Maps to glUseProgram
+     * Virtual, so that GraphicsPipeline::bind also binds what a derived shader binds with it, such as its uniform
+     * buffers.
      */
-    [[nodiscard]] bool bind();
+    [[nodiscard]] virtual bool bind();
 
     /**
      * Binds the default program (0) to opengl.
