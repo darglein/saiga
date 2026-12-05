@@ -34,7 +34,8 @@ constexpr ImGuiWindowFlags kFixedWindow = ImGuiWindowFlags_NoTitleBar | ImGuiWin
 
 DebugUi::DebugUi(McpServer* server) : consolePtr(std::make_unique<DebugConsole>(server, engineLog()))
 {
-    for (const char* name : {"Game", "Performance", "Engine", "Console", "Lighting"}) tabs.push_back(Tab{name, {}, {}});
+    for (const char* name : {"Game", "Performance", "Engine", "Console", "Lighting", "Entities"})
+        tabs.push_back(Tab{name, {}, {}});
 }
 
 DebugUi::~DebugUi() = default;
@@ -170,7 +171,7 @@ float DebugUi::barHeight() const
 float DebugUi::panelSize(float em) const
 {
     const float display = ImGui::GetIO().DisplaySize.x;
-    const float w       = panelWidth > 0 ? panelWidth : 28 * em;
+    const float w       = panelWidth > 0 ? panelWidth : tabs[size_t(selectedTab)].defaultWidthEm * em;
     return std::clamp(w, 0.15f * display, 0.7f * display);
 }
 

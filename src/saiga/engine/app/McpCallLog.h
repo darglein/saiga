@@ -13,6 +13,7 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <vector>
 
 namespace Saiga
 {
@@ -48,6 +49,25 @@ class SAIGA_ENGINE_API McpCallLog
     // The longest running call (not screenshot: it would show in its own image), or empty; and since when (s)
     std::string longestRunning(double* seconds = nullptr) const;
 
+    // S19d: the kept calls by record id (the spike report of ProfileFreeze: the calls started in a frame's poll)
+    struct CallEntry
+    {
+        uint64_t id       = 0;
+        uint64_t sequence = 0;  // the order in which the log first saw the call (its start in a poll)
+        std::string tool;
+        bool local = false, answered = false, isError = false;
+        double durationMs = 0;  // answered: the call's duration
+        std::string answer;     // answered: the start of the answer
+    };
+    // The sequence number of the newest call the log has seen (0: none). Poll boundaries use it, not the call id:
+    // McpServer allocates ids before its queue, so two connections may run id 2 in one poll and id 1 in the next
+    uint64_t lastSequence() const { return nextSequence; }
+    // The kept calls first seen with a sequence in (afterSeq, upToSeq], in that order (the newest kKeptCalls by id)
+    std::vector<CallEntry> calls(uint64_t afterSeq, uint64_t upToSeq) const;
+    // The longest duration of the answered calls first seen after afterSeq (0: none)
+    double longestAnswered(uint64_t afterSeq) const;
+    static constexpr size_t kKeptCalls = 256;
+
     static constexpr double kThrottleSeconds = 2.0;
     static constexpr double kRunningSeconds  = 0.5;
     static bool isPollingTool(const std::string& tool);
@@ -69,6 +89,11 @@ class SAIGA_ENGINE_API McpCallLog
     std::map<uint64_t, Running> running;
     std::map<std::string, Throttle> throttles;
     std::deque<uint64_t> recentlyAnswered;  // the ids of the last answered calls
+    std::deque<CallEntry> kept;             // id order
+    uint64_t newestId     = 0;
+    uint64_t nextSequence = 0;
+    CallEntry dropped;
+    CallEntry& keptEntry(const McpServer::CallRecord& r);
 };
 
 }  // namespace Engine

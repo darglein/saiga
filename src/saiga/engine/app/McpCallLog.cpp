@@ -43,6 +43,16 @@ void McpCallLog::record(const McpServer::CallRecord& r)
 {
     using Phase    = McpServer::CallRecord::Phase;
     const double t = now();
+    {
+        CallEntry& k = keptEntry(r);
+        if (r.phase == Phase::Answered)
+        {
+            k.answered   = true;
+            k.isError    = r.isError;
+            k.durationMs = r.durationMs;
+            k.answer     = cut(r.answer, 120);
+        }
+    }
     if (r.phase == Phase::Started)
     {
         // A call answered before its start was recorded (a timeout racing the start) is not running
@@ -94,6 +104,49 @@ void McpCallLog::tick()
         th.counted  = 0;
         th.lastLine = t;
     }
+}
+
+McpCallLog::CallEntry& McpCallLog::keptEntry(const McpServer::CallRecord& r)
+{
+    newestId = std::max(newestId, r.id);
+    auto it =
+        std::lower_bound(kept.begin(), kept.end(), r.id, [](const CallEntry& e, uint64_t id) { return e.id < id; });
+    if (it == kept.end() || it->id != r.id)
+    {
+        CallEntry e;
+        e.id       = r.id;
+        e.sequence = ++nextSequence;
+        e.tool     = r.tool;
+        e.local    = r.source == McpServer::CallRecord::Source::Local;
+        it         = kept.insert(it, std::move(e));
+        if (kept.size() > kKeptCalls)
+        {
+            const uint64_t id = it->id;
+            kept.pop_front();
+            it =
+                std::lower_bound(kept.begin(), kept.end(), id, [](const CallEntry& e, uint64_t x) { return e.id < x; });
+            // The entry itself was the oldest and dropped: written nowhere
+            if (it == kept.end() || it->id != id) return dropped;
+        }
+    }
+    return *it;
+}
+
+std::vector<McpCallLog::CallEntry> McpCallLog::calls(uint64_t afterSeq, uint64_t upToSeq) const
+{
+    std::vector<CallEntry> out;
+    for (const CallEntry& e : kept)
+        if (e.sequence > afterSeq && e.sequence <= upToSeq) out.push_back(e);
+    std::sort(out.begin(), out.end(), [](const CallEntry& a, const CallEntry& b) { return a.sequence < b.sequence; });
+    return out;
+}
+
+double McpCallLog::longestAnswered(uint64_t afterSeq) const
+{
+    double longest = 0;
+    for (const CallEntry& e : kept)
+        if (e.sequence > afterSeq && e.answered) longest = std::max(longest, e.durationMs);
+    return longest;
 }
 
 std::string McpCallLog::longestRunning(double* seconds) const

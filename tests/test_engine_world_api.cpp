@@ -31,6 +31,7 @@
 #include "gtest/gtest.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <clocale>
 #include <cmath>
@@ -68,6 +69,8 @@ enum class TestClass : uint16_t
 enum class TestComponent : uint8_t
 {
     TestWeather = kFirstGameComponent,
+    Nested,
+    NestedOther,
     Count
 };
 
@@ -2717,4 +2720,133 @@ TEST(WorldTools, StreamingTools)
         EXPECT_FALSE(r.ok);
         EXPECT_NE(r.error.find("host"), std::string::npos) << r.error;
     }
+}
+
+// S19d: describe_world's structs: the field types of the nested structs a component field names by its type (also
+// through vector<Struct> and array<Struct, N>), so the inspector can tell an int from a double or an Entity from an
+// object in a nested leaf
+namespace
+{
+struct Leaf
+{
+    static constexpr const char* name = "Leaf";
+    static constexpr uint32_t version = 1;
+    int16_t count                     = 0;
+    Entity target;
+    template <class V>
+    void visit(V& v)
+    {
+        v("count", count);
+        v("target", target);
+    }
+};
+struct Branch
+{
+    static constexpr const char* name = "Branch";
+    static constexpr uint32_t version = 1;
+    double weight                     = 0;
+    std::array<Leaf, 2> leaves;
+    template <class V>
+    void visit(V& v)
+    {
+        v("weight", weight);
+        v("leaves", leaves);
+    }
+};
+struct Nested
+{
+    static constexpr const char* name = "Nested";
+    static constexpr ComponentId id   = ComponentId(TestComponent::Nested);
+    static constexpr uint32_t version = 1;
+    std::vector<Branch> branches;
+    template <class V>
+    void visit(V& v)
+    {
+        v("branches", branches);
+    }
+};
+}  // namespace
+
+TEST(WorldApi, DescribeWorldListsNestedStructs)
+{
+    WorldSetup s;
+    s.components = [](Registry& r)
+    {
+        r.registerGlobal<TestWeather>(Replicate::Host);
+        r.registerComponent<Nested>();
+    };
+    World w(s);
+    WorldApi api(w);
+    const ApiResult r = api.call("describe_world", Json::object{});
+    ASSERT_TRUE(r.ok) << r.error;
+    const Json& structs = r.value["structs"];
+    ASSERT_TRUE(structs["Branch"].is_array()) << structs.dump();
+    ASSERT_TRUE(structs["Leaf"].is_array()) << structs.dump();
+    EXPECT_EQ(structs["Branch"][0], Json(Json::object{{"name", "weight"}, {"type", "double"}}));
+    EXPECT_EQ(structs["Branch"][1]["type"], Json("array<Leaf,2>"));
+    EXPECT_EQ(structs["Leaf"][0]["type"], Json("int16"));
+    EXPECT_EQ(structs["Leaf"][1]["type"], Json("Entity"));
+    // The component must be there (the nested schema is reached from it)
+    bool found = false;
+    for (const auto& c : r.value["components"].array_items())
+    {
+        if (c["name"] == Json("Nested"))
+        {
+            found = true;
+            EXPECT_EQ(c["fields"][0]["type"], Json("vector<Branch>"));
+        }
+    }
+    EXPECT_TRUE(found) << r.value["components"].dump();
+    EXPECT_TRUE(r.value["struct_conflicts"].array_items().empty());
+}
+
+namespace
+{
+namespace other
+{
+// Another struct named "Leaf" with other fields
+struct Leaf
+{
+    static constexpr const char* name = "Leaf";
+    static constexpr uint32_t version = 1;
+    int32_t other                     = 0;
+    template <class V>
+    void visit(V& v)
+    {
+        v("other", other);
+    }
+};
+}  // namespace other
+struct NestedOther
+{
+    static constexpr const char* name = "NestedOther";
+    static constexpr ComponentId id   = ComponentId(TestComponent::NestedOther);
+    static constexpr uint32_t version = 1;
+    std::vector<other::Leaf> leaves;
+    template <class V>
+    void visit(V& v)
+    {
+        v("leaves", leaves);
+    }
+};
+}  // namespace
+
+// CodeRabbit #113: two different nested structs of one name from different components; the first one was reported
+// for both. Now the name is a conflict, left out of structs
+TEST(WorldApi, DescribeWorldReportsStructNameConflicts)
+{
+    WorldSetup s;
+    s.components = [](Registry& r)
+    {
+        r.registerGlobal<TestWeather>(Replicate::Host);  // game component IDs have no gaps
+        r.registerComponent<Nested>();
+        r.registerComponent<NestedOther>();
+    };
+    World w(s);
+    WorldApi api(w);
+    const ApiResult r = api.call("describe_world", Json::object{});
+    ASSERT_TRUE(r.ok) << r.error;
+    EXPECT_EQ(r.value["struct_conflicts"], Json(Json::array{"Leaf"}));
+    EXPECT_TRUE(r.value["structs"]["Leaf"].is_null());
+    EXPECT_TRUE(r.value["structs"]["Branch"].is_array());
 }

@@ -16,6 +16,7 @@
 #include "saiga/engine/app/InputMap.h"
 #include "saiga/engine/app/LoadingScreen.h"
 #include "saiga/engine/app/McpCallLog.h"
+#include "saiga/engine/app/ProfileFreeze.h"
 #include "saiga/engine/core/Profiler.h"
 #include "saiga/engine/lighting/EnvironmentExtract.h"
 #include "saiga/export.h"
@@ -38,6 +39,7 @@ class RenderScene;
 
 namespace Engine
 {
+class EntityInspector;
 class LightingTab;
 class LoopbackTransport;
 class RenderSink;
@@ -181,6 +183,20 @@ class SAIGA_ENGINE_API EngineApp
     bool gpuFrameSample(uint64_t frame, std::vector<std::pair<std::string, double>>& values) const;
     uint64_t renderedFrames() const { return framesRendered; }
     uint64_t frameCount() const { return framesRun; }
+
+    // ---- debug UI tools (S19d, docs/engine_design.md §17.1) ------------------------------------------------------
+    // The Entities tab's inspector (on the tools' WorldApi)
+    EntityInspector& inspector() { return *inspectorPtr; }
+    // The Performance tab's freeze: a view, not a profiler state (the profiles, FrameStatistics, get_profile and
+    // measure_performance stay live). freezeProfile takes a snapshot of the shown statistics now; spike: on the
+    // ProfileFreeze's spike (its report is kept with the snapshot)
+    ProfileFreeze& profileFreeze() { return freezeDetector; }
+    bool profileFrozen() const { return snapshot.has_value(); }
+    void freezeProfile(bool spike = false);
+    // Live again (and disarms the spike detection)
+    void unfreezeProfile();
+    // freeze_profile's answer: frozen, reason, armed, the settings, threshold_ms, spike
+    json11::Json profileFreezeJson() const;
 
     // ---- terrain (S20, docs/engine_design.md §8.3, §12.3) ---------------------------------------------------------
     // Every rendered frame streams the terrain of the view camera (TerrainSystem::updateView after beforeRender). The
@@ -357,6 +373,43 @@ class SAIGA_ENGINE_API EngineApp
     // What limits the frame rate (the statistics window's headline)
     Verdict statisticsVerdict() const;
     Verdict shownVerdict;  // of the shown statistics (refreshShownStatistics)
+    // S19d: the frozen view of the Performance tab (freezeProfile)
+    struct GpuRow
+    {
+        std::string name;
+        double p50 = 0, p95 = 0;
+        bool frame = false;
+    };
+    struct ProfileSnapshot
+    {
+        FrameStatistics stats;  // a copy of the deques (once per freeze)
+        ShownStatistics shown;
+        Verdict verdict;
+        std::vector<GpuRow> gpu;
+        json11::Json profile;  // get_profile's answer
+        bool spike = false;    // frozen on the spike (ProfileFreeze::spike())
+    };
+    std::optional<ProfileSnapshot> snapshot;
+    ProfileFreeze freezeDetector;
+    ProfileFreeze::FrameContext frameContext, pendingContext;  // this frame's, the last frame's (onFrame)
+    uint64_t pollStepsBefore = 0;  // the step samples before the frame's poll (steps of tools count for the report)
+    // What the Performance tab and the bar show: the snapshot while frozen, else the live statistics
+    const ShownStatistics& shown() const { return snapshot ? snapshot->shown : shownStatistics; }
+    const FrameStatistics& shownFrames() const { return snapshot ? snapshot->stats : frameStats; }
+    const Verdict& verdictShown() const { return snapshot ? snapshot->verdict : shownVerdict; }
+    std::vector<GpuRow> gpuRows() const;
+    void perfSpike();
+    void freezeControls();
+    // The axis cross of the inspector's selection (the Entities tab)
+    void drawSelectionHighlight();
+    std::unique_ptr<EntityInspector> inspectorPtr;
+    // The Entities tab's default panel width (em): the list and the tree side by side
+    static constexpr float kEntitiesPanelEm = 52;
+    // The Engine tab's camera tools: the error of the last set_camera, the input buffers while a widget is active
+    std::string cameraToolError;
+    std::array<double, 3> cameraPositionBuffer = {};
+    std::array<double, 2> cameraAnglesBuffer   = {};
+    bool cameraPositionActive = false, cameraAnglesActive = false;
     // A stutter rate (missed refreshes or long frames per second) above this is drawn as a warning
     static constexpr double kStutterWarnPerSecond = 0.2;
     bool showEngineGpuSections() const;

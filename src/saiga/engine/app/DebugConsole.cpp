@@ -205,6 +205,289 @@ std::vector<std::string> DebugConsole::complete(const std::string& prefix) const
     return out;
 }
 
+namespace
+{
+std::string commonPrefix(const std::vector<std::string>& names)
+{
+    if (names.empty()) return std::string();
+    std::string common = names.front();
+    for (const std::string& n : names)
+    {
+        size_t k = 0;
+        while (k < common.size() && k < n.size() && common[k] == n[k]) k++;
+        common.resize(k);
+    }
+    return common;
+}
+
+// The argument part of a command line after the tool name: the start of the token that ends at the cursor, whether the
+// cursor is inside a JSON object ({...}), and every top-level token of the line (key=value)
+struct LineScan
+{
+    size_t toolEnd    = 0;  // the end of the tool name
+    size_t tokenStart = 0;  // the start of the token at the cursor
+    bool inObject     = false;
+    std::vector<std::pair<size_t, size_t>> tokens;  // [begin, end) of the top-level tokens after the tool
+};
+
+LineScan scanLine(const std::string& line, size_t cursor)
+{
+    LineScan s;
+    size_t i = 0;
+    while (i < line.size() && std::isspace((unsigned char)line[i])) i++;
+    while (i < line.size() && !std::isspace((unsigned char)line[i])) i++;
+    s.toolEnd    = i;
+    s.tokenStart = std::min(cursor, line.size());
+    std::vector<char> stack;
+    bool inString = false, escape = false;
+    size_t begin = std::string::npos;
+    for (size_t k = i; k <= line.size(); ++k)
+    {
+        if (k == cursor)
+        {
+            s.inObject   = std::find(stack.begin(), stack.end(), '{') != stack.end();
+            s.tokenStart = begin == std::string::npos ? cursor : begin;
+        }
+        if (k == line.size()) break;
+        const char c = line[k];
+        if (inString)
+        {
+            if (escape)
+                escape = false;
+            else if (c == '\\')
+                escape = true;
+            else if (c == '"')
+                inString = false;
+            continue;
+        }
+        if (stack.empty() && std::isspace((unsigned char)c))
+        {
+            if (begin != std::string::npos) s.tokens.push_back({begin, k});
+            begin = std::string::npos;
+            continue;
+        }
+        if (begin == std::string::npos) begin = k;
+        if (c == '"')
+            inString = true;
+        else if (c == '[' || c == '{')
+            stack.push_back(c);
+        else if ((c == ']' || c == '}') && !stack.empty())
+            stack.pop_back();
+    }
+    if (begin != std::string::npos) s.tokens.push_back({begin, line.size()});
+    return s;
+}
+
+std::string toolOf(const std::string& line)
+{
+    size_t a = 0;
+    while (a < line.size() && std::isspace((unsigned char)line[a])) a++;
+    size_t b = a;
+    while (b < line.size() && !std::isspace((unsigned char)line[b])) b++;
+    return line.substr(a, b - a);
+}
+
+std::string propertyType(const json11::Json& p)
+{
+    return p["type"].is_string() ? p["type"].string_value() : p["type"].dump();
+}
+
+std::vector<std::string> enumValues(const json11::Json& p)
+{
+    std::vector<std::string> out;
+    const json11::Json& e = p["enum"].is_array() ? p["enum"] : p["items"]["enum"];
+    for (const auto& v : e.array_items())
+        if (v.is_string()) out.push_back(v.string_value());
+    return out;
+}
+}  // namespace
+
+DebugConsole::Completion DebugConsole::completeLine(const std::string& line, size_t cursor) const
+{
+    Completion out;
+    cursor              = std::min(cursor, line.size());
+    out.line            = line;
+    out.cursor          = cursor;
+    const LineScan scan = scanLine(line, cursor);
+    // Replaces [from, end) (end: the cursor, or the end of the name the cursor is inside) with the single candidate
+    // (+ suffix) or the candidates' common prefix; quote: as a JSON string (array elements of strings)
+    auto apply = [&](size_t from, const std::vector<std::string>& candidates, const std::string& suffix,
+                     size_t end = std::string::npos, bool quote = false)
+    {
+        if (candidates.empty()) return;
+        if (end == std::string::npos) end = cursor;
+        std::string text = commonPrefix(candidates);
+        if (quote)
+        {
+            std::string q = "\"";
+            for (char c : text)
+            {
+                if (c == '"' || c == '\\') q += '\\';
+                q += c;
+            }
+            text = q + (candidates.size() == 1 ? "\"" : "");
+            // A closing quote already there (["Transform|"]) is consumed, not doubled
+            if (candidates.size() == 1 && end < line.size() && line[end] == '"') end++;
+        }
+        if (candidates.size() == 1)
+        {
+            text += suffix;
+            // A suffix that is already there (e.g. "name=" completed inside "name=3") is not doubled
+            if (!suffix.empty() && line.compare(end, suffix.size(), suffix) == 0)
+                text.resize(text.size() - suffix.size());
+        }
+        else
+            out.candidates = candidates;
+        if (text.size() < cursor - from) return;  // never shorter than typed
+        out.line   = line.substr(0, from) + text + line.substr(end);
+        out.cursor = from + text.size();
+    };
+    auto filter = [](std::vector<std::string> names, const std::string& prefix)
+    {
+        std::vector<std::string> kept;
+        for (const std::string& n : names)
+            if (n.compare(0, prefix.size(), prefix) == 0) kept.push_back(n);
+        std::sort(kept.begin(), kept.end());
+        kept.erase(std::unique(kept.begin(), kept.end()), kept.end());
+        return kept;
+    };
+    // The tool name: no space before the cursor yet
+    if (cursor <= scan.toolEnd)
+    {
+        size_t a = 0;
+        while (a < line.size() && std::isspace((unsigned char)line[a])) a++;
+        if (cursor < a) return out;
+        apply(a, complete(line.substr(a, cursor - a)), " ");
+        return out;
+    }
+    const std::string tool = toolOf(line);
+    std::string description;
+    json11::Json schema;
+    if (!server || !server->toolInfo(tool, description, schema) || scan.inObject) return out;
+    // A JSON object as the arguments: nothing
+    for (size_t k = scan.toolEnd; k < line.size(); ++k)
+    {
+        if (std::isspace((unsigned char)line[k])) continue;
+        if (line[k] == '{') return out;
+        break;
+    }
+    const std::string token        = line.substr(scan.tokenStart, cursor - scan.tokenStart);
+    const size_t eq                = token.find('=');
+    const json11::Json& properties = schema["properties"];
+    if (eq == std::string::npos)
+    {
+        // An argument name, leaving out the ones already given (anywhere else on the line)
+        std::vector<std::string> names;
+        for (const auto& kv : properties.object_items())
+        {
+            bool given = false;
+            for (const auto& t : scan.tokens)
+            {
+                if (t.first == scan.tokenStart) continue;
+                const std::string other = line.substr(t.first, t.second - t.first);
+                given                   = given || other.compare(0, kv.first.size() + 1, kv.first + "=") == 0;
+            }
+            if (!given) names.push_back(kv.first);
+        }
+        // The rest of the name after the cursor is replaced too ("ta|b=engine" -> "tab=engine", not "tab=b=engine");
+        // the value and the later arguments stay
+        // (only the token at the cursor: between two tokens nothing after the cursor is replaced)
+        size_t tokenEnd = cursor;
+        for (const auto& t : scan.tokens)
+            if (t.first == scan.tokenStart && t.second > cursor) tokenEnd = t.second;
+        size_t nameEnd = cursor;
+        while (nameEnd < tokenEnd && line[nameEnd] != '=') nameEnd++;
+        apply(scan.tokenStart, filter(names, token), "=", nameEnd);
+        return out;
+    }
+    // A value: the schema's enum values, true/false, else the completer's names; in an array the element
+    const std::string name  = token.substr(0, eq);
+    const json11::Json& p   = properties[name];
+    const std::string value = token.substr(eq + 1);
+    size_t valueStart       = scan.tokenStart + eq + 1;
+    bool element            = false;
+    if (!value.empty() && value[0] == '[')
+    {
+        const size_t sep = value.find_last_of("[,");
+        valueStart += sep + 1;
+        while (valueStart < cursor && line[valueStart] == ' ') valueStart++;
+        element = true;
+    }
+    if (!value.empty() && value[0] == '{') return out;
+    // An array element is a JSON string: an opening quote the user typed is part of the replaced text, not the prefix
+    std::string prefix = line.substr(valueStart, cursor - valueStart);
+    if (element && !prefix.empty() && prefix[0] == '"') prefix.erase(0, 1);
+    std::vector<std::string> names = enumValues(p);
+    if (names.empty() && propertyType(p) == "boolean") names = {"false", "true"};
+    if (names.empty() && valueCompleter)
+    {
+        // The other arguments of the line (those that parse)
+        json11::Json::object given;
+        for (const auto& t : scan.tokens)
+        {
+            if (t.first == scan.tokenStart) continue;
+            Command c;
+            std::string err;
+            if (parse(tool + " " + line.substr(t.first, t.second - t.first), c, err))
+                for (const auto& kv : c.arguments.object_items()) given[kv.first] = kv.second;
+        }
+        names = valueCompleter(tool, name, given);
+    }
+    apply(valueStart, filter(names, prefix), element ? "" : " ", std::string::npos, element);
+    return out;
+}
+
+std::string DebugConsole::signatureHint(const std::string& line, size_t cursor) const
+{
+    const std::string tool = toolOf(line);
+    std::string description;
+    json11::Json schema;
+    if (tool.empty() || !server || !server->toolInfo(tool, description, schema)) return std::string();
+    std::set<std::string> required;
+    for (const auto& r : schema["required"].array_items()) required.insert(r.string_value());
+    std::string hint = tool;
+    for (const auto& kv : schema["properties"].object_items())
+        hint += " " + kv.first + (required.count(kv.first) ? "" : "?");
+    // The argument under the cursor (by its name before '=', or a unique name it starts)
+    cursor              = std::min(cursor, line.size());
+    const LineScan scan = scanLine(line, cursor);
+    if (cursor <= scan.toolEnd) return hint;
+    std::string current;
+    for (const auto& t : scan.tokens)
+        if (cursor >= t.first && cursor <= t.second)
+        {
+            const std::string token = line.substr(t.first, t.second - t.first);
+            current                 = token.substr(0, token.find('='));
+        }
+    const json11::Json& properties = schema["properties"];
+    if (!current.empty() && properties[current].is_null())
+    {
+        std::string match;
+        int matches = 0;
+        for (const auto& kv : properties.object_items())
+            if (kv.first.compare(0, current.size(), current) == 0)
+            {
+                match = kv.first;
+                matches++;
+            }
+        current = matches == 1 ? match : std::string();
+    }
+    if (!current.empty())
+    {
+        const json11::Json& p = properties[current];
+        hint += "   |   " + current + " (" + propertyType(p) + ")";
+        if (!p["description"].string_value().empty()) hint += ": " + p["description"].string_value();
+        const std::vector<std::string> values = enumValues(p);
+        if (!values.empty())
+        {
+            std::string list;
+            for (const std::string& v : values) list += (list.empty() ? "" : "|") + v;
+            hint += " [" + list + "]";
+        }
+    }
+    return hint;
+}
+
 bool DebugConsole::visible(const Entry& e) const
 {
     if (e.kind == Entry::Kind::Log)
@@ -246,7 +529,9 @@ void DebugConsole::builtin(const Command& c)
     {
         output(Entry::Kind::Output,
                "Commands are the MCP tools: tool, tool {json}, tool key=value ... (values parse as JSON, else a "
-               "string).\nBuilt-ins: help [tool], tools, clear. Tab completes tool names, Up/Down the history.");
+               "string).\nBuilt-ins: help [tool], tools, clear. Tab completes tool names, argument names and values, "
+               "Up/Down the "
+               "history.");
         return;
     }
     std::string description;
@@ -265,6 +550,14 @@ void DebugConsole::builtin(const Command& c)
         std::string type = p["type"].is_string() ? p["type"].string_value() : p["type"].dump();
         text << "\n  " << name << (required.count(name) ? "" : "?") << " (" << type
              << "): " << p["description"].string_value();
+        // S19d: the enum values
+        const std::vector<std::string> values = enumValues(p);
+        if (!values.empty())
+        {
+            std::string list;
+            for (const std::string& v : values) list += (list.empty() ? "" : "|") + v;
+            text << " [" << list << "]";
+        }
     }
     output(Entry::Kind::Output, text.str());
 }
@@ -371,8 +664,11 @@ void DebugConsole::draw(bool focusInput)
     ImGui::SameLine();
     if (ImGui::Button("clear")) clear();
 
-    // The log view
-    const float inputHeight = ImGui::GetFrameHeightWithSpacing();
+    // The log view; below it the hint line (S19d: the tool's signature while the line starts with a known tool) and
+    // the command line
+    const std::string hint = signatureHint(inputLine, std::min(inputCursor, inputLine.size()));
+    const float inputHeight =
+        ImGui::GetFrameHeightWithSpacing() + (hint.empty() ? 0.0f : ImGui::GetTextLineHeightWithSpacing());
     if (ImGui::BeginChild("##log", ImVec2(0, -inputHeight), ImGuiChildFlags_Borders))
     {
         std::vector<int> shown;
@@ -542,6 +838,23 @@ void DebugConsole::draw(bool focusInput)
     }
     ImGui::EndChild();
 
+    if (!hint.empty())
+    {
+        // Cut to the width (the whole hint in the tooltip)
+        std::string shown = hint;
+        const float avail = ImGui::GetContentRegionAvail().x;
+        while (shown.size() > 4 && ImGui::CalcTextSize(shown.c_str()).x > avail) shown.resize(shown.size() - 4);
+        if (shown.size() < hint.size()) shown += "...";
+        ImGui::TextDisabled("%s", shown.c_str());
+        if (shown.size() != hint.size() && ImGui::IsItemHovered())
+        {
+            ImGui::BeginTooltip();
+            ImGui::PushTextWrapPos(40 * em);
+            ImGui::TextUnformatted(hint.c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::EndTooltip();
+        }
+    }
     // The command line
     InputCallbackData data{this, &historyPos};
     auto callback = [](ImGuiInputTextCallbackData* d) -> int
@@ -565,34 +878,31 @@ void DebugConsole::draw(bool focusInput)
         }
         if (d->EventFlag == ImGuiInputTextFlags_CallbackCompletion)
         {
+            // S19d: tool names, argument names and values (completeLine)
             const std::string text(d->Buf, size_t(d->BufTextLen));
-            if (text.find(' ') != std::string::npos) return 0;  // tool names only
-            const auto names = con.complete(text);
-            if (names.empty()) return 0;
-            // The common prefix of the candidates
-            std::string common = names.front();
-            for (const std::string& n : names)
+            const Completion c = con.completeLine(text, size_t(d->CursorPos));
+            if (c.line != text)
             {
-                size_t k = 0;
-                while (k < common.size() && k < n.size() && common[k] == n[k]) k++;
-                common.resize(k);
+                replace(c.line);
+                d->CursorPos      = int(c.cursor);
+                d->SelectionStart = d->SelectionEnd = d->CursorPos;
             }
-            if (names.size() == 1) common += " ";
-            replace(common);
-            if (names.size() > 1)
+            if (c.candidates.size() > 1)
             {
                 std::string list;
-                for (const std::string& n : names) list += (list.empty() ? "" : "  ") + n;
+                for (const std::string& n : c.candidates) list += (list.empty() ? "" : "  ") + n;
                 con.output(Entry::Kind::Output, list);
                 con.scrollToBottom = true;
             }
         }
+        // The cursor for the hint line
+        if (d->EventFlag == ImGuiInputTextFlags_CallbackAlways) con.inputCursor = size_t(d->CursorPos);
         return 0;
     };
     ImGui::SetNextItemWidth(-1);
     if (focusInput) ImGui::SetKeyboardFocusHere();
     const ImGuiInputTextFlags flags = ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackHistory |
-                                      ImGuiInputTextFlags_CallbackCompletion;
+                                      ImGuiInputTextFlags_CallbackCompletion | ImGuiInputTextFlags_CallbackAlways;
     if (ImGui::InputTextWithHint("##command", "command - help, tools; Tab completes, Up/Down history", &inputLine,
                                  flags, callback, &data))
     {
