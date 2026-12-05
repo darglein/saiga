@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -126,6 +127,53 @@ bool finiteNumber(const Json& j)
     return j.is_number() && std::isfinite(j.number_value());
 }
 
+// An integer leaf's value, exact: a JSON number below 2^53 or a decimal string (VisitJson's form of larger 64-bit
+// integers), in the range of its type (signed: s, unsigned: u)
+bool exactInteger(const Json& j, bool isSigned, int bits, int64_t& s, uint64_t& u)
+{
+    if (j.is_number())
+    {
+        const double d = j.number_value();
+        if (!std::isfinite(d) || d != std::floor(d) || std::abs(d) >= 9007199254740992.0) return false;
+        if (isSigned)
+            s = int64_t(d);
+        else if (d < 0)
+            return false;
+        else
+            u = uint64_t(d);
+    }
+    else if (j.is_string())
+    {
+        const std::string& t = j.string_value();
+        if (t.empty() || std::isspace((unsigned char)t[0]) || t[0] == '+') return false;
+        char* end = nullptr;
+        errno     = 0;
+        if (isSigned)
+            s = std::strtoll(t.c_str(), &end, 10);
+        else if (t[0] == '-')
+            return false;
+        else
+            u = std::strtoull(t.c_str(), &end, 10);
+        if (*end != 0 || errno == ERANGE) return false;
+    }
+    else
+        return false;
+    if (bits < 64)
+    {
+        if (isSigned) return s >= -(int64_t(1) << (bits - 1)) && s <= (int64_t(1) << (bits - 1)) - 1;
+        return u <= (uint64_t(1) << bits) - 1;
+    }
+    return true;
+}
+
+// The JSON the API takes for an integer: a number below 2^53, else the exact decimal string
+Json integerJson(bool isSigned, int64_t s, uint64_t u)
+{
+    const int64_t k = int64_t(1) << 53;
+    if (isSigned) return s > -k && s < k ? Json(double(s)) : Json(std::to_string(s));
+    return u < uint64_t(k) ? Json(double(u)) : Json(std::to_string(u));
+}
+
 // Quaternion [w, x, y, z] <-> yaw (about +y), pitch (about +x), roll (about +z) in degrees: q = qy * qx * qz
 std::array<double, 4> quatMul(const std::array<double, 4>& a, const std::array<double, 4>& b)
 {
@@ -150,8 +198,17 @@ void eulerFromQuat(const std::array<double, 4>& q, double& yawDeg, double& pitch
     const double r12 = 2 * (y * z - w * x);
     const double r10 = 2 * (x * y + w * z), r11 = 1 - 2 * (x * x + z * z);
     pitchDeg = std::asin(std::clamp(-r12, -1.0, 1.0)) * 180 / kPi;
-    yawDeg   = std::atan2(r02, r22) * 180 / kPi;
-    rollDeg  = std::atan2(r10, r11) * 180 / kPi;
+    if (std::abs(r12) > 1 - 1e-9)
+    {
+        // Pitch +-90: yaw and roll turn about the same axis; roll 0 and the combined angle as yaw (from the
+        // elements that keep it: r00 = cos(yaw -+ roll), r20 = -sin(yaw -+ roll) for roll 0)
+        const double r00 = 1 - 2 * (y * y + z * z), r20 = 2 * (x * z - w * y);
+        yawDeg  = std::atan2(-r20, r00) * 180 / kPi;
+        rollDeg = 0;
+        return;
+    }
+    yawDeg  = std::atan2(r02, r22) * 180 / kPi;
+    rollDeg = std::atan2(r10, r11) * 180 / kPi;
 }
 
 std::string pathKey(const std::string& component, const std::vector<Json>& path)
@@ -187,13 +244,21 @@ EntityInspector::~EntityInspector()
     *self = nullptr;
 }
 
-void EntityInspector::queueCall(std::function<void()> fn)
+void EntityInspector::queueCall(uint64_t gen, std::function<void()> fn)
 {
     std::shared_ptr<EntityInspector*> ref = self;
     queue(
-        [ref, fn]()
+        [ref, gen, fn]()
         {
-            if (*ref) fn();
+            if (!*ref) return;
+            // MCP runs before the queue: a load_snapshot in between may restore an entity with the same handle
+            if ((*ref)->api.worldGeneration() != gen)
+            {
+                (*ref)->lastErrorText = "the world was loaded: the queued edit was dropped";
+                (*ref)->lastErrorOn.clear();
+                return;
+            }
+            fn();
         });
 }
 
@@ -235,10 +300,9 @@ void EntityInspector::describe()
 
 bool EntityInspector::checkGeneration()
 {
-    const ApiResult r = api.call("world_status", Json::object{});
-    if (!r.ok) return false;
-    aliveEntities      = uint32_t(r.value["entities"].number_value());
-    const double gen   = r.value["world_generation"].number_value();
+    // A light read (world_status would hash the world): the generation and the alive count only
+    aliveEntities      = api.aliveEntities();
+    const int64_t gen  = int64_t(api.worldGeneration());
     const bool changed = generation >= 0 && gen != generation;
     generation         = gen;
     if (!changed) return false;
@@ -346,14 +410,23 @@ void EntityInspector::previousPage()
 
 void EntityInspector::select(Entity e)
 {
-    selection     = e;
-    state         = Selection::None;
-    inspectAnswer = Json();
+    // A load since the last check clears the old selection and undo stack first, not the newly requested entity
+    checkGeneration();
+    if (e != selection)
+    {
+        // The edit buffers belong to the old entity's widgets
+        editBuffers.clear();
+        editStarts.clear();
+        textBuffers.clear();
+    }
+    selection           = e;
+    selectionGeneration = api.worldGeneration();
+    state               = Selection::None;
+    inspectAnswer       = Json();
     goneText.clear();
     journalCursor.clear();
     lastErrorText.clear();
     if (!described) describe();
-    if (generation < 0) checkGeneration();
     refreshSelection();
 }
 
@@ -566,25 +639,15 @@ bool EntityInspector::editLeaf(const std::string& component, const std::vector<J
         ok = value.is_bool();
     else if (isIntegerType(type, bits, isSigned))
     {
-        const double v = value.number_value();
-        double lo = 0, hi = 0;
-        if (bits >= 53)
+        // Exact through the edit: 64-bit values beyond 2^53 travel as decimal strings
+        int64_t s  = 0;
+        uint64_t u = 0;
+        if (!exactInteger(value, isSigned, bits, s, u))
         {
-            lo = isSigned ? -9007199254740992.0 : 0.0;
-            hi = 9007199254740992.0;
-        }
-        else
-        {
-            lo = isSigned ? -std::ldexp(1.0, bits - 1) : 0.0;
-            hi = isSigned ? std::ldexp(1.0, bits - 1) - 1 : std::ldexp(1.0, bits) - 1;
-        }
-        ok = finiteNumber(value) && v == std::floor(v) && v >= lo && v <= hi;
-        if (!ok)
-        {
-            error = pathKey(component, path) + ": an integer in [" + std::to_string(int64_t(lo)) + ", " +
-                    std::to_string(int64_t(hi)) + "]";
+            error = pathKey(component, path) + ": an integer of type " + type + " (a number, or a decimal string)";
             return false;
         }
+        sent = integerJson(isSigned, s, u);
     }
     else if (type == "double" || type == "float")
         ok = finiteNumber(value);
@@ -637,9 +700,11 @@ bool EntityInspector::editLeaf(const std::string& component, const std::vector<J
         error = pathKey(component, path) + ": expected a value of type " + type;
         return false;
     }
-    const Entity e = selection;
+    const Entity e     = selection;
+    const uint64_t gen = selectionGeneration;
     queueCall(
-        [this, e, component, path, sent, field]()
+        gen,
+        [this, e, gen, component, path, sent, field]()
         {
             // Read-modify-write between steps: the current field, only the edited leaf replaced
             const ApiResult r = api.call(
@@ -674,7 +739,7 @@ bool EntityInspector::editLeaf(const std::string& component, const std::vector<J
             const Json& previous = s.value["previous"][field];
             if (!previous.is_null())
             {
-                undoStack.push_back(UndoEntry{e, component, field, previous});
+                undoStack.push_back(UndoEntry{e, component, field, previous, gen});
                 if (undoStack.size() > kMaxUndo) undoStack.pop_front();
             }
             if (e == selection) refreshSelection();
@@ -692,40 +757,44 @@ bool EntityInspector::undo()
     if (undoStack.empty()) return false;
     const UndoEntry u = undoStack.back();
     undoStack.pop_back();
-    queueCall(
-        [this, u]()
-        {
-            const ApiResult s =
-                api.call("set_component", Json::object{{"entity", WorldApi::entityJson(u.entity)},
-                                                       {"component", u.component},
-                                                       {"values", Json::object{{u.field, u.previous}}}});
-            if (!s.ok)
-            {
-                lastErrorText = "undo: " + s.error;
-                lastErrorOn   = u.component;
-                return;
-            }
-            lastErrorText.clear();
-            if (u.entity == selection) refreshSelection();
-        });
+    queueCall(u.generation,
+              [this, u]()
+              {
+                  const ApiResult s =
+                      api.call("set_component", Json::object{{"entity", WorldApi::entityJson(u.entity)},
+                                                             {"component", u.component},
+                                                             {"values", Json::object{{u.field, u.previous}}}});
+                  if (!s.ok)
+                  {
+                      lastErrorText = "undo: " + s.error;
+                      lastErrorOn   = u.component;
+                      return;
+                  }
+                  lastErrorText.clear();
+                  if (u.entity == selection) refreshSelection();
+              });
     return true;
 }
 
 void EntityInspector::destroySelected()
 {
-    if (!selection.valid()) return;
-    const Entity e = selection;
-    queueCall(
-        [this, e]()
-        {
-            const ApiResult r = api.call("destroy", Json::object{{"entity", WorldApi::entityJson(e)}});
-            if (!r.ok)
-            {
-                lastErrorText = r.error;
-                lastErrorOn.clear();
-            }
-            if (e == selection) refreshSelection();
-        });
+    destroyEntity(selection);
+}
+
+void EntityInspector::destroyEntity(Entity e)
+{
+    if (!e.valid()) return;
+    queueCall(selectionGeneration,
+              [this, e]()
+              {
+                  const ApiResult r = api.call("destroy", Json::object{{"entity", WorldApi::entityJson(e)}});
+                  if (!r.ok)
+                  {
+                      lastErrorText = r.error;
+                      lastErrorOn.clear();
+                  }
+                  if (e == selection) refreshSelection();
+              });
 }
 
 // ---- ImGui ---------------------------------------------------------------------------------------------------------
@@ -744,13 +813,15 @@ void EntityInspector::draw(const ViewCamera& camera)
     auto since     = [&](std::chrono::steady_clock::time_point t)
     { return std::chrono::duration<double>(now - t).count(); };
     if (!described) describe();
+    bool loaded = false;
     if (!listedOnce || since(lastGeneration) >= kListRefresh)
     {
-        checkGeneration();
+        loaded         = checkGeneration();
         lastGeneration = now;
     }
-    // The list: every 0.5 s while shown (not above 10^5 entities: list_entities walks every slot)
-    if (!listedOnce || (since(lastList) >= kListRefresh && aliveEntities <= kPeriodicLimit))
+    // The list: every 0.5 s while shown (not above 10^5 entities: list_entities walks every slot); after a load always
+    // (the old rows and page cursor belong to the old world)
+    if (!listedOnce || loaded || (since(lastList) >= kListRefresh && aliveEntities <= kPeriodicLimit))
     {
         list();
         lastList   = now;
@@ -770,6 +841,13 @@ void EntityInspector::draw(const ViewCamera& camera)
     ImGui::SameLine();
     if (ImGui::BeginChild("##entities tree", ImVec2(0, 0), ImGuiChildFlags_None)) drawTree(camera);
     ImGui::EndChild();
+    // A link clicked in the tree (select() clears the answer the tree iterated)
+    if (pendingSelect.valid())
+    {
+        const Entity e = pendingSelect;
+        pendingSelect  = Entity();
+        select(e);
+    }
 }
 
 void EntityInspector::drawFilterRow(const ViewCamera&)
@@ -1014,14 +1092,20 @@ void EntityInspector::drawToolbar(const ViewCamera& camera)
     }
     ImGui::SameLine();
     ImGui::BeginDisabled(!live || !api.editsAllowed());
-    if (ImGui::SmallButton("destroy")) ImGui::OpenPopup("##confirm destroy");
+    if (ImGui::SmallButton("destroy"))
+    {
+        destroyTarget = selection;
+        ImGui::OpenPopup("##confirm destroy");
+    }
     ImGui::EndDisabled();
     if (ImGui::BeginPopup("##confirm destroy"))
     {
-        ImGui::Text("Destroy %s and its children?", entityText(selection).c_str());
-        if (ImGui::Button("destroy"))
+        // Bound to the entity it was opened for: a selection change (e.g. set_ui_tab) cancels it
+        if (selection != destroyTarget) ImGui::CloseCurrentPopup();
+        ImGui::Text("Destroy %s and its children?", entityText(destroyTarget).c_str());
+        if (ImGui::Button("destroy") && selection == destroyTarget)
         {
-            destroySelected();
+            destroyEntity(destroyTarget);
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
@@ -1065,6 +1149,8 @@ void EntityInspector::drawTree(const ViewCamera& camera)
         DebugUiStyle::coloredText(DebugUiStyle::kError, lastErrorText.c_str());
     if (a.is_null()) return;
     ImGui::BeginDisabled(!live);
+    // The widget IDs are scoped to the entity: an active edit never moves to another selection
+    ImGui::PushID(entityText(selection).c_str());
     // The hierarchy: the parent and the children (links that select them)
     const auto& children = a["children"].array_items();
     if (!a["parent"].is_null() || !children.empty())
@@ -1092,7 +1178,7 @@ void EntityInspector::drawTree(const ViewCamera& camera)
                 if (children.size() > 50) ImGui::TextDisabled("%d more", int(children.size() - 50));
             }
             ImGui::TreePop();
-            if (pick.valid()) select(pick);
+            if (pick.valid()) pendingSelect = pick;
         }
     }
     // The components: one tree node each (alphabetical, the answer's order); Transform open at first
@@ -1134,6 +1220,7 @@ void EntityInspector::drawTree(const ViewCamera& camera)
         }
         ImGui::PopID();
     }
+    ImGui::PopID();
     ImGui::EndDisabled();
 }
 
@@ -1247,14 +1334,21 @@ void EntityInspector::drawValue(const std::string& component, std::vector<Json>&
     }
     else if (isIntegerType(type, bits, isSigned))
     {
-        long long v = (long long)buffered(value).number_value();
-        ImGui::InputScalar("##v", ImGuiDataType_S64, &v);
+        // Exact 64-bit values (the answer gives values beyond 2^53 as decimal strings)
+        int64_t s  = 0;
+        uint64_t u = 0;
+        exactInteger(buffered(value), isSigned, 64, s, u);
+        if (isSigned)
+            ImGui::InputScalar("##v", ImGuiDataType_S64, &s);
+        else
+            ImGui::InputScalar("##v", ImGuiDataType_U64, &u);
         mark(widgetName);
-        keep(Json(double(v)));
+        const Json v = integerJson(isSigned, s, u);
+        keep(v);
         if (ImGui::IsItemDeactivatedAfterEdit())
         {
             editBuffers.erase(key);
-            send(Json(double(v)));
+            send(v);
         }
     }
     else if (type == "double" || type == "float" || (type.empty() && value.is_number()))
@@ -1322,14 +1416,28 @@ void EntityInspector::drawValue(const std::string& component, std::vector<Json>&
             ImGui::DragScalarN("##v", ImGuiDataType_Double, v, n, float(std::max(magnitude * 0.01, 0.01)), nullptr,
                                nullptr, "%.3f");
             mark(widgetName);
+            // The value when the edit began: only the coordinates the user changed are sent (each as its own leaf,
+            // so a coordinate a step moves meanwhile is not written back stale)
+            if (ImGui::IsItemActivated()) editStarts[key] = b;
             Json::array out;
             for (int i = 0; i < n; ++i) out.push_back(v[i]);
             keep(out);
             if (ImGui::IsItemDeactivatedAfterEdit())
             {
                 editBuffers.erase(key);
-                send(out);
+                auto st          = editStarts.find(key);
+                const Json start = st != editStarts.end() ? st->second : value;
+                if (st != editStarts.end()) editStarts.erase(st);
+                for (int i = 0; i < n; ++i)
+                {
+                    if (v[i] == start[size_t(i)].number_value()) continue;
+                    path.push_back(Json(i));
+                    send(Json(v[i]));
+                    path.pop_back();
+                }
             }
+            else if (!ImGui::IsItemActive())
+                editStarts.erase(key);
         }
     }
     else if (type == "enum")
@@ -1348,7 +1456,7 @@ void EntityInspector::drawValue(const std::string& component, std::vector<Json>&
         const Entity e = entityOf(value);
         if (e.valid())
         {
-            if (ImGui::SmallButton((entityText(e) + "##link").c_str())) select(e);
+            if (ImGui::SmallButton((entityText(e) + "##link").c_str())) pendingSelect = e;
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Selects %s", entityText(e).c_str());
             ImGui::SameLine();
         }

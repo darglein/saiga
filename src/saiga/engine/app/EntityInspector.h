@@ -111,7 +111,8 @@ class SAIGA_ENGINE_API EntityInspector
     {
         Entity entity;
         std::string component, field;
-        json11::Json previous;  // the field's value before the edit
+        json11::Json previous;    // the field's value before the edit
+        uint64_t generation = 0;  // the world generation of the edit (a load drops the entry)
     };
     const std::deque<UndoEntry>& undoEntries() const { return undoStack; }
     static constexpr size_t kMaxUndo = 50;
@@ -119,7 +120,8 @@ class SAIGA_ENGINE_API EntityInspector
     const std::string& lastError() const { return lastErrorText; }
     // The component of the last error
     const std::string& lastErrorComponent() const { return lastErrorOn; }
-    void destroySelected();  // queued destroy (the UI asks first)
+    void destroySelected();        // queued destroy (the UI asks first)
+    void destroyEntity(Entity e);  // queued destroy of e (the confirmation's target)
 
     // Why a field cannot be edited ("" if it can): the API's reason (read-only API, Persistent, NetOwner, Behaviour
     // except its tick flags, a child's Transform, Transform.space)
@@ -162,7 +164,9 @@ class SAIGA_ENGINE_API EntityInspector
     bool checkGeneration();
     void list();
     void markGone();
-    void queueCall(std::function<void()> fn);
+    // Queued between steps; dropped (with an error) when the world was loaded since generation `gen` or the inspector
+    // is gone: a queued edit must not change a restored world whose handles may name other entities
+    void queueCall(uint64_t gen, std::function<void()> fn);
     const std::vector<FieldType>* fieldsOf(const std::string& component) const;
     void drawFilterRow(const ViewCamera& camera);
     void drawList();
@@ -180,7 +184,7 @@ class SAIGA_ENGINE_API EntityInspector
     bool described = false;
     std::vector<std::string> classes, components, spaces;
     std::map<std::string, std::vector<FieldType>> componentFields, structFields;
-    double generation      = -1;  // world_status.world_generation
+    int64_t generation     = -1;  // WorldApi::worldGeneration (world_status.world_generation)
     uint32_t aliveEntities = 0;
     // The list
     Filter currentFilter;
@@ -195,7 +199,8 @@ class SAIGA_ENGINE_API EntityInspector
     Vec3 cameraPosition = Vec3::Zero();
     // The selection
     Entity selection;
-    Selection state = Selection::None;
+    uint64_t selectionGeneration = 0;  // the world generation the selection belongs to
+    Selection state              = Selection::None;
     json11::Json inspectAnswer;
     std::string goneText;
     std::string journalCursor;  // changes_since cursor of the last good inspect
@@ -211,6 +216,11 @@ class SAIGA_ENGINE_API EntityInspector
     // The edit buffers of active widgets: kept while active (the refresh does not overwrite them)
     std::map<std::string, std::string> textBuffers;
     std::map<std::string, json11::Json> editBuffers;
+    std::map<std::string, json11::Json> editStarts;  // a vector widget's value when it became active
+    // Applied after the tree is drawn (select() clears the answer the tree iterates)
+    Entity pendingSelect;
+    // The entity the open destroy confirmation was opened for (a selection change cancels it)
+    Entity destroyTarget;
 };
 
 }  // namespace Engine

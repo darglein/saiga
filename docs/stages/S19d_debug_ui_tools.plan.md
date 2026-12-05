@@ -496,9 +496,10 @@ Locally, headless (no window), with MCP:
 - `set_ui_tab tab=entities` and `set_ui_tab entity=<the car>`; then
   `screenshot gui=true` at 1920 x 1080: the list and the tree are readable, and the inspector does not cover more than
   the panel.
-- `freeze_profile on_spike=true`, then a forced long frame (`step n=200` while paused, then resume), then
-  `freeze_profile`: the spike report names the frame's scopes. A `screenshot gui=true` of the Performance tab shows the
-  marked frame.
+- After the frame statistics have a full window (a few seconds of frames), `freeze_profile on_spike=true
+  include_tool_frames=true` (the forced long frame is a tool call), then `step n=200` while paused, then resume, then
+  `freeze_profile`: the spike report names the frame's scopes. `set_ui_tab tab=performance`, then a
+  `screenshot gui=true` shows the marked frame.
 - Copy the camera in the Engine tab (`screenshot` before and after running the copied line from the console: the same
   view).
 

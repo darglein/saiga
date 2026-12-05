@@ -772,10 +772,13 @@ void EngineApp::barSummary(float width)
         profileFrozen() ? ImGui::CalcTextSize(frozenL).x + 2 * ImGui::GetStyle().FramePadding.x + gap : 0.0f;
     const float w = total() + pausedW + frozenW;
     ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(width - w, 0.0f));
+    // The click unfreezes at the end of the bar: the tooltip and the summary below still read the snapshot (sum and
+    // frames may refer into it)
+    bool unfreezeClicked = false;
     if (profileFrozen())
     {
         ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(150, 60, 50, 255));
-        if (ImGui::Button(frozenL)) unfreezeProfile();
+        if (ImGui::Button(frozenL)) unfreezeClicked = true;
         ImGui::PopStyleColor();
         if (ui) ui->markItem("bar/frozen");
         if (ImGui::IsItemHovered())
@@ -823,6 +826,7 @@ void EngineApp::barSummary(float width)
         ImGui::SetTooltip("%s", tip.c_str());
     }
     if (ImGui::IsItemClicked()) ui->select(DebugUi::kSummaryTab);
+    if (unfreezeClicked) unfreezeProfile();
 }
 
 void EngineApp::togglePause()

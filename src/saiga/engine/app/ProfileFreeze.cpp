@@ -114,9 +114,10 @@ Json ProfileFreeze::spikeReport(const Profiler& frameProfiler, const Profiler& s
 {
     Json::object o;
     bool partial = false;
-    // The frame scopes of its loop: one sample, skipping the samples after it
+    // The frame scopes of its loop: one sample, skipping the samples after it. Checked against the samples the rings
+    // still hold (a reset_profile keeps sampleCount but drops the history)
     const uint64_t frameSamples = frameProfiler.sampleCount();
-    if (context.loop < frameSamples && frameSamples - context.loop <= uint64_t(frameProfiler.historySize()))
+    if (context.loop < frameSamples && frameSamples - context.loop <= uint64_t(frameProfiler.keptSamples()))
         o["frame"] = frameProfiler.report(1, int(frameSamples - context.loop - 1));
     else
     {
@@ -127,7 +128,7 @@ Json ProfileFreeze::spikeReport(const Profiler& frameProfiler, const Profiler& s
     const uint64_t stepSamples = stepProfiler.sampleCount();
     o["step_count"]            = context.steps;
     if (context.steps > 0 && context.stepSampleEnd <= stepSamples &&
-        stepSamples - context.stepSampleEnd + uint64_t(context.steps) <= uint64_t(stepProfiler.historySize()))
+        stepSamples - context.stepSampleEnd + uint64_t(context.steps) <= uint64_t(stepProfiler.keptSamples()))
         o["steps"] = stepProfiler.report(context.steps, int(stepSamples - context.stepSampleEnd));
     else
     {
@@ -147,20 +148,23 @@ Json ProfileFreeze::spikeReport(const Profiler& frameProfiler, const Profiler& s
         mcp.push_back(call);
     }
     o["mcp"] = mcp;
-    // The log lines written during it (at most kMaxLogLines, the rest counted)
+    // The log lines written during it (at most kMaxLogLines; the rest counted from the sequence range, also the lines
+    // the ring dropped already: then the report is partial)
     Json::array lines;
-    int more = 0;
+    bool first = true;
     for (const LogRing::Line& l : engineLog().since(context.logBegin))
     {
         if (l.sequence > context.logEnd) break;
+        if (first && l.sequence > context.logBegin + 1) partial = true;  // the frame's first lines were evicted
+        first = false;
         if (int(lines.size()) < kMaxLogLines)
             lines.push_back(
                 Json::object{{"seq", double(l.sequence)}, {"category", l.category}, {"message", l.message}});
-        else
-            more++;
     }
+    const uint64_t written = context.logEnd > context.logBegin ? context.logEnd - context.logBegin : 0;
+    if (first && written > 0) partial = true;  // none of them is retained
     o["log"]          = lines;
-    o["log_more"]     = more;
+    o["log_more"]     = double(written > lines.size() ? written - lines.size() : 0);
     o["gpu"]          = Json();
     o["partial"]      = partial;
     o["loop"]         = double(context.loop);

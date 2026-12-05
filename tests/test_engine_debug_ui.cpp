@@ -500,10 +500,24 @@ TEST(DebugConsole, CompletesArguments)
     EXPECT_EQ(c.candidates, (std::vector<std::string>{"fast", "off", "slow"}));
     EXPECT_EQ(complete(con, "set_mode loud=t").line, "set_mode loud=true ");
     EXPECT_EQ(complete(con, "list_entities class=Hi").line, "list_entities class=Hitbox ");
-    EXPECT_EQ(complete(con, "list_entities components=[Health,Tr").line, "list_entities components=[Health,Transform");
+    // Array elements are inserted as JSON strings (CodeRabbit #113: a bare [red] parsed as one string, not an array),
+    // also after an opening quote the user typed
+    EXPECT_EQ(complete(con, "list_entities components=[\"Health\",Tr").line,
+              "list_entities components=[\"Health\",\"Transform\"");
+    EXPECT_EQ(complete(con, "list_entities components=[\"Tr").line, "list_entities components=[\"Transform\"");
     c = complete(con, "list_entities components=[H");
-    EXPECT_EQ(c.line, "list_entities components=[H");
+    EXPECT_EQ(c.line, "list_entities components=[\"H");
     EXPECT_EQ(c.candidates, (std::vector<std::string>{"Health", "Hitbox"}));
+    {
+        DebugConsole::Command cmd;
+        std::string err;
+        ASSERT_TRUE(DebugConsole::parse("list_entities components=[\"Health\",\"Transform\"]", cmd, err)) << err;
+        EXPECT_TRUE(cmd.arguments["components"].is_array());
+    }
+    // The rest of a name after the cursor is replaced, the value stays (CodeRabbit #113: "tab=b=engine")
+    EXPECT_EQ(con.completeLine("set_mode mode=fast", 11).line, "set_mode mode=fast");
+    EXPECT_EQ(con.completeLine("set_mode loud=true", 11).line, "set_mode loud=true");
+    EXPECT_EQ(con.completeLine("set_mode lox", 11).line, "set_mode loud=");
     EXPECT_EQ(complete(con, "set_mode level=").line, "set_mode level=set_mode_level ");
     // A cursor in the middle: the token that ends at the cursor; the rest of the line stays
     const std::string mid = "set_mode mo loud=true";
@@ -677,7 +691,7 @@ TEST(ProfileFreeze, ReportFromProfilerSamples)
     ProfileFreeze::FrameContext ctx;
     ctx.loop     = frame.sampleCount();
     ctx.logBegin = engineLog().lastSequence();
-    ctx.mcpBegin = calls.lastId();
+    ctx.mcpBegin = calls.lastSequence();
     McpServer::CallRecord r;
     r.id   = 5;
     r.tool = "step";
@@ -685,7 +699,7 @@ TEST(ProfileFreeze, ReportFromProfilerSamples)
     r.phase      = McpServer::CallRecord::Phase::Answered;
     r.durationMs = 12;
     calls.record(r);
-    ctx.mcpEnd = calls.lastId();
+    ctx.mcpEnd = calls.lastSequence();
     loop(80, 3);
     ctx.steps         = 3;
     ctx.stepSampleEnd = step.sampleCount();

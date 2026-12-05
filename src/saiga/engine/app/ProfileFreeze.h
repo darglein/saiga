@@ -51,7 +51,7 @@ class SAIGA_ENGINE_API ProfileFreeze
         double longestToolMs = 0;    // the longest tool call of the frame's poll (includeToolFrames)
         int steps            = 0;
         uint64_t logBegin = 0, logEnd = 0;  // the engine log's sequence numbers around the frame
-        uint64_t mcpBegin = 0, mcpEnd = 0;  // McpCallLog's record ids around the frame's poll
+        uint64_t mcpBegin = 0, mcpEnd = 0;  // McpCallLog's sequence numbers around the frame's poll
     };
     struct Spike
     {
@@ -67,6 +67,11 @@ class SAIGA_ENGINE_API ProfileFreeze
     // every 0.25 s of the time base, only while armed (summarize sorts)
     bool onFrame(const FrameStatistics& stats, double intervalMs, const FrameContext& context);
     void setReport(json11::Json report);
+    // An uncounted frame (rendering suspended, warm-up): a recorded spike's freeze delay still runs on the time base
+    void advanceClock(double now)
+    {
+        if (pending) lastTime = now;
+    }
     // GPU times of a RenderScene frame arrived; gpuSections: its sections (added to the spike's report when it is the
     // spike's frame)
     void onGpuFrame(uint64_t renderFrame, const json11::Json& gpuSections);

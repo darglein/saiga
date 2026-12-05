@@ -70,6 +70,7 @@ enum class TestComponent : uint8_t
 {
     TestWeather = kFirstGameComponent,
     Nested,
+    NestedOther,
     Count
 };
 
@@ -2785,11 +2786,67 @@ TEST(WorldApi, DescribeWorldListsNestedStructs)
     EXPECT_EQ(structs["Branch"][1]["type"], Json("array<Leaf,2>"));
     EXPECT_EQ(structs["Leaf"][0]["type"], Json("int16"));
     EXPECT_EQ(structs["Leaf"][1]["type"], Json("Entity"));
+    // The component must be there (the nested schema is reached from it)
+    bool found = false;
     for (const auto& c : r.value["components"].array_items())
     {
         if (c["name"] == Json("Nested"))
         {
+            found = true;
             EXPECT_EQ(c["fields"][0]["type"], Json("vector<Branch>"));
         }
     }
+    EXPECT_TRUE(found) << r.value["components"].dump();
+    EXPECT_TRUE(r.value["struct_conflicts"].array_items().empty());
+}
+
+namespace
+{
+namespace other
+{
+// Another struct named "Leaf" with other fields
+struct Leaf
+{
+    static constexpr const char* name = "Leaf";
+    static constexpr uint32_t version = 1;
+    int32_t other                     = 0;
+    template <class V>
+    void visit(V& v)
+    {
+        v("other", other);
+    }
+};
+}  // namespace other
+struct NestedOther
+{
+    static constexpr const char* name = "NestedOther";
+    static constexpr ComponentId id   = ComponentId(TestComponent::NestedOther);
+    static constexpr uint32_t version = 1;
+    std::vector<other::Leaf> leaves;
+    template <class V>
+    void visit(V& v)
+    {
+        v("leaves", leaves);
+    }
+};
+}  // namespace
+
+// CodeRabbit #113: two different nested structs of one name from different components; the first one was reported
+// for both. Now the name is a conflict, left out of structs
+TEST(WorldApi, DescribeWorldReportsStructNameConflicts)
+{
+    WorldSetup s;
+    s.components = [](Registry& r)
+    {
+        r.registerGlobal<TestWeather>(Replicate::Host);  // game component IDs have no gaps
+        r.registerComponent<Nested>();
+        r.registerComponent<NestedOther>();
+    };
+    World w(s);
+    WorldApi api(w);
+    const ApiResult r = api.call("describe_world", Json::object{});
+    ASSERT_TRUE(r.ok) << r.error;
+    EXPECT_EQ(r.value["struct_conflicts"], Json(Json::array{"Leaf"}));
+    EXPECT_TRUE(r.value["structs"]["Leaf"].is_null());
+    EXPECT_TRUE(r.value["structs"]["Branch"].is_array());
 }

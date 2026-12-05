@@ -60,6 +60,8 @@ class SAIGA_ENGINE_API Profiler
     // Incremented by every reset (a measurement over several samples detects a reset in between)
     uint64_t resetCount() const { return resets; }
     int historySize() const { return capacity; }
+    // The samples the rings hold now (<= historySize; 0 after reset())
+    int keptSamples() const { return filled; }
 
     // Statistics over the last n samples (n <= 0 or larger than the history: all of it)
     Stats scopeStats(int scope, int lastSamples = 0) const;

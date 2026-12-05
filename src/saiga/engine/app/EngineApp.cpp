@@ -739,6 +739,8 @@ void EngineApp::frame(double dt)
     }
     else if (dt > 0 && runSeconds > appSetup.statisticsWarmupSeconds)
         frameStats.advance(dt * 1000);
+    // Spike detection only on counted frames; the freeze delay of a recorded spike advances on every frame
+    if (dt > 0 && !pendingCounted) freezeDetector.advanceClock(frameStats.now());
     pendingCounted = false;
     pendingSteps   = 0;
     // The frame's context for the spike report (S19d): its loop, log lines, MCP calls, steps and RenderScene frame
@@ -749,9 +751,11 @@ void EngineApp::frame(double dt)
         {
             Profiler::Timer t(frameProfiler, scopePoll);
             pollInput(dt);
-            frameContext.mcpBegin = callLog->lastId();
+            frameContext.mcpBegin = callLog->lastSequence();
+            // The spike report's steps include those a tool ran in the poll (step n while paused)
+            pollStepsBefore = gameWorld->stepIndex();
             server->poll();
-            frameContext.mcpEnd        = callLog->lastId();
+            frameContext.mcpEnd        = callLog->lastSequence();
             frameContext.longestToolMs = callLog->longestAnswered(frameContext.mcpBegin);
             // The debug UI's and the games' GUI actions that change the world, between steps (queueBetweenSteps)
             std::vector<std::function<void()>> actions;
@@ -764,8 +768,11 @@ void EngineApp::frame(double dt)
             const uint64_t before = gameWorld->stepIndex();
             // S22: a fixed frame time advances the worlds by exactly that (the statistics keep the wall clock)
             advanceWorlds(fixedDt > 0 ? fixedDt : dt);
-            pendingSteps               = int(gameWorld->stepIndex() - before);
-            frameContext.steps         = pendingSteps;
+            pendingSteps = int(gameWorld->stepIndex() - before);
+            // (a load in the poll may move the step index back: then only this frame's advance counts)
+            frameContext.steps         = gameWorld->stepIndex() >= pollStepsBefore + uint64_t(pendingSteps)
+                                             ? int(gameWorld->stepIndex() - pollStepsBefore)
+                                             : pendingSteps;
             frameContext.stepSampleEnd = gameWorld->profiler().sampleCount();
             frameProfiler.setCounter(counterSteps, double(pendingSteps));
             frameProfiler.setCounter(counterDropped, double(droppedTotal() - droppedBefore));

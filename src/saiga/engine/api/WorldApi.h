@@ -126,6 +126,9 @@ class SAIGA_ENGINE_API WorldApi
     }
     // nullptr after the world was destroyed
     World* world() { return w; }
+    // world_status' world_generation and entities without building the status (no hash; the inspector's load check)
+    uint64_t worldGeneration() const { return generation; }
+    uint32_t aliveEntities() const;
     // The API's step listener in its world (it fills the journal)
     int stepListenerId() const { return stepListener; }
     // Moves the API to another world (S12's save/load variant): cursors, snapshots and the change journal stay; the

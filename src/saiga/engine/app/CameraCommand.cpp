@@ -13,6 +13,10 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <iomanip>
+#include <locale>
+#include <sstream>
+#include <string>
 
 namespace Saiga
 {
@@ -27,6 +31,15 @@ double rounded(double x, double scale)
 {
     const double r = std::round(x * scale) / scale;
     return r == 0 ? 0.0 : r;
+}
+// A fixed-point number with a decimal point in every locale (printf follows LC_NUMERIC: "1,235" under de_DE would
+// break the pasted JSON array)
+std::string fixed(double v, int digits)
+{
+    std::ostringstream s;
+    s.imbue(std::locale::classic());
+    s << std::fixed << std::setprecision(digits) << v;
+    return s.str();
 }
 }  // namespace
 
@@ -59,11 +72,9 @@ std::string cameraCommand(const ViewCamera& camera)
     double yaw, pitch;
     yawPitchFromDirection(camera.rotation * Vec3(0, 0, -1), yaw, pitch);
     const Vec3& p = camera.position;
-    char text[256];
-    std::snprintf(text, sizeof(text), "set_camera space=%d position=[%.3f,%.3f,%.3f] yaw_deg=%.2f pitch_deg=%.2f",
-                  int(camera.space), rounded(p(0), 1000), rounded(p(1), 1000), rounded(p(2), 1000), rounded(yaw, 100),
-                  rounded(pitch, 100));
-    return text;
+    return "set_camera space=" + std::to_string(int(camera.space)) + " position=[" + fixed(rounded(p(0), 1000), 3) +
+           "," + fixed(rounded(p(1), 1000), 3) + "," + fixed(rounded(p(2), 1000), 3) +
+           "] yaw_deg=" + fixed(rounded(yaw, 100), 2) + " pitch_deg=" + fixed(rounded(pitch, 100), 2);
 }
 
 bool parseCameraCommand(const std::string& text, json11::Json& arguments, std::string& error)

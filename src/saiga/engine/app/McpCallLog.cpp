@@ -114,10 +114,11 @@ McpCallLog::CallEntry& McpCallLog::keptEntry(const McpServer::CallRecord& r)
     if (it == kept.end() || it->id != r.id)
     {
         CallEntry e;
-        e.id    = r.id;
-        e.tool  = r.tool;
-        e.local = r.source == McpServer::CallRecord::Source::Local;
-        it      = kept.insert(it, std::move(e));
+        e.id       = r.id;
+        e.sequence = ++nextSequence;
+        e.tool     = r.tool;
+        e.local    = r.source == McpServer::CallRecord::Source::Local;
+        it         = kept.insert(it, std::move(e));
         if (kept.size() > kKeptCalls)
         {
             const uint64_t id = it->id;
@@ -131,19 +132,20 @@ McpCallLog::CallEntry& McpCallLog::keptEntry(const McpServer::CallRecord& r)
     return *it;
 }
 
-std::vector<McpCallLog::CallEntry> McpCallLog::calls(uint64_t afterId, uint64_t upToId) const
+std::vector<McpCallLog::CallEntry> McpCallLog::calls(uint64_t afterSeq, uint64_t upToSeq) const
 {
     std::vector<CallEntry> out;
     for (const CallEntry& e : kept)
-        if (e.id > afterId && e.id <= upToId) out.push_back(e);
+        if (e.sequence > afterSeq && e.sequence <= upToSeq) out.push_back(e);
+    std::sort(out.begin(), out.end(), [](const CallEntry& a, const CallEntry& b) { return a.sequence < b.sequence; });
     return out;
 }
 
-double McpCallLog::longestAnswered(uint64_t afterId) const
+double McpCallLog::longestAnswered(uint64_t afterSeq) const
 {
     double longest = 0;
-    for (auto it = kept.rbegin(); it != kept.rend() && it->id > afterId; ++it)
-        if (it->answered) longest = std::max(longest, it->durationMs);
+    for (const CallEntry& e : kept)
+        if (e.sequence > afterSeq && e.answered) longest = std::max(longest, e.durationMs);
     return longest;
 }
 

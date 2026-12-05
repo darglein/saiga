@@ -298,6 +298,35 @@ TEST(EntityInspector, UndoRestores)
     EXPECT_EQ(in.undoDepth(), 0u);
 }
 
+// CodeRabbit #113 round 1: a queued edit or destroy must not reach a world restored by load_snapshot in between (MCP
+// runs before the queue; the snapshot may hold an entity with the same handle); a vector coordinate is its own leaf
+TEST(EntityInspector, QueuedActionsDroppedAfterALoad)
+{
+    World w(inspectorSetup());
+    WorldApi api(w);
+    Queue q;
+    EntityInspector in(api, q.fn());
+    const Entity e = spawnProbe(w, Vec3::Zero());
+    ASSERT_TRUE(api.call("save_snapshot", Json::object{{"name", "a"}}).ok);
+    in.select(e);
+    std::string error;
+    ASSERT_TRUE(in.editLeaf("Probe", path({"speed"}), Json(7.0), error)) << error;
+    in.destroySelected();
+    ASSERT_TRUE(api.call("load_snapshot", Json::object{{"name", "a"}}).ok);
+    q.drain();
+    ASSERT_TRUE(w.alive(e));
+    EXPECT_EQ(w.read<Probe>(e).speed, 1);
+    EXPECT_NE(in.lastError().find("the world was loaded"), std::string::npos) << in.lastError();
+    // After the load a new selection edits normally; one coordinate of a vector is a leaf of its own
+    in.select(e);
+    ASSERT_TRUE(in.editLeaf("Probe", path({"velocity", 0}), Json(4.0), error)) << error;
+    w.step();  // moves velocity.y
+    const double y = w.read<Probe>(e).velocity.y();
+    q.drain();
+    EXPECT_EQ(w.read<Probe>(e).velocity.x(), 4);
+    EXPECT_EQ(w.read<Probe>(e).velocity.y(), y);
+}
+
 TEST(EntityInspector, ReadOnly)
 {
     World w(inspectorSetup());

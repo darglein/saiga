@@ -309,22 +309,35 @@ DebugConsole::Completion DebugConsole::completeLine(const std::string& line, siz
     out.line            = line;
     out.cursor          = cursor;
     const LineScan scan = scanLine(line, cursor);
-    // Replaces [from, cursor) with the single candidate (+ suffix) or the candidates' common prefix
-    auto apply = [&](size_t from, const std::vector<std::string>& candidates, const std::string& suffix)
+    // Replaces [from, end) (end: the cursor, or the end of the name the cursor is inside) with the single candidate
+    // (+ suffix) or the candidates' common prefix; quote: as a JSON string (array elements of strings)
+    auto apply = [&](size_t from, const std::vector<std::string>& candidates, const std::string& suffix,
+                     size_t end = std::string::npos, bool quote = false)
     {
         if (candidates.empty()) return;
+        if (end == std::string::npos) end = cursor;
         std::string text = commonPrefix(candidates);
+        if (quote)
+        {
+            std::string q = "\"";
+            for (char c : text)
+            {
+                if (c == '"' || c == '\\') q += '\\';
+                q += c;
+            }
+            text = q + (candidates.size() == 1 ? "\"" : "");
+        }
         if (candidates.size() == 1)
         {
             text += suffix;
             // A suffix that is already there (e.g. "name=" completed inside "name=3") is not doubled
-            if (!suffix.empty() && line.compare(cursor, suffix.size(), suffix) == 0)
+            if (!suffix.empty() && line.compare(end, suffix.size(), suffix) == 0)
                 text.resize(text.size() - suffix.size());
         }
         else
             out.candidates = candidates;
         if (text.size() < cursor - from) return;  // never shorter than typed
-        out.line   = line.substr(0, from) + text + line.substr(cursor);
+        out.line   = line.substr(0, from) + text + line.substr(end);
         out.cursor = from + text.size();
     };
     auto filter = [](std::vector<std::string> names, const std::string& prefix)
@@ -374,7 +387,14 @@ DebugConsole::Completion DebugConsole::completeLine(const std::string& line, siz
             }
             if (!given) names.push_back(kv.first);
         }
-        apply(scan.tokenStart, filter(names, token), "=");
+        // The rest of the name after the cursor is replaced too ("ta|b=engine" -> "tab=engine", not "tab=b=engine");
+        // the value and the later arguments stay
+        size_t tokenEnd = line.size();
+        for (const auto& t : scan.tokens)
+            if (t.first == scan.tokenStart) tokenEnd = t.second;
+        size_t nameEnd = cursor;
+        while (nameEnd < tokenEnd && line[nameEnd] != '=') nameEnd++;
+        apply(scan.tokenStart, filter(names, token), "=", nameEnd);
         return out;
     }
     // A value: the schema's enum values, true/false, else the completer's names; in an array the element
@@ -391,7 +411,9 @@ DebugConsole::Completion DebugConsole::completeLine(const std::string& line, siz
         element = true;
     }
     if (!value.empty() && value[0] == '{') return out;
-    const std::string prefix       = line.substr(valueStart, cursor - valueStart);
+    // An array element is a JSON string: an opening quote the user typed is part of the replaced text, not the prefix
+    std::string prefix = line.substr(valueStart, cursor - valueStart);
+    if (element && !prefix.empty() && prefix[0] == '"') prefix.erase(0, 1);
     std::vector<std::string> names = enumValues(p);
     if (names.empty() && propertyType(p) == "boolean") names = {"false", "true"};
     if (names.empty() && valueCompleter)
@@ -408,7 +430,7 @@ DebugConsole::Completion DebugConsole::completeLine(const std::string& line, siz
         }
         names = valueCompleter(tool, name, given);
     }
-    apply(valueStart, filter(names, prefix), element ? "" : " ");
+    apply(valueStart, filter(names, prefix), element ? "" : " ", std::string::npos, element);
     return out;
 }
 
