@@ -689,8 +689,8 @@ struct Work
 template <int K>
 inline void kernel(Work<K>& w, double input)
 {
-    // A fixed arithmetic kernel (about 100 flops per entity)
-    for (int r = 0; r < 4; ++r)
+    // A fixed arithmetic kernel (about 400 flops per entity: ~0.3 ms per system over 10^4 entities)
+    for (int r = 0; r < 16; ++r)
     {
         w.a = w.a * 0.9999 + 0.0001 * w.b + input * 1e-6;
         w.b = w.b * 0.9999 + 0.0001 * w.c;

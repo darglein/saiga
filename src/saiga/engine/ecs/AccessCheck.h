@@ -9,6 +9,7 @@
 #include "saiga/engine/ecs/ComponentMask.h"
 #include "saiga/export.h"
 
+#include <atomic>
 #include <cstdint>
 
 #include <type_traits>
@@ -40,18 +41,32 @@ struct AccessCheck
 };
 
 // The access of the system running on this thread (null: none). A function-local thread_local behind an exported
-// function: no thread_local variable crosses the DLL boundary
+// function: no thread_local variable crosses the DLL boundary. Install it with setCurrentAccessCheck
 SAIGA_ENGINE_API const AccessCheck*& currentAccessCheck();
+// The threads (of all worlds) that have an access installed. The checks read it first: while no declared system runs
+// anywhere (the common case: exclusive systems, code between steps) they skip the thread-local lookup, so the checks
+// of get / read loops in exclusive systems cost one relaxed load. A thread's own installation is visible to itself
+SAIGA_ENGINE_API extern std::atomic<int> installedAccessChecks;
+// The access of this thread, with the fast path above
+inline const AccessCheck* activeAccessCheck()
+{
+    return installedAccessChecks.load(std::memory_order_relaxed) ? currentAccessCheck() : nullptr;
+}
+// Installs check on this thread (null: none) and keeps installedAccessChecks up to date
+SAIGA_ENGINE_API void setCurrentAccessCheck(const AccessCheck* check);
 
 // Installs an access for a scope and restores the previous one
 class AccessCheckScope
 {
    public:
-    explicit AccessCheckScope(const AccessCheck* check) : previous(currentAccessCheck())
+    explicit AccessCheckScope(const AccessCheck* check) : previous(activeAccessCheck())
     {
-        currentAccessCheck() = check;
+        if (check != previous) setCurrentAccessCheck(check);
     }
-    ~AccessCheckScope() { currentAccessCheck() = previous; }
+    ~AccessCheckScope()
+    {
+        if (activeAccessCheck() != previous) setCurrentAccessCheck(previous);
+    }
     AccessCheckScope(const AccessCheckScope&)            = delete;
     AccessCheckScope& operator=(const AccessCheckScope&) = delete;
 
@@ -69,7 +84,7 @@ template <class T>
 inline void checkComponentRead(const char* operation)
 {
 #ifdef SAIGA_ASSERTS
-    if (const AccessCheck* a = currentAccessCheck(); a && !a->allowsRead(T::id))
+    if (const AccessCheck* a = activeAccessCheck(); a && !a->allowsRead(T::id))
         accessViolation(*a, operation, false, T::name, "reads<");
 #else
     (void)operation;
@@ -79,7 +94,7 @@ template <class T>
 inline void checkComponentWrite(const char* operation)
 {
 #ifdef SAIGA_ASSERTS
-    if (const AccessCheck* a = currentAccessCheck(); a && !a->allowsWrite(T::id))
+    if (const AccessCheck* a = activeAccessCheck(); a && !a->allowsWrite(T::id))
         accessViolation(*a, operation, true, T::name, "writes<");
 #else
     (void)operation;
@@ -95,7 +110,7 @@ template <class... C>
 inline void checkViewAccess()
 {
 #ifdef SAIGA_ASSERTS
-    const AccessCheck* a = currentAccessCheck();
+    const AccessCheck* a = activeAccessCheck();
     if (!a) return;
     auto one = [a](auto tag)
     {

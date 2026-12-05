@@ -1840,15 +1840,15 @@ namespace
 class TaskScope
 {
    public:
-    explicit TaskScope(SystemTask& task) : previousTask(currentSystemTask()), previousCheck(currentAccessCheck())
+    explicit TaskScope(SystemTask& task) : previousTask(currentSystemTask()), previousCheck(activeAccessCheck())
     {
-        currentSystemTask()  = &task;
-        currentAccessCheck() = &task.check;
+        currentSystemTask() = &task;
+        setCurrentAccessCheck(&task.check);
     }
     ~TaskScope()
     {
-        currentSystemTask()  = previousTask;
-        currentAccessCheck() = previousCheck;
+        currentSystemTask() = previousTask;
+        setCurrentAccessCheck(previousCheck);
     }
     TaskScope(const TaskScope&)            = delete;
     TaskScope& operator=(const TaskScope&) = delete;

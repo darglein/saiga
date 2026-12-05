@@ -1280,14 +1280,14 @@ class SAIGA_ENGINE_API World
     // A fatal error in every build inside a declared system (the exclusive-only APIs, the escape hatches)
     void exclusiveOnly(const char* operation) const
     {
-        if (const AccessCheck* a = currentAccessCheck()) exclusiveViolation(*a, operation);
+        if (const AccessCheck* a = activeAccessCheck()) exclusiveViolation(*a, operation);
     }
     static void exclusiveViolation(const AccessCheck& a, const char* operation);
     // The resource checks of the validation mode (builds with asserts)
     void checkResource(SystemResource r, bool write, const char* operation) const
     {
 #ifdef SAIGA_ASSERTS
-        if (const AccessCheck* a = currentAccessCheck())
+        if (const AccessCheck* a = activeAccessCheck())
         {
             const uint8_t bit = SystemAccess::bit(r);
             if (write ? !(a->resourceWrites & bit) : !((a->resourceReads | a->resourceWrites) & bit))
