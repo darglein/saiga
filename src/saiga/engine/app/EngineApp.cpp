@@ -141,6 +141,8 @@ EngineApp::EngineApp(const EngineAppSetup& setup, const AppOptions& options)
         initSaiga(p);
     }
 
+    // S26c: the world threads (--world-threads) of the game world and the co-op host world
+    appSetup.world.workerThreads = appSetup.worldWorkerThreads;
     if (appOptions.coop)
     {
         // --coop (S16b): a hidden host world (peer 0) and the client world (peer 1) the app renders, over a loopback
