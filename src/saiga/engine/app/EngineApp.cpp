@@ -753,7 +753,7 @@ void EngineApp::frame(double dt)
             pollInput(dt);
             frameContext.mcpBegin = callLog->lastSequence();
             // The spike report's steps include those a tool ran in the poll (step n while paused)
-            pollStepsBefore = gameWorld->stepIndex();
+            pollStepsBefore = gameWorld->profiler().sampleCount();
             server->poll();
             frameContext.mcpEnd        = callLog->lastSequence();
             frameContext.longestToolMs = callLog->longestAnswered(frameContext.mcpBegin);
@@ -769,10 +769,8 @@ void EngineApp::frame(double dt)
             // S22: a fixed frame time advances the worlds by exactly that (the statistics keep the wall clock)
             advanceWorlds(fixedDt > 0 ? fixedDt : dt);
             pendingSteps = int(gameWorld->stepIndex() - before);
-            // (a load in the poll may move the step index back: then only this frame's advance counts)
-            frameContext.steps         = gameWorld->stepIndex() >= pollStepsBefore + uint64_t(pendingSteps)
-                                             ? int(gameWorld->stepIndex() - pollStepsBefore)
-                                             : pendingSteps;
+            // (step samples, monotonic: a load in the poll changes the step index without running steps)
+            frameContext.steps         = int(gameWorld->profiler().sampleCount() - pollStepsBefore);
             frameContext.stepSampleEnd = gameWorld->profiler().sampleCount();
             frameProfiler.setCounter(counterSteps, double(pendingSteps));
             frameProfiler.setCounter(counterDropped, double(droppedTotal() - droppedBefore));

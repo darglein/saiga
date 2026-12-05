@@ -221,6 +221,7 @@ class SAIGA_ENGINE_API EntityInspector
     Entity pendingSelect;
     // The entity the open destroy confirmation was opened for (a selection change cancels it)
     Entity destroyTarget;
+    uint64_t destroyGeneration = 0;
 };
 
 }  // namespace Engine

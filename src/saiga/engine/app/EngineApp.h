@@ -392,7 +392,7 @@ class SAIGA_ENGINE_API EngineApp
     std::optional<ProfileSnapshot> snapshot;
     ProfileFreeze freezeDetector;
     ProfileFreeze::FrameContext frameContext, pendingContext;  // this frame's, the last frame's (onFrame)
-    uint64_t pollStepsBefore = 0;  // the step index before the frame's poll (steps of tools count for the report)
+    uint64_t pollStepsBefore = 0;  // the step samples before the frame's poll (steps of tools count for the report)
     // What the Performance tab and the bar show: the snapshot while frozen, else the live statistics
     const ShownStatistics& shown() const { return snapshot ? snapshot->shown : shownStatistics; }
     const FrameStatistics& shownFrames() const { return snapshot ? snapshot->stats : frameStats; }

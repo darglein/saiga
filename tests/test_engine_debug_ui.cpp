@@ -518,6 +518,11 @@ TEST(DebugConsole, CompletesArguments)
     EXPECT_EQ(con.completeLine("set_mode mode=fast", 11).line, "set_mode mode=fast");
     EXPECT_EQ(con.completeLine("set_mode loud=true", 11).line, "set_mode loud=true");
     EXPECT_EQ(con.completeLine("set_mode lox", 11).line, "set_mode loud=");
+    // Round 2: an existing closing quote is consumed; between two tokens nothing after the cursor is replaced
+    EXPECT_EQ(con.completeLine("list_entities components=[\"Tr\"]", 29).line,
+              "list_entities components=[\"Transform\"]");
+    EXPECT_EQ(con.completeLine("set_mode  loud=true", 9).line.substr(0, 9), "set_mode ");
+    EXPECT_NE(con.completeLine("set_mode  loud=true", 9).line.find("loud=true"), std::string::npos);
     EXPECT_EQ(complete(con, "set_mode level=").line, "set_mode level=set_mode_level ");
     // A cursor in the middle: the token that ends at the cursor; the rest of the line stays
     const std::string mid = "set_mode mo loud=true";

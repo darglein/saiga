@@ -306,7 +306,9 @@ bool EntityInspector::checkGeneration()
     const bool changed = generation >= 0 && gen != generation;
     generation         = gen;
     if (!changed) return false;
-    // A load: the handles may name other entities now
+    // A load: the handles may name other entities now; the list is refreshed by the next draw (also when select()
+    // noticed the load first)
+    listedOnce    = false;
     selection     = Entity();
     state         = Selection::None;
     inspectAnswer = Json();
@@ -1094,16 +1096,19 @@ void EntityInspector::drawToolbar(const ViewCamera& camera)
     ImGui::BeginDisabled(!live || !api.editsAllowed());
     if (ImGui::SmallButton("destroy"))
     {
-        destroyTarget = selection;
+        destroyTarget     = selection;
+        destroyGeneration = selectionGeneration;
         ImGui::OpenPopup("##confirm destroy");
     }
     ImGui::EndDisabled();
     if (ImGui::BeginPopup("##confirm destroy"))
     {
-        // Bound to the entity it was opened for: a selection change (e.g. set_ui_tab) cancels it
-        if (selection != destroyTarget) ImGui::CloseCurrentPopup();
+        // Bound to the entity and the world generation it was opened for: a selection change (e.g. set_ui_tab) or a
+        // load cancels it (a restored entity with the same handle was not confirmed)
+        const bool same = selection == destroyTarget && selectionGeneration == destroyGeneration;
+        if (!same) ImGui::CloseCurrentPopup();
         ImGui::Text("Destroy %s and its children?", entityText(destroyTarget).c_str());
-        if (ImGui::Button("destroy") && selection == destroyTarget)
+        if (ImGui::Button("destroy") && same)
         {
             destroyEntity(destroyTarget);
             ImGui::CloseCurrentPopup();
@@ -1418,11 +1423,13 @@ void EntityInspector::drawValue(const std::string& component, std::vector<Json>&
             mark(widgetName);
             // The value when the edit began: only the coordinates the user changed are sent (each as its own leaf,
             // so a coordinate a step moves meanwhile is not written back stale)
-            if (ImGui::IsItemActivated()) editStarts[key] = b;
+            // Tab from x to y can report y's activation and x's deactivation in one frame: the finished edit is sent
+            // against its own start first, then the next edit starts from the values after it
+            const bool activated   = ImGui::IsItemActivated();
+            const bool deactivated = ImGui::IsItemDeactivatedAfterEdit();
             Json::array out;
             for (int i = 0; i < n; ++i) out.push_back(v[i]);
-            keep(out);
-            if (ImGui::IsItemDeactivatedAfterEdit())
+            if (deactivated)
             {
                 editBuffers.erase(key);
                 auto st          = editStarts.find(key);
@@ -1436,8 +1443,9 @@ void EntityInspector::drawValue(const std::string& component, std::vector<Json>&
                     path.pop_back();
                 }
             }
-            else if (!ImGui::IsItemActive())
-                editStarts.erase(key);
+            if (activated) editStarts[key] = deactivated ? Json(out) : b;
+            keep(out);
+            if (!activated && !deactivated && !ImGui::IsItemActive()) editStarts.erase(key);
         }
     }
     else if (type == "enum")

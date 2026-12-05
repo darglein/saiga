@@ -326,6 +326,8 @@ DebugConsole::Completion DebugConsole::completeLine(const std::string& line, siz
                 q += c;
             }
             text = q + (candidates.size() == 1 ? "\"" : "");
+            // A closing quote already there (["Transform|"]) is consumed, not doubled
+            if (candidates.size() == 1 && end < line.size() && line[end] == '"') end++;
         }
         if (candidates.size() == 1)
         {
@@ -389,9 +391,10 @@ DebugConsole::Completion DebugConsole::completeLine(const std::string& line, siz
         }
         // The rest of the name after the cursor is replaced too ("ta|b=engine" -> "tab=engine", not "tab=b=engine");
         // the value and the later arguments stay
-        size_t tokenEnd = line.size();
+        // (only the token at the cursor: between two tokens nothing after the cursor is replaced)
+        size_t tokenEnd = cursor;
         for (const auto& t : scan.tokens)
-            if (t.first == scan.tokenStart) tokenEnd = t.second;
+            if (t.first == scan.tokenStart && t.second > cursor) tokenEnd = t.second;
         size_t nameEnd = cursor;
         while (nameEnd < tokenEnd && line[nameEnd] != '=') nameEnd++;
         apply(scan.tokenStart, filter(names, token), "=", nameEnd);
