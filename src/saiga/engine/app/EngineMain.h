@@ -25,7 +25,8 @@ namespace Engine
  * --data <dir> (default: data/<setup.name> of the source tree), --coop [delay] (S16b: a hidden host and the rendered
  * client world over a loopback pair, delay 0..30 steps, default 2; not with --scenarios or --benchmark),
  * --time-of-day h and --day-length s (S36: WorldTime's hours and a rate of 86400 / s, set after the game's start; an
- * error without WorldTime, EnvironmentSetup::enabled). Declared game
+ * error without WorldTime, EnvironmentSetup::enabled), --world-threads N (S26c: EngineAppSetup::worldWorkerThreads,
+ * 1..256: the game world's frame JobPool and its parallel schedule). Declared game
  * flags (e.g. --demo) are passed on in options.gameFlags; anything else is an error. EngineAppSetup::checkOptions runs
  * after them, EngineAppSetup::onDataDirectory at the end (the final data directory). No config.ini.
  */

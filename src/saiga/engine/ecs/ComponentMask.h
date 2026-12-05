@@ -31,6 +31,18 @@ class ComponentMask
             if ((bits[i] & other.bits[i]) != other.bits[i]) return false;
         return true;
     }
+    // Some bit is set in both masks (S26c: the scheduler's conflict test)
+    bool intersects(const ComponentMask& other) const
+    {
+        return ((bits[0] & other.bits[0]) | (bits[1] & other.bits[1]) | (bits[2] & other.bits[2]) |
+                (bits[3] & other.bits[3])) != 0;
+    }
+    // The union with other
+    ComponentMask& operator|=(const ComponentMask& other)
+    {
+        for (size_t i = 0; i < bits.size(); ++i) bits[i] |= other.bits[i];
+        return *this;
+    }
     bool any() const { return (bits[0] | bits[1] | bits[2] | bits[3]) != 0; }
     void clear() { bits = {}; }
     // The number of set bits

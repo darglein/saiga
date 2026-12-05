@@ -82,7 +82,10 @@ automatically.
 **Systems and concurrency**
 
 - **R-SYS-1** (from S08) A system is a free function `void <name>System(World& world, double dt)` registered with its
-  phase, its order inside the phase and `RunOn` (§8.2).
+  phase, its order inside the phase and `RunOn` (§8.2). S26c: optionally with a `SystemAccess` (the types of its views,
+  its other reads and writes, the World resources it uses): a declared system may run concurrently with the other
+  declared systems of its level; without one it is exclusive (alone, everything allowed). Any system that runs
+  `GameObject` code, creates or spawns entities, or uses World services that are not resources stays exclusive.
 - **R-SYS-2** (from S08) Structural changes during a step (spawn, destroy, add, remove), from systems and from
   `GameObject` code, are commands (§7.6). Events only for broadcasts (§7.7).
 - **R-PAR-1** (from S06) Parallelism only through `parallelEach` inside a system, engine-internal per-frame jobs on the
@@ -90,7 +93,13 @@ automatically.
   (generation, meshing, IO), the network thread and the audio thread (S47). No OpenMP, no raw threads in engine or game
   code. A `parallelEach` body writes only components of its own entity, reads components of other entities only if the
   view does not write that component type, and makes no structural changes, commands, events or RNG calls (asserted with
-  `SAIGA_ASSERTS`); no reductions (do them in a serial pass).
+  `SAIGA_ASSERTS`); no reductions (do them in a serial pass). S26c: and the declared systems of a level, which run
+  concurrently on the frame `JobPool` (§8.2: levels monotone in registration order, routed calls replayed after the
+  level in registration order, so the result equals the serial order). A declared system's access is validated in
+  builds with asserts, also with 1 thread; the exclusive-only APIs stop the program inside a declared system in every
+  build. Inside a level that runs concurrently (workers, the flag on, two or more systems) a system's own `parallelEach`
+  is nested and runs serially on its thread (a level run serially leaves it the whole pool):
+  a system whose main work is a large `parallelEach` stays exclusive, so it keeps the whole pool.
 - **R-DET-1** (from S08) Simulation code uses `world.random()` (§8.6) and the step `dt`. Never wall-clock time, never
   `rand()`. A scenario in `ScenarioWorld` gives the same result on every run (§8.6); the live game is not required to be
   reproducible.
@@ -599,6 +608,13 @@ first and cleans up without allocating (the registry's free list always has room
 the events are restored by a swap: the readable events become pending again, the aborted step's own events are
 dropped).
 
+S26c (aborts inside a level of the parallel schedule, §8.2): the systems of a level run concurrently, each catching its
+exception; after the level the exception of the lowest system index is rethrown and the step aborts as above, and no
+routed call of the level is replayed. Difference from the serial order: the level's later systems ran, so their
+effects may remain in the aborted step (component writes, `Random` draws of a sole `Random` user, residency statistics,
+log lines). Levels are runs of consecutive systems, so no system registered after the level's last one has run. With
+the serial order (1 thread or `parallelSchedule` off) the first exception propagates at once, as before.
+
 S16: the host's replication is a structural log consumer (created with the `World`, before its state entities): in
 phase 8 it reads the creations (spawn candidates), destroys and the component and `Parent` changes of spawned entities.
 An aborted step rewinds it (`StructuralLog::rewind(consumer, cursor)`, safe because the log is truncated only after a
@@ -972,7 +988,7 @@ entries)
 after the component changes, also at the `stepNetworkOnly` commit point; the list is cleared when the step commits
 (also without peers) and kept by an aborted step.
 
-### 8.2 Registration [exists: S08]
+### 8.2 Registration [exists: S08; declared systems and the parallel schedule: S26c]
 
 ```cpp
 void registerEngineSystems(SystemList& s)
@@ -1006,6 +1022,62 @@ void registerEngineSystems(SystemList& s)
 - Systems that write `OwnerAuthoritative` components iterate `world.ownedBy<...>(localPeer)` (R-NET-2). Player control
   (input -> `CharacterIntent`) and the movers are such `RunOn::Both` systems, never `GameObject::update`, so they run
   on the owning peer.
+
+**Declared systems and the parallel schedule** [exists: S26c] (`world/SystemAccess.h`, `SystemSchedule.h`,
+`SystemTask.h`, `ecs/AccessCheck.h`; `docs/stages/S26c_parallel_scheduler.plan.md`):
+
+```cpp
+s.add(Phase::Gameplay, "character_move", characterMoveSystem, RunOn::Both,
+      SystemAccess().view<Transform, const CharacterIntent>()          // as written in world.view / ownedBy
+          .reads(SystemResource::Terrain).reads(SystemResource::Residency).writes(SystemResource::Residency));
+```
+
+- `SystemAccess`: `view<C...>()` (`const C` reads, `C` writes), `reads<C...>()` / `writes<C...>()` (`read` / `get`
+  outside the views), `reads(SystemResource)` / `writes(SystemResource)`. Resources: `Random` (`random()`, write),
+  `Terrain` (`terrainHeight`, `terrainSample`, `terrainEdits()`, read), `SpatialGrid` (`queryRadius`, `forEachWithin`,
+  read), `Outbox` (`send`, write), `Residency` (`chunkReady`, `spaceHasTerrain`, const `residency()`: read;
+  `residency()`: write), `Globals` (the state-entity lookup of `global`, `readGlobal`, `spaceState`, `readSpaceState`,
+  read; the component itself is declared as usual). A write conflicts with every other access to the same component or
+  resource; reads overlap. Not declared (a level never changes them): `alive`, `has`, `valid`, `ownerOf` / `ownedBy`
+  (the cache is rebuilt before each level), `events.read`, `context`, `localPeer`, `isHost`, `stepDt`, `stepIndex`,
+  `resolve`, the const `registry()`. `tierOnePosition` needs `Terrain` (read): a re-snapped instance samples the
+  terrain.
+- **Levels** (`World::schedule(phase)`, built at the end of the constructor for both roles, `RunOn` filtered): runs of
+  consecutive systems, monotone in registration order. An exclusive system is a level of its own; a declared system
+  joins the current level if it conflicts with none of its systems and the level is not exclusive, otherwise it opens a
+  new one. Never hoisted above an earlier system: the replay order of routed calls is observable (pending events are
+  hashed in emit order, the destroy order sets the free list, `remove<T>` then `add<T>` is legal only in that order).
+- **Execution** (`World::setParallelSchedule`, `WorldSetup::parallelSchedule`, default on): with workers and the flag a
+  level of two or more systems is one `parallelFor` with one chunk per system; otherwise the systems run in registration
+  order (and a system's `parallelEach` may then use the whole pool). Either way a declared system runs with its `SystemTask` and `AccessCheck` installed, so routing and validation
+  are the same with 1 thread. Counter `schedule.levels` (levels run concurrently per step); the systems' times reach the
+  profiler after the level in registration order.
+- **Routed calls**: `add`, `remove`, `destroy`, `events.emit` and `recordOrRun` inside a declared system are deferred
+  as commands that make the original call; after the level they are replayed on the main thread (tasks in registration
+  order, calls in recording order), so their record-time checks run as in the serial order and the commands and events
+  land in serial order.
+- **Exclusive-only** (a fatal `SAIGA_EXIT_ERROR` in every build: "<op> in the declared system <name>: register it
+  exclusive"): `create`, `spawn`, `makePersistent`, `editTerrain`, `tombstone`, `moveToSpace`, `requestTransition`,
+  `requestArrival`, `setOwner`, `ownerTeleport`, `reparentNow`, `setRenderMesh`, `queueAction`, `subtree`, `unloadNow`,
+  `reloadChunkNow`, `loadSpaceNow`, `unloadSpaceNow`, `refreshSimulated`, `sendRaw`, `flushOutbox`, `onTerrainChanged`,
+  `contentHash`, `hash`, and the escape hatches (non-const `registry()`, `profiler()`, `terrain()`, `structuralLog()`,
+  `spatialGrid()`, `replication()`, `extract()`, `simulationSet()`, `chunkStore()`, `entityUnloading()`,
+  `saveDirectory()`, the `...ForUpdate()` accessors). The public data members (`hierarchyOrder`, `tickPlayerCells`,
+  ...) are exclusive-only by documentation.
+- **Validation** (`SAIGA_ASSERTS`): every view (`World::view`, `viewAll`, `ownedBy`, `Registry::view`), `get` /
+  `tryGet` (write), `read` / `tryRead` (read; S26c: `read` no longer goes through `get`) and resource call is checked
+  against the declaration, also on the workers of the system's `parallelEach` chunks. Message: "<system>: view writes
+  Health, not declared (SystemAccess::view<Health>)". A process-wide count of installed accesses lets the checks skip
+  the thread-local lookup while no declared system runs (one relaxed load in exclusive systems).
+- **`parallelEach` inside a level**: only in a level that runs concurrently (workers, the flag on, two or more
+  systems) a system's `parallelEach` is nested and runs on its thread; there the task counts its own `parallelEach` depth
+  (its loop runs nested on its thread), so another system of the level may still call `random()` or `emit`; elsewhere
+  the global depth applies, which the workers of a fanned-out `parallelEach` see.
+- Declared in S26c: `player_control`, `character_move`, `world_time`; flight's `flightDemoPilot`, `flightModel`,
+  `driverPose`; racing's `racingDemoPilot`, `vehicle`, `lapTimer`, `driverPose`; the platformer's `characterController`.
+  The other engine systems, `platformerInteract`, `space_link` and `game_world`'s `lampPolicy` are exclusive. The games
+  run their world on the parallel schedule with `--world-threads N` (`EngineAppSetup::worldWorkerThreads`; its default 0 keeps
+  `WorldSetup::workerThreads`, whose default is 1).
 
 ### 8.3 Application and main loop [exists: S13; `World::advance` and `step`: S08]
 
@@ -1198,12 +1270,12 @@ class EngineApp   // engine/app/EngineApp.h
   (the S10 benchmark: 10^4 objects 0.09 ms per step with a standing player, 0.21 ms re-tiering all every step).
 - `ScenarioWorld` ticks every object every step unless `w.enableDistanceTicking()`.
 
-### 8.5 Threading [exists: S06 (JobPool); streaming pool: S20; network thread: S33]
+### 8.5 Threading [exists: S06 (JobPool); streaming pool: S20; parallel schedule: S26c; network thread: S33]
 
 | Thread(s) | Work |
 |---|---|
-| main | steps (systems serially), extract, render recording, MCP |
-| frame `JobPool` (`setWorkerThreads`, the caller participates) | `parallelEach`; per-frame `JobPool::parallelFor` jobs (pose evaluation, extract); Jolt jobs through a job system adapter (S28 adds a non-blocking submit/barrier API to `JobPool` for it, or uses Jolt's `JobSystemThreadPool` with the same worker count; `parallelFor` alone cannot serve Jolt) |
+| main | steps (exclusive systems; S26c: the levels' routed calls and profiler times), extract, render recording, MCP |
+| frame `JobPool` (`setWorkerThreads`, the caller participates) | `parallelEach`; S26c: the declared systems of a level (one chunk per system, §8.2); per-frame `JobPool::parallelFor` jobs (pose evaluation, extract); Jolt jobs through a job system adapter (S28 adds a non-blocking submit/barrier API to `JobPool` for it, or uses Jolt's `JobSystemThreadPool` with the same worker count; `parallelFor` alone cannot serve Jolt) |
 | streaming pool (2-3 low-priority workers; S20: per `World`, owned by `TerrainSystem`) | chunk and region generation, terrain tiles / pyramids / grass masks (S20), terrain meshing, file IO, compression |
 | network thread | socket IO only, queues to and from the main thread |
 | audio (S47) | device callback / mixing; reads a lock-free command queue filled by the main thread, writes no components |
@@ -1236,7 +1308,12 @@ worker thread count (default 1) and synchronous chunk loading (§12.3; S24: `Wor
 every world it creates; every simulation-visible rule reads the requested set, never pool timing or the unload
 hysteresis, G7). Ensured by: fixed `dt`; one PCG32 stream
 `world.random()` seeded from the world seed (its state is saved); deterministic iteration (§7.5), commands and events;
-`parallelEach` without cross-entity effects.
+`parallelEach` without cross-entity effects. S26c: the parallel schedule gives the same result as the serial order
+with any number of threads (levels monotone in registration order, routed calls replayed in registration order); the
+Repeat variant compares the serial order (run 1) with the parallel schedule at max(3, the setup's threads) (run 2;
+`ScenarioOptions::compareSchedules`, default on; with `varyThreads` run 1 uses 1 thread, so the thread counts differ
+and run 2 still runs levels concurrently). Log lines of concurrent systems may interleave: logs are diagnostics,
+not state (not saved, not hashed).
 
 The live game is **not** required to be reproducible: the frame rate, streaming timing and the worker thread count
 may change results, and nothing at run time depends on it (clients receive state from the host, §13). A loaded save
@@ -4856,8 +4933,8 @@ The sample keeps running and all tests stay green after every stage.
 - **Synchronous edits** (§12.2, §11): terrain results, collider patches and compound cell rebuilds run in the
   requesting step. Add later (asynchronous preparation, a shape filter for removed sub-shapes) if the S22/S30
   measurements exceed the step budget.
-- **No access declarations per system** (`Reads<>`/`Writes<>` with asserts): systems run serially, R-NET-2 is a
-  convention. Add later if systems are scheduled in parallel.
+- **Access declarations are opt-in** (S26c, §8.2): an undeclared system runs alone in its own level, so R-NET-2 stays
+  a convention for the exclusive systems; only declared systems are validated and scheduled in parallel.
 - **Full-state snapshots** (§13.4): no per-client delta baselines and no far-visible replication tier. Add later when
   the network budget of §17.10 is exceeded.
 - **No runtime content-hash check** (§13.2): CI tests generation on every compiler. Add later (per-chunk hash with
@@ -4932,7 +5009,7 @@ GitHub Actions; "local" = GPU checks with MCP.
 | S25 | World save directory | Chunk store with commits, entity unload/reload with group remapping, `onCatchUp`, space unloading, records of every resident chunk; players saved in the world-state file until S33; retiring generator versions moved to S27 (§9.6, §12.4, §15.1-§15.3) [exists] | S24, S11 | unload/reload scenario; the save directory survives a kill at any point of a commit, also with an unload between two commits (CI) |
 | S26 | World over the network | Handshake with schema hash (and the environment flag of `EnvironmentSetup::enabled`), the adoption of the host's pins, chunk interest, indexes and snapshots, modification sequence numbers with the client's queue and re-requests, live modifications per subscribed chunk over loopback (§13.2) [exists] | S24, S16 | host + client variant with streaming; a join with a different schema hash is rejected; a client that reloads a chunk while an edit is in flight ends with the host's heights (CI) |
 | S26b | ECS performance | Destroy by the set bits / registered pools, views without slot reads (dense position of the walked pool, sparse lookups, hot state), paged component storage, no stored component mask, block change tracking of Transforms (no per-entity work in an idle step), `SAIGA_ECS_BENCHMARK=full`; the view order, structural log, saves and hash are unchanged; two exceptions: `remove<T>`'s destructor (and its move assignment) sees `has<T>() == false`, and a writable `Transform&` is written in the step it was obtained in (§7.3, §7.4) [exists] | S26 | every Registry operation at most 1.1x EnTT at 10^5 and 10^6 entities, ordered and shuffled (local); idle `World::step` with 10^5 entities >= 5x faster; view order against a reference model, change lists against full scans (CI) |
-| S26c | Parallel system scheduler [planned] | Per-system access sets from the declared views, a deterministic schedule whose result equals the serial order (systems with disjoint writes run concurrently, commands applied in registration order); follow-ups of S26b with their own plans: groups (perfect SoA for a declared component set), direct storage (by entity index with membership bitsets), batch create/destroy | S26b | step results and hashes equal the serial schedule for every game's scenarios (CI); speed-up of a frame with independent systems (local) |
+| S26c | Parallel system scheduler [exists] | Per-system access sets declared with the views' types (`SystemAccess`), a deterministic level schedule whose result equals the serial order (systems without conflicting access run concurrently on the frame `JobPool`; routed commands and events replayed in registration order), a validation mode for undeclared access (`docs/stages/S26c_parallel_scheduler.plan.md`). The other S26b follow-ups get their own stages and plans when their consumer needs them: groups (perfect SoA for a declared component set), direct storage (by entity index with membership bitsets), batch create/destroy | S26b | step hashes equal between the serial order and the parallel schedule in the Repeat variant of every engine scenario and in `test_engine_scheduler` (CI) and of every game's `--scenarios` (local); independent systems at 4 threads <= 0.4x the serial step (local) |
 | S27a | Far sets (local) (`docs/stages/S27_far_content.plan.md`) | Hierarchical counter order and thinning curves in the content toolkit, `keptCount(version, slot, level)` and the far hash, far bands without chunk bases, far nodes (region quadtree, level 0 in far spaces, sub-sets of level >= 3 nodes) with their derived summaries, the far disk cache, `FarContentSystem` (selection by V(λ), atomic swaps, pool jobs, live tombstones, rebuilds and re-snaps), the GPU far rules (λ in the instance flags, the level ratio, fade, pixel cull, size compensation), readiness, the `far_content` tool and the Engine tab section; far nodes draw the meshes' last geometric LOD; the test generator v3 and its hash entry with the far block (§10.4, §12.1) | S26, S23c | far set equals the filtered full chunk incl. a site; a tombstoned area stays cleared at all levels; a region with mixed placement versions (CI) [exists] |
 | S27b | Region levels over the network | `RegionInterest` / `RegionSnapshot`, the host's region subscriptions, the client's region store, far content and coarse terrain tiles of far edits on streaming clients, the far hash in the handshake (§10.4, §13.2) [exists] | S27a | host and client agree on every far node (CI) |
 | S27c | Impostors | Billboard and octahedral relightable impostors as a fifth LOD (two pipeline classes), the bake on the device and `--bake-impostors`, impostor shadow casters in the far cascades and the shadow atlas (the shadow pipeline table's impostor entries, S36a2) (§10.4, §10.7, §14) [exists] | S27a | the impostor tests and the goldens `impostor_kinds`, `far_forest` (CI) |

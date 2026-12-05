@@ -8,8 +8,11 @@
 
 #include "saiga/engine/world/TransformSystem.h"
 
+#include "saiga/engine/components/CharacterIntent.h"
 #include "saiga/engine/components/LocalTransform.h"
 #include "saiga/engine/components/Parent.h"
+#include "saiga/engine/components/Player.h"
+#include "saiga/engine/components/PlayerInput.h"
 #include "saiga/engine/gameplay/Systems.h"
 #include "saiga/engine/net/Replication.h"
 #include "saiga/engine/world/SpaceTransitionSystem.h"
@@ -152,8 +155,16 @@ void registerEngineSystems(SystemList& systems)
     systems.add(Phase::Transform, "transform", transformSystem, RunOn::Both);
     systems.add(Phase::Events, "behaviour_events", behaviourEventSystem);
     systems.add(Phase::Behaviour, "behaviour", behaviourSystem);
-    systems.add(Phase::Gameplay, "player_control", playerControlSystem, RunOn::Both);
-    systems.add(Phase::Gameplay, "character_move", characterMoveSystem, RunOn::Both);
+    // S26c: declared (their file comments list the same access); concurrent with other declared systems of a level
+    systems.add(Phase::Gameplay, "player_control", playerControlSystem, RunOn::Both,
+                SystemAccess().view<const Player, const PlayerInput, CharacterIntent>());
+    // chunkReady / spaceHasTerrain (Residency read), residency().statsForUpdate().moverHolds (Residency write)
+    systems.add(Phase::Gameplay, "character_move", characterMoveSystem, RunOn::Both,
+                SystemAccess()
+                    .view<Transform, const CharacterIntent>()
+                    .reads(SystemResource::Terrain)
+                    .reads(SystemResource::Residency)
+                    .writes(SystemResource::Residency));
     // S16: the owners' states of client-owned roots (§13.3)
     systems.add(Phase::Physics, "owner_pose", ownerPoseSystem, RunOn::Host);
     systems.add(Phase::Transform, "spatial_grid", spatialGridSystem, RunOn::Both);

@@ -1023,6 +1023,41 @@ void EngineApp::engineTab()
             DebugUiStyle::endProperties();
         }
     }
+    // S26c: the world threads and the levels of every phase's schedule (read-only): a level of two or more declared
+    // systems runs concurrently with more than 1 thread; an exclusive system is a level of its own
+    if (ui->section("engine/Systems", "Systems", false))
+    {
+        const bool concurrent = w.parallelSchedule() && w.workerThreads() > 1;
+        ImGui::Text("world threads %d, %s", w.workerThreads(),
+                    concurrent ? "parallel schedule" : (w.parallelSchedule() ? "serial (1 thread)" : "serial order"));
+        if (ImGui::BeginTable("##schedule", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp))
+        {
+            ImGui::TableSetupColumn("phase", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+            ImGui::TableSetupColumn("levels", ImGuiTableColumnFlags_WidthStretch, 4.0f);
+            DebugUiStyle::headerRow({"phase", "levels ([declared, concurrent] or exclusive)"});
+            for (int p = kFirstPhase; p <= kLastPhase; ++p)
+            {
+                const PhaseSchedule& schedule = w.schedule(Phase(p));
+                if (schedule.levels.empty()) continue;
+                const auto& list = w.systemList().systems(Phase(p));
+                std::string text;
+                for (const ScheduleLevel& level : schedule.levels)
+                {
+                    if (!text.empty()) text += "  ";
+                    if (!level.exclusive) text += "[";
+                    for (size_t k = 0; k < level.systems.size(); ++k)
+                        text += (k ? ", " : "") + list[level.systems[k]].name;
+                    if (!level.exclusive) text += "]";
+                }
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                ImGui::TextDisabled("%s", phaseName(Phase(p)));
+                ImGui::TableNextColumn();
+                ImGui::TextWrapped("%s", text.c_str());
+            }
+            ImGui::EndTable();
+        }
+    }
     if (renderScene && ui->section("engine/Rendering", "Rendering"))
     {
         if (DebugUiStyle::beginProperties("##rendering"))

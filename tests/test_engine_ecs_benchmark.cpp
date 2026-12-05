@@ -31,7 +31,10 @@
 #include <cstdio>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
+
+#include <type_traits>
 
 using namespace Saiga;
 using namespace Saiga::Engine;
@@ -655,4 +658,199 @@ TEST(EcsBenchmark, RegistryMedians)
     std::printf("ECS benchmark, World::step with %d entities (ms per step, median): idle %.3f, moving %.3f\n", n,
                 median(idleMs), median(moveMs));
     EXPECT_EQ(moving.changedTransforms().size(), size_t(n));
+}
+
+namespace
+{
+// ---- S26c: the parallel system scheduler ----------------------------------------------------------------------------
+constexpr const char* kWorkNames[] = {"Work0", "Work1", "Work2", "Work3", "Work4", "Work5", "Work6", "Work7"};
+// 8 doubles per component: 10^4 entities are 640 KB per system (cache resident: the case measures the scheduler, not
+// the memory bandwidth)
+template <int K>
+struct Work
+{
+    static constexpr const char* name = kWorkNames[K];
+    static constexpr ComponentId id   = ComponentId(kFirstGameComponent + K);
+    static constexpr uint32_t version = 1;
+    double a = 1, b = 2, c = 3, d = 4, e = 5, f = 6, g = 7, h = 8;
+    template <class V>
+    void visit(V& v)
+    {
+        v("a", a);
+        v("b", b);
+        v("c", c);
+        v("d", d);
+        v("e", e);
+        v("f", f);
+        v("g", g);
+        v("h", h);
+    }
+};
+template <int K>
+inline void kernel(Work<K>& w, double input)
+{
+    // A fixed arithmetic kernel (about 400 flops per entity: ~0.3 ms per system over 10^4 entities)
+    for (int r = 0; r < 16; ++r)
+    {
+        w.a = w.a * 0.9999 + 0.0001 * w.b + input * 1e-6;
+        w.b = w.b * 0.9999 + 0.0001 * w.c;
+        w.c = w.c * 0.9999 + 0.0001 * w.d;
+        w.d = w.d * 0.9999 + 0.0001 * w.e;
+        w.e = w.e * 0.9999 + 0.0001 * w.f;
+        w.f = w.f * 0.9999 + 0.0001 * w.g;
+        w.g = w.g * 0.9999 + 0.0001 * w.h;
+        w.h = w.h * 0.9999 + 0.0001 * w.a;
+    }
+}
+// Independent: system K writes Work<K>
+template <int K>
+void independentWork(World& w, double)
+{
+    w.view<Work<K>>().each([](Entity, Work<K>& c) { kernel(c, 1.0); });
+}
+// Chained: system K reads Work<K-1> (one level per system)
+template <int K>
+void chainedWork(World& w, double)
+{
+    if constexpr (K == 0)
+        w.view<Work<0>>().each([](Entity, Work<0>& c) { kernel(c, 1.0); });
+    else
+        w.view<const Work<K - 1>, Work<K>>().each([](Entity, const Work<K - 1>& p, Work<K>& c) { kernel(c, p.a); });
+}
+template <size_t... K>
+void registerWork(Registry& r, std::index_sequence<K...>)
+{
+    (r.registerComponent<Work<int(K)>>(), ...);
+}
+void workComponents(Registry& r)
+{
+    registerWork(r, std::make_index_sequence<8>{});
+}
+template <size_t... K>
+void addIndependent(SystemList& l, std::index_sequence<K...>)
+{
+    (l.add(Phase::Physics, kWorkNames[K], independentWork<int(K)>, RunOn::Host, SystemAccess().view<Work<int(K)>>()),
+     ...);
+}
+template <size_t... K>
+void addChained(SystemList& l, std::index_sequence<K...>)
+{
+    auto access = [](auto k)
+    {
+        constexpr int i = decltype(k)::value;
+        if constexpr (i == 0)
+            return SystemAccess().view<Work<0>>();
+        else
+            return SystemAccess().view<const Work<i - 1>, Work<i>>();
+    };
+    (l.add(Phase::Physics, kWorkNames[K], chainedWork<int(K)>, RunOn::Host,
+           access(std::integral_constant<int, int(K)>{})),
+     ...);
+}
+void independentSystems(SystemList& l)
+{
+    addIndependent(l, std::make_index_sequence<8>{});
+}
+void chainedSystems(SystemList& l)
+{
+    addChained(l, std::make_index_sequence<8>{});
+}
+template <size_t... K>
+void addWork(World& w, Entity e, std::index_sequence<K...>)
+{
+    (w.add<Work<int(K)>>(e), ...);
+}
+
+struct ScheduleRun
+{
+    double medianMs = 0;
+    uint64_t hash   = 0;
+};
+// The median step time of a world with n entities with all eight components
+ScheduleRun scheduleRun(void (*systems)(SystemList&), int n, int threads, bool parallel, int steps)
+{
+    WorldSetup s;
+    s.components       = workComponents;
+    s.systems          = systems;
+    s.workerThreads    = threads;
+    s.parallelSchedule = parallel;
+    s.profiling        = false;
+    World w(s);
+    for (int i = 0; i < n; ++i) addWork(w, w.create(), std::make_index_sequence<8>{});
+    w.step(3);
+    std::vector<double> ms;
+    for (int k = 0; k < steps; ++k)
+    {
+        Timer t;
+        w.step();
+        ms.push_back(t.ms());
+    }
+    return ScheduleRun{median(ms), w.hash()};
+}
+}  // namespace
+
+// S26c (R-TEST-2): eight declared systems of one phase on the parallel schedule. Independent (one level of eight),
+// chained (eight levels: the scheduler's overhead) and tiny (10 entities: the dispatch cost of a level), with the
+// serial order and the parallel schedule at 1, 2, 4 and 8 threads; every configuration gives the same World::hash. Not
+// pinned (it measures threads). Default (ctest): the independent case at 10^3 entities with 1 and 3 threads.
+TEST(EcsBenchmark, ParallelSchedule)
+{
+    // Each configuration runs twice, in a forward and a reversed order (a counterbalanced ABBA order, so cache,
+    // clock and thermal drift do not favour the configurations measured first); the mean of its two medians counts
+    if (!fullRun())
+    {
+        const ScheduleRun one1   = scheduleRun(independentSystems, 1000, 1, true, 5);
+        const ScheduleRun three1 = scheduleRun(independentSystems, 1000, 3, true, 5);
+        const ScheduleRun three2 = scheduleRun(independentSystems, 1000, 3, true, 5);
+        const ScheduleRun one2   = scheduleRun(independentSystems, 1000, 1, true, 5);
+        std::printf(
+            "ECS benchmark, parallel schedule, 8 independent systems over 1000 entities (ms per step; order 1, 3, 3, "
+            "1 threads): 1 thread %.3f / %.3f, 3 threads %.3f / %.3f\n",
+            one1.medianMs, one2.medianMs, three1.medianMs, three2.medianMs);
+        EXPECT_EQ(one1.hash, three1.hash);
+        EXPECT_EQ(one1.hash, one2.hash);
+        EXPECT_EQ(three1.hash, three2.hash);
+        return;
+    }
+    struct Case
+    {
+        const char* name;
+        void (*systems)(SystemList&);
+        int entities;
+        int steps;
+    };
+    const Case cases[] = {{"independent", independentSystems, 10000, 200},
+                          {"chained", chainedSystems, 10000, 200},
+                          {"tiny", independentSystems, 10, 2000}};
+    // Configuration 0: the serial order; 1-4: the parallel schedule at 1, 2, 4, 8 threads
+    const int threadsOf[5] = {1, 1, 2, 4, 8};
+    for (const Case& c : cases)
+    {
+        std::vector<ScheduleRun> runs[5];
+        std::string order;
+        for (int pass = 0; pass < 2; ++pass)
+            for (int k = 0; k < 5; ++k)
+            {
+                const int cfg = pass == 0 ? k : 4 - k;
+                runs[cfg].push_back(scheduleRun(c.systems, c.entities, threadsOf[cfg], cfg != 0, c.steps));
+                order += (order.empty() ? "" : ",") + (cfg == 0 ? std::string("S") : std::to_string(threadsOf[cfg]));
+            }
+        auto ms = [&](int cfg) { return 0.5 * (runs[cfg][0].medianMs + runs[cfg][1].medianMs); };
+        std::printf(
+            "ECS benchmark, parallel schedule, %s (8 systems, %d entities; ms per step, mean of two medians, order "
+            "%s): serial %.4f (%.4f / %.4f)",
+            c.name, c.entities, order.c_str(), ms(0), runs[0][0].medianMs, runs[0][1].medianMs);
+        for (int cfg = 1; cfg < 5; ++cfg)
+        {
+            const int threads = threadsOf[cfg];
+            std::printf(", %d thread%s %.4f (%.4f / %.4f, %.2fx)", threads, threads == 1 ? "" : "s", ms(cfg),
+                        runs[cfg][0].medianMs, runs[cfg][1].medianMs, ms(cfg) / ms(0));
+            if (std::string(c.name) == "tiny" && threads == 4)
+                std::printf(" [dispatch %.1f us per level]", (ms(cfg) - ms(0)) * 1000.0);
+        }
+        for (int cfg = 0; cfg < 5; ++cfg)
+            for (const ScheduleRun& r : runs[cfg])
+                EXPECT_EQ(r.hash, runs[0][0].hash) << c.name << " at " << threadsOf[cfg] << " threads";
+        std::printf("\n");
+    }
 }

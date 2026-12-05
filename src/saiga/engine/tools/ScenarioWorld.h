@@ -35,9 +35,13 @@ class RecordingRenderSink;
 
 struct ScenarioOptions
 {
-    uint64_t maxSteps       = 60 * 600;  // 10 min at 60 Hz: more steps fail the scenario
-    bool varyThreads        = false;     // Repeat: the second run with 1 worker thread if the setup has more, else 3
-    bool strictContinuation = false;     // SaveLoad: the final hash must equal Plain's
+    uint64_t maxSteps = 60 * 600;  // 10 min at 60 Hz: more steps fail the scenario
+    bool varyThreads  = false;     // Repeat: the second run with 1 worker thread if the setup has more, else 3
+    // S26c: Repeat compares the schedules: run 1 with the serial order (WorldSetup::parallelSchedule false, the setup's
+    // threads), run 2 with the parallel schedule at max(3, the setup's threads); with varyThreads run 1 uses 1 thread
+    // (run 2 keeps the parallel schedule with workers, so the comparison always runs levels concurrently)
+    bool compareSchedules   = true;
+    bool strictContinuation = false;  // SaveLoad: the final hash must equal Plain's
     // A wall-clock deadline (run_scenario's tool budget): passing it aborts the run (checked by the observer after each
     // step without touching the world, its RNG or its profile); it never changes the result of a run that finishes.
     // The runner starts no further run of a variant (Repeat's second run and reruns, SaveLoad's run) after it

@@ -37,6 +37,7 @@ bool World::spaceLoaded(SpaceId space) const
 
 void World::unloadSpaceNow(SpaceId space)
 {
+    exclusiveOnly("unloadSpaceNow");
     checkNotParallel("unloadSpaceNow");
     if (deferring())
     {
@@ -80,6 +81,7 @@ void World::unloadSpaceNow(SpaceId space)
 
 void World::loadSpaceNow(SpaceId space)
 {
+    exclusiveOnly("loadSpaceNow");
     checkNotParallel("loadSpaceNow");
     if (deferring())
     {
