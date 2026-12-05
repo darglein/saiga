@@ -77,7 +77,10 @@ struct EngineAppSetup
     // The camera hold of a tool ended (EngineApp::releaseCamera): the game resets its own camera (e.g. a chase camera's
     // reset(), so it does not glide back)
     std::function<void(EngineApp&)> onCameraReleased;
-    int mcpPort                  = 8765;  // 0: the server is not started (the tools exist for handleMessage)
+    int mcpPort = 8765;  // 0: the server is not started (the tools exist for handleMessage)
+    // S26c: the threads of the game world's frame JobPool (WorldSetup::workerThreads of the world, and of the host
+    // world with --coop; --world-threads N): with more than 1 the declared systems run on the parallel schedule
+    int worldWorkerThreads       = 1;
     double mcpToolTimeoutSeconds = 120;
     // McpServer::answerMarginFraction (tests with short timeouts raise it)
     double mcpAnswerMarginFraction = 0.1;

@@ -286,6 +286,34 @@ TEST(AppCommandLine, TimeOfDayAndDayLength)
     EXPECT_EQ(engineMain(int(b.size()), b.data(), plain, {}, nullptr), 1);
 }
 
+// S26c: --world-threads reaches the game world (its frame JobPool, the parallel schedule); an invalid value is a
+// command-line error
+TEST(EngineAppNoRender, WorldThreadsFlag)
+{
+    EngineAppSetup s = appSetup(false);
+    AppOptions o;
+    std::string error;
+    auto a = argv({"--world-threads", "3"});
+    ASSERT_TRUE(parseCommandLine(int(a.size()), a.data(), {}, s, o, error)) << error;
+    EXPECT_EQ(s.worldWorkerThreads, 3);
+    {
+        EngineApp app(s, o);
+        EXPECT_EQ(app.world().workerThreads(), 3);
+        EXPECT_TRUE(app.world().parallelSchedule());
+        app.world().step(2);
+    }
+    // The default: 1 thread (the serial loop)
+    EngineApp plain(appSetup(false));
+    EXPECT_EQ(plain.world().workerThreads(), 1);
+    for (auto bad : {argv({"--world-threads", "0"}), argv({"--world-threads", "x"}), argv({"--world-threads"}),
+                     argv({"--world-threads", "257"})})
+    {
+        EngineAppSetup u;
+        AppOptions q;
+        EXPECT_FALSE(parseCommandLine(int(bad.size()), bad.data(), {}, u, q, error)) << bad.size();
+    }
+}
+
 // S36: the app owns the environment settings; --time-of-day reaches the world
 TEST(EngineAppNoRender, EnvironmentSettingsAndTimeOption)
 {
