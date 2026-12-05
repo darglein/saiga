@@ -307,6 +307,13 @@ TEST(EngineAppNoRender, WorldThreadsFlag)
     // The default: 1 thread (the serial loop)
     EngineApp plain(appSetup(false));
     EXPECT_EQ(plain.world().workerThreads(), 1);
+    // Without the flag an explicit WorldSetup::workerThreads is kept (CodeRabbit #112: it was replaced by the default)
+    {
+        EngineAppSetup nested      = appSetup(false);
+        nested.world.workerThreads = 2;
+        EngineApp app(nested);
+        EXPECT_EQ(app.world().workerThreads(), 2);
+    }
     for (auto bad : {argv({"--world-threads", "0"}), argv({"--world-threads", "x"}), argv({"--world-threads"}),
                      argv({"--world-threads", "257"})})
     {

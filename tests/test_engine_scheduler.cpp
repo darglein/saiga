@@ -660,6 +660,18 @@ void addInsideParallelEach(World& w, double)
     w.view<const A>().parallelEach([&w](Entity e, const A&) { w.add<Tag>(e); }, 4);
 }
 
+World* s_otherWorld = nullptr;
+Entity s_otherEntity;
+void destroyInOtherWorld(World&, double)
+{
+    s_otherWorld->destroy(s_otherEntity);
+}
+View<A>* s_outsideView = nullptr;
+void iterateOutsideView(World&, double)
+{
+    s_outsideView->each([](Entity, A& a) { a.v = 2; });
+}
+
 void runDeclared(SystemFn fn, const SystemAccess& access, int threads = 1)
 {
     static SystemFn s_fn;
@@ -687,6 +699,23 @@ TEST(ScheduleDeathTest, UndeclaredAccess)
                  "declared: random writes Random, not declared");
 }
 
+// CodeRabbit #112: a view made outside the declared system (here before the step) was checked only at creation; its
+// iteration inside the system must be checked too
+TEST(ScheduleDeathTest, ViewMadeOutsideIsCheckedWhenIterated)
+{
+    auto run = []()
+    {
+        World w(
+            schedulerSetup(1, true, [](SystemList& l)
+                           { l.add(kPhase, "declared", iterateOutsideView, RunOn::Host, SystemAccess().reads<A>()); }));
+        populate(w, 20);
+        View<A> v(w.registry());
+        s_outsideView = &v;
+        w.step();
+    };
+    EXPECT_DEATH(run(), "declared: view writes SchedA, not declared");
+}
+
 // The task's AccessCheck and the global parallelEach depth: an add in a parallelEach body of a declared system that is
 // alone in its level (the body runs on the pool's workers too) asserts as in an exclusive system (item 6)
 TEST(ScheduleDeathTest, AddInsideParallelEach)
@@ -704,4 +733,18 @@ TEST(ScheduleDeathTest, ExclusiveOnlyGateways)
                  "create in the declared system declared: register it exclusive");
     EXPECT_DEATH(runDeclared(registryInDeclared, SystemAccess().view<const A>()),
                  "registry in the declared system declared: register it exclusive");
+}
+
+// CodeRabbit #112: a routed call (destroy) on another World was deferred into the task and replayed on the task's own
+// World; it stops the program instead
+TEST(ScheduleDeathTest, RoutedCallOnAnotherWorld)
+{
+    auto run = []()
+    {
+        World other(schedulerSetup(1, true, [](SystemList&) {}));
+        s_otherWorld  = &other;
+        s_otherEntity = other.create();
+        runDeclared(destroyInOtherWorld, SystemAccess().view<const A>());
+    };
+    EXPECT_DEATH(run(), "destroy on another World in the declared system declared: register it exclusive");
 }

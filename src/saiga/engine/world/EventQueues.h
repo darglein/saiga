@@ -244,7 +244,7 @@ void EventQueues::emit(const E& e)
     checkNotParallel();
     EventQueue<E>& q = queue<E>();
     // S26c: inside a declared system the emit is routed: replayed after the level in registration order
-    if (SystemTask* task = currentSystemTask())
+    if (SystemTask* task = routedTask(this, "emit", true))
     {
         task->defer(makeCommand([this, e](World&) { emit(e); }));
         return;

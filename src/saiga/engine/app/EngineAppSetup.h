@@ -79,8 +79,9 @@ struct EngineAppSetup
     std::function<void(EngineApp&)> onCameraReleased;
     int mcpPort = 8765;  // 0: the server is not started (the tools exist for handleMessage)
     // S26c: the threads of the game world's frame JobPool (WorldSetup::workerThreads of the world, and of the host
-    // world with --coop; --world-threads N): with more than 1 the declared systems run on the parallel schedule
-    int worldWorkerThreads       = 1;
+    // world with --coop; --world-threads N): with more than 1 the declared systems run on the parallel schedule.
+    // 0 (the default): world.workerThreads is kept as given (default 1)
+    int worldWorkerThreads       = 0;
     double mcpToolTimeoutSeconds = 120;
     // McpServer::answerMarginFraction (tests with short timeouts raise it)
     double mcpAnswerMarginFraction = 0.1;

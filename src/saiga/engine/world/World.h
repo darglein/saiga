@@ -1546,7 +1546,7 @@ void World::add(Entity e, A&&... args)
     T value = makeComponent<T>(std::forward<A>(args)...);
     // S26c: inside a declared system the call is routed: replayed (this function again, with its checks) after the
     // level in registration order
-    if (SystemTask* task = currentSystemTask())
+    if (SystemTask* task = routedTask(this, "add"))
     {
         task->defer(makeCommand([e, v = std::move(value)](World& w) mutable { w.add<T>(e, std::move(v)); }));
         return;
@@ -1581,7 +1581,7 @@ template <class T>
 void World::remove(Entity e)
 {
     checkNotParallel("remove");
-    if (SystemTask* task = currentSystemTask())
+    if (SystemTask* task = routedTask(this, "remove"))
     {
         task->defer(makeCommand([e](World& w) { w.remove<T>(e); }));
         return;
