@@ -13,6 +13,7 @@
 #include "saiga/core/util/keyboard.h"
 #include "saiga/core/util/mouse.h"
 #include "saiga/engine/app/AppTools.h"
+#include "saiga/engine/app/EntityInspector.h"
 #include "saiga/engine/app/LightingTab.h"
 #include "saiga/engine/app/LightingTools.h"
 #include "saiga/engine/components/PendingTransition.h"
@@ -406,6 +407,7 @@ EngineApp::~EngineApp()
     if (gameWorld && sink) gameWorld->setRenderSink(nullptr);
     sink.reset();
     renderScene.reset();
+    inspectorPtr.reset();  // S19d: holds a reference to the WorldApi
     worldApi.reset();
     server.reset();
     // The client before the host, both before their transports
@@ -729,16 +731,28 @@ void EngineApp::frame(double dt)
         frameStats.addFrame(dt * 1000, pendingWorkMs, waitParts, pendingSteps);
         if (!renderedFrameTimes.empty() && renderedFrameTimes.back().second < 0)
             renderedFrameTimes.back().second = frameStats.now();
+        // S19d: the spike detection of the Performance tab's freeze; the report of a spike is built now, while the
+        // profilers' rings still hold its samples
+        if (freezeDetector.armed() && freezeDetector.onFrame(frameStats, dt * 1000, pendingContext))
+            freezeDetector.setReport(
+                ProfileFreeze::spikeReport(frameProfiler, gameWorld->profiler(), *callLog, pendingContext));
     }
     else if (dt > 0 && runSeconds > appSetup.statisticsWarmupSeconds)
         frameStats.advance(dt * 1000);
     pendingCounted = false;
     pendingSteps   = 0;
+    // The frame's context for the spike report (S19d): its loop, log lines, MCP calls, steps and RenderScene frame
+    frameContext          = ProfileFreeze::FrameContext();
+    frameContext.loop     = frameProfiler.sampleCount();
+    frameContext.logBegin = engineLog().lastSequence();
     {
         {
             Profiler::Timer t(frameProfiler, scopePoll);
             pollInput(dt);
+            frameContext.mcpBegin = callLog->lastId();
             server->poll();
+            frameContext.mcpEnd        = callLog->lastId();
+            frameContext.longestToolMs = callLog->longestAnswered(frameContext.mcpBegin);
             // The debug UI's and the games' GUI actions that change the world, between steps (queueBetweenSteps)
             std::vector<std::function<void()>> actions;
             actions.swap(betweenSteps);
@@ -750,7 +764,9 @@ void EngineApp::frame(double dt)
             const uint64_t before = gameWorld->stepIndex();
             // S22: a fixed frame time advances the worlds by exactly that (the statistics keep the wall clock)
             advanceWorlds(fixedDt > 0 ? fixedDt : dt);
-            pendingSteps = int(gameWorld->stepIndex() - before);
+            pendingSteps               = int(gameWorld->stepIndex() - before);
+            frameContext.steps         = pendingSteps;
+            frameContext.stepSampleEnd = gameWorld->profiler().sampleCount();
             frameProfiler.setCounter(counterSteps, double(pendingSteps));
             frameProfiler.setCounter(counterDropped, double(droppedTotal() - droppedBefore));
             droppedBefore = droppedTotal();
@@ -779,7 +795,16 @@ void EngineApp::frame(double dt)
     }
     frameProfiler.setCounter(counterFps, dt > 0 ? 1.0 / dt : 0.0);
     frameProfiler.endSample();
+    if (lastFrameRendered && renderScene) frameContext.renderFrame = renderScene->frames();
+    frameContext.logEnd = engineLog().lastSequence();
+    pendingContext      = frameContext;
     if (renderScene) collectGpuTimes();
+    // S19d: freeze on the spike (afterSeconds after it, with its GPU part or 30 frames later); disarms
+    if (freezeDetector.shouldFreeze())
+    {
+        freezeProfile(true);
+        freezeDetector.frozeOnSpike();
+    }
     // At the end of the loop: a measurement's last loop is reported before the next poll runs other tool calls
     if (!measurements.empty()) checkMeasurements();
     if (appWindow && appWindow->shouldClose()) quitRequested = true;
@@ -1059,6 +1084,8 @@ void EngineApp::renderFrame()
     view.snap = false;
     // S27a: the far nodes' overlay of the Engine tab
     if (farNodeBounds) drawFarNodeBounds();
+    // S19d: the axis cross of the inspector's selection
+    drawSelectionHighlight();
     // S27c: the impostor files read meanwhile (uploaded outside of the frame's recording); a benchmark stops on a
     // missing or stale file
     sink->update();
@@ -1325,6 +1352,15 @@ void EngineApp::collectGpuTimes()
         for (size_t i = 0; i < t.gpuSectionMs.size() && i < scopeGpuSections.size(); ++i)
             entry.values.push_back({scopeGpuSections[i], t.gpuSectionMs[i]});
         for (const auto& v : entry.values) gpuProfiler.add(v.first, v.second);
+        // S19d: the GPU part of a spike's report
+        if (freezeDetector.waiting() && freezeDetector.spike() &&
+            freezeDetector.spike()->context.renderFrame == t.frame)
+        {
+            json11::Json::array sections;
+            for (const auto& v : entry.values)
+                sections.push_back(json11::Json::object{{"section", gpuScopeNames[size_t(v.first)]}, {"ms", v.second}});
+            freezeDetector.onGpuFrame(t.frame, sections);
+        }
         // At the time of its frame; frames of the warm-up (no time) are left out
         for (const auto& [frame, time] : renderedFrameTimes)
             if (frame == t.frame && time >= 0) frameStats.addGpu(t.gpuMs, time);

@@ -49,7 +49,8 @@ struct ApiResult
  * values, unknown keys and wrong types are errors and change nothing. Every change is logged under the "api" category.
  *
  * Operations (name: arguments -> result):
- *   describe_world:   -> components (fields, types, replication, notes), classes, events, operations
+ *   describe_world:   -> components (fields, types, replication, notes), structs {name: fields} (the nested structs
+ *                     of the components' fields, S19d), classes, events, operations
  *   world_status:     -> step, time, paused, time scale, counts, hash
  *   list_entities:    class?, components?: [names], near?: {space?, position, radius}, include?: [names],
  *                     limit? (100, <= 1000), after? (entity index) -> entities [{entity, class?, position, components,

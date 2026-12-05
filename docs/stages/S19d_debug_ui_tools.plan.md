@@ -1,6 +1,6 @@
 # S19d: Debug UI tools
 
-Status: planned.
+Status: implemented.
 
 Sections follow the stage plan template of S05.
 
@@ -521,3 +521,52 @@ Locally, headless (no window), with MCP:
   - `src/saiga/engine/app/AppTools.cpp`: `freeze_profile`, `set_ui_tab(entity)`, `app_status.profile`.
   - `tests/test_engine_debug_ui.cpp`, `tests/test_engine_app.cpp`, `tests/test_engine_world_api.cpp`, `tests/CMakeLists.txt`.
   - `docs/engine_design.md` (§17.1, §16.2, the S19d row), `AGENTS.md`.
+
+## Deviations
+
+- **`ProfileFreeze`'s interface** follows the data flow of the code: `onFrame` returns true when it records the spike,
+  and the app then builds the report with `spikeReport` and hands it over with `setReport` (the detector has no
+  profilers). `onGpuFrame(renderFrame, gpuSections)` takes the GPU sections (the detector cannot read `gpuLog`).
+  Added: `onProfileReset()` (the reset hook), `frozeOnSpike()` (the app froze: disarms, the spike stays for the view),
+  `waiting()` and `threshold()`; `Spike` carries `thresholdMs` and whether its GPU part arrived. A reset between the
+  detection and the freeze marks the report partial but does not drop the spike: its CPU parts were built before the
+  reset, so the freeze still shows them (flagged "partial").
+- **The value completer** gets a third argument, the line's other arguments as far as they parse
+  (`(tool, argument, given)`): `get_data.name` completes the entries of the given `type` only with it.
+  `Completion` also returns the cursor after the completion (ImGui's callback sets it).
+- **`EntityInspector`'s public interface** has more than the plan's sketch, for the UI and the tests: `goTo` (the
+  "go to" field), `refreshSelection`, `selectionText` ("destroyed in step N", ...), `listError`, `gridStep`,
+  `readOnlyReason`, `leafType` / `leafEnumValues` (the widget types from `describe_world`), `undoEntries`,
+  `lastErrorComponent`, `setToolCaller` (look at through `callLocal`) and `setDebugUi` (`markItem`). The world
+  generation is read with `world_status` every 0.5 s (and at every `refresh`); after each good `inspect` a
+  `changes_since {cursor: "now"}` keeps the cursor from which the end of a selection is looked up once.
+- **The panel width:** at the default 28 em a 40 % list column is too narrow for its four columns, so `DebugUi` gained
+  `setTabDefaultWidth`; the Entities tab defaults to 52 em (about half of a 1080p screen; the list and the tree side by
+  side). A width dragged at the panel's edge still applies to every tab.
+- **The highlight** is drawn while the Entities tab is selected (not in every tab: the cross would sit in the game view
+  of F1 and the other tabs).
+- **The click test** opens the collapsed component node first (marked `entities/component <Component>`), since only
+  Transform starts open. `EngineAppRender.DebugUiTabsRender` now runs 2 frames per tab instead of 3 (ImGui shows the
+  panel's content from its second frame on), which pays for the sixth tab.
+- **`set_ui_tab`** with `entity` and another `tab` is an error (the entity selects the Entities tab).
+- **`EngineApp`** offers `inspector()`, `freezeProfile(spike)`, `unfreezeProfile()` and `profileFreezeJson()` (the tool
+  and the UI share them).
+
+## Results
+
+- All 111 ctest tests pass in the CI configuration (Makefiles, RelWithDebInfo, samples ON, warnings as errors, GCC 15)
+  on the NVIDIA device; the engine app, lighting tools, Vulkan, inspector and debug UI tests also pass on lavapipe.
+- Test times on lavapipe (`--gtest_print_time=1`): `test_engine_inspector` 6 tests 4 ms in all, `test_engine_debug_ui`
+  18 tests about 1 ms, `EngineAppRender.InspectorAndCameraTools` 0.13-0.19 s (16 frames at 1280 x 720), the three new
+  no-render app tests 25 ms together, `EngineAppRender.DebugUiTabsRender` 0.16-0.19 s with six tabs.
+- `test_engine_app` as a whole: 8.6-8.7 s with the new tests at a moderate machine load, 8.34-8.5 s without them in the
+  same runs; later, under the background load of another worktree's build, 9.0-9.3 s with and 8.7-8.9 s without them.
+  The new tests add about 0.2 s (the sum of their own times); the binary was at its 8.5 s ceiling before this stage on
+  this machine, so the line in AGENTS.md is at its limit (no single test of this stage is above 0.2 s).
+- Screenshots reviewed (headless, 1920 x 1080, `screenshot gui=true` over MCP): racing's Entities tab with the car
+  selected by `set_ui_tab entity=3:0` (the filter row, the list on the left, the tree with Transform open and the
+  uniform scale on the right, the toolbar); the Performance tab frozen on a spike forced with `step n=600` while paused
+  (`FROZEN` in the bar, the marked frame in the graph, the "Spike frame" section with `frame/poll` 92 ms of the 93 ms
+  frame); the Engine tab's camera section (copy / paste camera, release, the position and yaw / pitch inputs); flight's
+  Entities tab (`SAIGA_DEBUG_TAB=6`). Running the copied `set_camera` arguments restored the same camera (position and
+  yaw / pitch identical in the screenshot answers).

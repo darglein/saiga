@@ -685,6 +685,22 @@ ApiResult WorldApi::describeWorld(const Json&)
         if (id == Parent::id) o["note"] = "{entity}: the parent must be alive and must not be a descendant";
         components.push_back(o);
     }
+    // S19d: the nested structs reached from the components' fields (also through vector<Struct> and array<Struct, N>):
+    // a field's type names a struct only by its name, so a nested leaf's type (int or double, enum or string, Entity
+    // or object) is found here
+    Json::object structs;
+    {
+        std::vector<SchemaType> nested;
+        for (size_t id = 0; id < kMaxComponents; ++id)
+        {
+            if (!reg.registered(ComponentId(id))) continue;
+            if (id == Transform::id)
+                collectNestedTypes<Transform>(nested);
+            else
+                reg.poolById(ComponentId(id))->describeNested(nested);
+        }
+        for (const SchemaType& t : nested) structs[t.name] = fieldsJson(t.fields);
+    }
     Json::array classes;
     for (const auto& c : w->classList().all())
         if (c.factory) classes.push_back(Json::object{{"name", c.name}, {"id", int(c.id)}});
@@ -759,6 +775,7 @@ ApiResult WorldApi::describeWorld(const Json&)
         }
     }
     return ApiResult::success(Json::object{{"components", components},
+                                           {"structs", structs},
                                            {"generators", generators},
                                            {"spaces", spaces},
                                            {"messages", messages},
