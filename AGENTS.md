@@ -188,7 +188,9 @@ src/
                         SpaceTemplate::enclosed, moveToSpace and the space primitive setSubtreeSpace/teleportTo, a
                         space-state entity per space, requestTransition, spaceReadiness; SpaceTransitionSystem: phase 1,
                         completes the PendingTransitions; tests/test_engine_spaces.cpp)
-                        (step loop, the setup's context WorldSetup::setContext / World::context, phases, SystemList,
+                        (step loop, the setup's context WorldSetup::setContext / World::context, phases, SystemList;
+                        S26c the parallel schedule: SystemAccess (declared access), SystemSchedule (the levels per
+                        phase), SystemTask (routed calls), ecs/AccessCheck (validation); tests/test_engine_scheduler.cpp,
                         commands, StructuralLog, EventQueues, transformSystem, SpatialGrid and spatialGridSystem for
                         World::queryRadius, Events.h); gameplay/: GameObject,
                         Behaviour (+ World::spawn), ClassList, TickPolicy, the gameplay systems (Systems.h; S21: the
@@ -383,7 +385,7 @@ cmake --build build --parallel -- -k 0
 
 The configure prints `Module enabled: <Name>` and `Test enabled: <name>` lines — check them to see
 what is actually built. With the CI options on a plain Ubuntu 24.04, that is **Core + Opengl + Vulkan + Engine** and
-101 tests (incl. 10 compile-fail cases of the ECS field rules, `tests/compile_fail/`; a test binary whose tests all skip, e.g. the Vulkan tests without a driver, is reported by ctest as skipped). The Vision module and its tests need `-DSAIGA_WITH_TINY_EIGEN=OFF` (real Eigen); the Ceres-based vision tests (`test_vision_bundle_adjustment*`, `test_vision_pose_*`,
+102 tests (incl. 10 compile-fail cases of the ECS field rules, `tests/compile_fail/`; a test binary whose tests all skip, e.g. the Vulkan tests without a driver, is reported by ctest as skipped). The Vision module and its tests need `-DSAIGA_WITH_TINY_EIGEN=OFF` (real Eigen); the Ceres-based vision tests (`test_vision_bundle_adjustment*`, `test_vision_pose_*`,
 `test_vision_imu_decoupled_solver`) are only built when Ceres is installed.
 
 ## Tests
@@ -656,7 +658,8 @@ exists) and render **ACES by default** (`--tonemap identity`: the clay view with
 day passes in 10 minutes from 6:00, `game_world` is at 10:00 frozen. Every engine game takes `--time-of-day h` and
 `--day-length s` (S36: the world's `WorldTime`, an error for a game without `EnvironmentSetup::enabled`), e.g.
 `SAIGA_SCREENSHOT=/tmp/flight_sunset.png ./build/samples/games/game_flight --demo --time-of-day 19`, and `--exposure x`
-(a multiplier on top of the EV100); `SAIGA_DEBUG_TAB=5` opens the debug UI's Lighting tab (F1 Game, F2 Performance, F3 Engine, F4 Console,
+(a multiplier on top of the EV100); `--world-threads N` (S26c) runs the game world's declared systems on the parallel schedule
+(default 1: the serial loop); `SAIGA_DEBUG_TAB=5` opens the debug UI's Lighting tab (F1 Game, F2 Performance, F3 Engine, F4 Console,
 F5 Lighting, F6 Entities; game tabs F7-F10). S36a2: the sun and moon cast shadows (cascades to `lighting.shadowDistance`, flight 2500
 m in `data/flight/environment.json`; the far terrain horizon map) in every engine game; the environment file's `lighting`
 key takes every `LightingParameters` field (e.g. `"sunShadows": false`), the Lighting tab's Cascades and Far terrain

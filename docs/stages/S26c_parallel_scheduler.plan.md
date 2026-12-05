@@ -1,6 +1,6 @@
 # S26c: Parallel system scheduler
 
-Status: planned.
+Status: implemented (2026-12-05).
 
 ## Goal
 
@@ -488,3 +488,91 @@ Also run the scheduler case with `SAIGA_DEBUG_TSAN=ON` locally, in a separate bu
   - `docs/engine_design.md`: R-PAR-1, R-SYS-1, §7.6 (aborts inside a level), §8.2 (declarations, levels), §8.5
     (threading table), §8.6 (log interleaving), §22
   - `AGENTS.md` (the engine layout line for `world/`; the test count)
+
+## Deviations
+
+Smallest sound changes where the code's reality differed from the plan; the design is otherwise as planned.
+
+1. **`AccessCheck` carries the resources and the task's `parallelDepth` pointer** (the plan's struct had `reads`,
+   `writes`, `system`). The resource checks and the exclusive-only gateways read the thread's `AccessCheck`, which is
+   also installed on the workers of a system's `parallelEach` chunks, so they apply there too; `SystemTask` is only
+   the routing state (it is not installed on workers: their `add` / `emit` / `random` hit the global `parallelEach`
+   assert as before, item 6).
+2. **A process-wide counter `installedAccessChecks`** (not in the plan): the threads with an installed access. The
+   checks load it first and skip the thread-local lookup (an exported function returning a function-local
+   `thread_local`) while no declared system runs anywhere. Without it the asserts-build `World::step` moving 10^5
+   entities was 15-20 % slower (one TLS call per `read<Transform>` in the exclusive `spatial_grid`); with it the check
+   is one relaxed load (Results).
+3. **The const `registry()` is allowed** inside declared systems; only the non-const one is exclusive-only. Engine
+   helpers that a declared system calls use it for registration queries (`hasWorldTime` / `hasWeather` in
+   `world_time`), and component reads through it are checked by the registry anyway. `terrain()` and `spatialGrid()`
+   are exclusive-only in both forms; `residency()` is the `Residency` resource (non-const: write, const: read).
+4. **Public data members** (`hierarchyOrder`, `tickPlayerCells`, `hierarchyDirty`, `pendingChildTeleports`, ...) are
+   documented as exclusive-only (`World.h`), not made private: the plan's alternative, since accessors on the engine's
+   hot paths would cost and the members are engine state of exclusive systems.
+5. **An assert during a replay** prints the replayed call's own message; the system's name is not in it.
+   `saiga_assert_fail` has no hook, and wrapping each replayed call would cost. `SystemTask::replayIndex` holds the
+   replayed call (a debugger shows the task), and the printed stack shows `World::runLevel`.
+6. **Exceptions in the serial order** propagate at once, as before (the plan's lowest-index rule is for concurrent
+   levels, where every system of the level runs). So with 1 thread nothing registered after the throwing system runs.
+7. **`global<T>()` and `spaceState<T>()` need `Globals` read** (the plan's "plus Globals" left read or write open):
+   the resource is the state-entity lookup, which is a read; the component write is checked as usual.
+8. **`ScheduleLevel::exclusive`** marks the level of an exclusive system (the plan's struct had only `systems`).
+9. **Tests**: the world tests of `test_engine_scheduler` register their systems in phase 8, which has no engine
+   systems (phase 4 has the declared `player_control` and `character_move`, which would join the levels). The monotone
+   remove/add world and the passing read of a declared read are tests of their own
+   (`Schedule.MonotoneLevelsKeepRemoveBeforeAdd`, `Schedule.ReadOfADeclaredReadPasses`).
+10. **`varyThreads` with `compareSchedules`**: run 2 uses the parallel schedule with `varyThreads`' thread rule (1 if
+    the setup has more, else 3); without `varyThreads` it uses max(3, the setup's threads).
+11. **The benchmark kernel** is about 400 flops per entity (the plan said "a few dozen") to reach the plan's 0.3 ms per
+    system over 10^4 entities on this machine (2.5 ms for the eight systems serially).
+12. **The Engine tab** had no system list (the per-system times are in the Performance tab): a new collapsed
+    "Systems" section shows the world threads, the schedule mode and the levels per phase.
+13. **TSAN**: `SAIGA_DEBUG_TSAN=ON` does not build with GCC 15 (a pre-existing CMake bug: the sanitizer flags reach
+    the compiler as one argument, "unrecognized argument to -fsanitize="); the TSAN run used `-fsanitize=thread` in
+    `CMAKE_CXX_FLAGS` / `CMAKE_C_FLAGS` and the linker flags of a separate build directory instead.
+
+## Results
+
+Measured 2026-12-05 on the development machine (24 threads, NVIDIA GPU for the Vulkan tests; GCC 15.2), `master`
+(the plan commit) against this stage, in separate build directories of the same configuration.
+
+**Scheduler benchmark** (`SAIGA_ECS_BENCHMARK=full`, Release without asserts, not pinned; median step time, two
+runs agree within 3 %):
+
+| case (8 systems) | serial | 1 thread | 2 threads | 4 threads | 8 threads |
+|---|---|---|---|---|---|
+| independent, 10^4 entities | 2.49 ms | 1.00x | 0.50-0.51x | **0.27-0.28x** (target <= 0.4x) | 0.13-0.14x |
+| chained (8 levels), 10^4 entities | 2.53-2.55 ms | 1.00-1.01x | 1.00x | 0.99x (target <= 1.1x) | 0.99x |
+| tiny, 10 entities (1 level) | 0.0029 ms | 1.00x | +1.1-3.9 us | +3.9-4.5 us per level (ceiling 20 us) | +7.4 us |
+
+Every configuration gives the same `World::hash` (asserted). The tiny case's absolute overhead is the dispatch of one
+level (`notify_all` and the wait for every worker); it is reported, as the plan allows: a level of tiny systems is
+slower in parallel than serially, a level of real work is not.
+
+**S26b cases** (`taskset -c 2`, Release without asserts, `master` -> S26c): idle `World::step` 0.003 -> 0.003 ms
+(10^5), 0.013 -> 0.013 ms (10^6); moving 1.484 -> 1.505 ms (+1.4 %, 10^5), 31.93 -> 31.72 ms (10^6); an empty world
+with 100 systems 2.71 -> 2.83 us per step; spatial grid step 1.741 -> 1.744 ms; game objects 0.063 -> 0.062 ms; the
+Registry medians unchanged within the run-to-run spread (random read 0.473 -> 0.416 ms ordered, 0.455 -> 0.385 ms
+shuffled at 10^5: `read` no longer goes through `get`).
+
+**Validation overhead** (asserts on, RelWithDebInfo, `taskset`, six alternating runs of each build): the random
+`get` / `read` loop (`HundredThousandEntities`' random read) 1.54-1.63 -> 1.32-1.51 ms (faster: `read` has its own
+path); `World::step` moving 10^5 entities 2.03-2.08 -> 2.15-2.25 ms (+6 %: the check of `read<Transform>` per moved
+entity in the exclusive `spatial_grid`, one relaxed load after deviation 2; before it +15-20 %); the spatial grid step
+2.28-2.48 -> 2.38-2.54 ms (+4 %); idle steps unchanged. The 5 % criterion of the plan is for the `get` / `read`
+loops, which got faster; the moving step of the asserts build is reported here (Release: +1.4 %).
+
+**Tests**: `test_engine_scheduler` 11 tests in 27-30 ms. `test_engine_scenarios` 1.18-1.19 s -> 1.20 s (the Repeat
+variant's second run now on the parallel schedule at 3 threads; no extra run); `test_engine_ecs_benchmark` (default)
+0.85 s; `test_engine_app` 10.4-12.5 s on `master` and 10.4-10.5 s with S26c on this machine's GPU (unchanged; the
+budget line is lavapipe's). The full `ctest --parallel 4`: 111 of 111 passed (36.7 s, GPU); the Vulkan and engine
+tests on lavapipe (`VK_DRIVER_FILES=.../lvp_icd.json`): 65 of 65 passed. The four games' `--scenarios` pass (world 3,
+flight 39, platformer 48, racing 18 runs), their Repeat runs comparing the serial order with the parallel schedule at
+3 threads with the declared game systems validated.
+
+**TSAN** (deviation 13: `-fsanitize=thread`, RelWithDebInfo with asserts, GCC 15): `test_engine_scheduler` (the 8
+non-death tests: the parallel levels at 4 threads, `parallelEach` inside a level, exceptions) and
+`test_engine_scenarios` (152 tests without the death test, every Repeat variant's second run on the parallel schedule
+at 3 threads): no ThreadSanitizer report, all passed. The death tests were left out (a forked child under TSAN).
+
