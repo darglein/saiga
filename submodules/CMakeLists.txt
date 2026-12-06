@@ -435,14 +435,15 @@ if (SAIGA_WITH_LIBAVIF)
 endif ()
 
 
-# glslang compiles the GLSL shaders of the vulkan module to SPIR-V. It is linked statically into saiga_vulkan
-# and only built when that module is (EXCLUDE_FROM_ALL).
-if (SAIGA_MODULE_VULKAN)
+# glslang compiles the GLSL shaders of the vulkan module to SPIR-V. It is linked statically into saiga_vulkan.
+# SAIGA_WITH_GLSLANG adds it without that module, for projects that link glslang::glslang themselves. Its targets are
+# EXCLUDE_FROM_ALL, so they are only built when something links them.
+if (SAIGA_MODULE_VULKAN OR SAIGA_WITH_GLSLANG)
     message("=================================")
     if (NOT EXISTS "${CMAKE_CURRENT_LIST_DIR}/glslang/CMakeLists.txt")
-        message(WARNING "The glslang submodule is missing (git submodule update --init). The vulkan module is disabled.")
+        message(WARNING "The glslang submodule is missing (git submodule update --init). The vulkan module and glslang::glslang are disabled.")
     elseif (CMAKE_VERSION VERSION_LESS 3.22.1)
-        message(WARNING "The glslang submodule needs CMake >= 3.22.1. The vulkan module is disabled.")
+        message(WARNING "The glslang submodule needs CMake >= 3.22.1. The vulkan module and glslang::glslang are disabled.")
     else ()
         message("Adding Submodule glslang")
 
