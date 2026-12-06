@@ -66,6 +66,7 @@ OptionsHelper(SAIGA_MODULE_VULKAN "Build the vulkan module, if possible." ON)
 OptionsHelper(SAIGA_MODULE_VISION "Build the vision module, if possible." ON)
 OptionsHelper(SAIGA_MODULE_CUDA "Build the cuda module, if possible." ON)
 OptionsHelper(SAIGA_MODULE_ENGINE "Build the game engine module (needs the vulkan module), if possible." ON)
+OptionsHelper(SAIGA_WITH_GLSLANG "Build glslang from the submodule (glslang::glslang) also without the vulkan module, e.g. to compile or check shaders in tests." OFF)
 
 
 OptionsHelper(SAIGA_WITH_GTEST "Include the GTEST library, if possible." ON)
