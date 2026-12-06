@@ -838,7 +838,7 @@ void EntityInspector::draw(const ViewCamera& camera)
     // The list on the left (40 %), the tree of the selection on the right: both visible on a 1080p screen
     const float avail = ImGui::GetContentRegionAvail().x;
     const float listW = std::floor(avail * 0.4f);
-    if (ImGui::BeginChild("##entities list", ImVec2(listW, 0), ImGuiChildFlags_None)) drawList();
+    if (ImGui::BeginChild("##entities list", ImVec2(listW, 0), ImGuiChildFlags_None)) drawList(camera);
     ImGui::EndChild();
     ImGui::SameLine();
     if (ImGui::BeginChild("##entities tree", ImVec2(0, 0), ImGuiChildFlags_None)) drawTree(camera);
@@ -978,7 +978,7 @@ void EntityInspector::drawFilterRow(const ViewCamera&)
     }
 }
 
-void EntityInspector::drawList()
+void EntityInspector::drawList(const ViewCamera& camera)
 {
     const float em = ImGui::GetFontSize();
     if (debugUi && !debugUi->section("entities/List", "Entities")) return;
@@ -1005,11 +1005,15 @@ void EntityInspector::drawList()
             ImGui::TableNextColumn();
             ImGui::PushID(int(i));
             const bool sel = r.entity == selection;
-            if (ImGui::Selectable(entityText(r.entity).c_str(), sel, ImGuiSelectableFlags_SpanAllColumns))
+            if (ImGui::Selectable(entityText(r.entity).c_str(), sel,
+                                  ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowDoubleClick))
             {
                 select(r.entity);
                 lastInspect = std::chrono::steady_clock::now();
+                // A double click jumps the camera to the entity (select inspected it: its Transform is known)
+                if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) lookAtSelection(camera);
             }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Double click: jump the camera to the entity");
             mark("entities/row " + std::to_string(i));
             ImGui::PopID();
             ImGui::TableNextColumn();
@@ -1054,26 +1058,34 @@ void EntityInspector::drawList()
     ImGui::TextDisabled("%u entities alive", aliveEntities);
 }
 
+void EntityInspector::lookAtSelection(const ViewCamera& camera)
+{
+    const Json& t = inspectAnswer["components"]["Transform"];
+    if (state != Selection::Live || !callTool || !t.is_object()) return;
+    // 3 m behind and 2 m above the entity in the current heading, looking at it, in its space. hold: false, so the
+    // free camera (or the game) keeps control after the jump
+    const Vec3 p = vec3Of(t["position"]);
+    Vec3 heading = camera.rotation * Vec3(0, 0, -1);
+    heading(1)   = 0;
+    if (heading.norm() < 1e-6) heading = Vec3(0, 0, -1);
+    heading.normalize();
+    const Vec3 eye  = p - heading * 3 + Vec3(0, 2, 0);
+    const int space = int(t["space"].number_value());
+    callTool("set_camera",
+             Json::object{{"space", space}, {"position", vec3Json(eye)}, {"look_at", vec3Json(p)}, {"hold", false}});
+}
+
 void EntityInspector::drawToolbar(const ViewCamera& camera)
 {
     const Json& a   = inspectAnswer;
     const bool live = state == Selection::Live;
     ImGui::BeginDisabled(!live || !callTool);
-    if (ImGui::SmallButton("look at"))
-    {
-        // 3 m behind and 2 m above the entity in the current heading, looking at it, in its space
-        const Vec3 p = vec3Of(a["components"]["Transform"]["position"]);
-        Vec3 heading = camera.rotation * Vec3(0, 0, -1);
-        heading(1)   = 0;
-        if (heading.norm() < 1e-6) heading = Vec3(0, 0, -1);
-        heading.normalize();
-        const Vec3 eye  = p - heading * 3 + Vec3(0, 2, 0);
-        const int space = int(a["components"]["Transform"]["space"].number_value());
-        callTool("set_camera", Json::object{{"space", space}, {"position", vec3Json(eye)}, {"look_at", vec3Json(p)}});
-    }
+    if (ImGui::SmallButton("look at")) lookAtSelection(camera);
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("set_camera 3 m behind and 2 m above the entity (a console call; takes the camera hold)");
+        ImGui::SetTooltip(
+            "set_camera 3 m behind and 2 m above the entity (a console call; hold: false, so the camera stays free; "
+            "also a double click on a list row)");
     ImGui::SameLine();
     if (ImGui::SmallButton("copy JSON")) ImGui::SetClipboardText(McpServer::FormatJson(a, true).c_str());
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Copies the inspect answer");

@@ -100,10 +100,11 @@ Vec3 cameraForward(const ViewCamera& camera)
 }
 
 // A tool's camera write (held): the view camera at eye looking along dir (a heading kept near straight up / down)
-void lookFrom(EngineApp& app, const Vec3& eye, const Vec3& dir, std::optional<SpaceId> space = std::nullopt)
+void lookFrom(EngineApp& app, const Vec3& eye, const Vec3& dir, std::optional<SpaceId> space = std::nullopt,
+              bool hold = true)
 {
     const ViewCamera& c = app.viewCamera();
-    app.setViewCameraByTool(space.value_or(c.space), eye, cameraLookRotation(dir, cameraForward(c)), c.fovy, true);
+    app.setViewCameraByTool(space.value_or(c.space), eye, cameraLookRotation(dir, cameraForward(c)), c.fovy, hold);
 }
 
 double round3(double x)
@@ -834,18 +835,23 @@ void registerAppTools(McpServer& server, EngineApp& app)
         "(0 looks along -z, 90 along +x; within +-3600) and pitch_deg (-90..90, positive looks up); missing values "
         "stay. Takes the camera from the game (camera "
         "hold: games that drive the camera stop doing so) until release: true (alone). While held, relative moves of "
-        "the input (keys, set_input) use this camera's heading. The field of view is a game setting. Returns the "
-        "camera. space: the space the camera views (default: the current one; describe_world lists them). Changes the "
+        "the input (keys, set_input) use this camera's heading. hold: false places the camera without the hold (an "
+        "existing hold is released first): the free camera or the game keeps driving it from there (the debug UI's "
+        "jumps). The field of view is a game setting. Returns the camera. space: the space the camera views (default: "
+        "the current one; describe_world lists them). Changes the "
         "camera.",
         schema({{"space", McpServer::IntegerProperty("The space of the camera (default: the current one)")},
                 {"position", McpServer::Vec3Property("Camera position [x, y, z] in meters")},
                 {"look_at", McpServer::Vec3Property("Point to look at [x, y, z]")},
                 {"yaw_deg", McpServer::NumberProperty("Heading in degrees, 0 = -z, 90 = +x")},
                 {"pitch_deg", McpServer::NumberProperty("Pitch in degrees, positive looks up")},
+                {"hold", McpServer::BooleanProperty("Take the camera hold (default true; false: the free camera or the "
+                                                    "game keeps control after the jump)")},
                 {"release", McpServer::BooleanProperty("Give the camera back to the game (no other argument)")}}),
         [&app](const Json& args, McpServer::Respond respond)
         {
-            if (unknownArgument(args, {"space", "position", "look_at", "yaw_deg", "pitch_deg", "release"}, respond))
+            if (unknownArgument(args, {"space", "position", "look_at", "yaw_deg", "pitch_deg", "hold", "release"},
+                                respond))
                 return;
             if (!args["release"].is_null())
             {
@@ -885,7 +891,15 @@ void registerAppTools(McpServer& server, EngineApp& app)
                 yawPitchFromDirection(dir, y0, p0);
                 dir = directionFromYawPitch(hasYaw ? yaw : y0, hasPitch ? pitch : p0);
             }
-            lookFrom(app, pos, dir, space);
+            bool hold = true;
+            if (!args["hold"].is_null())
+            {
+                if (!args["hold"].is_bool()) return respond(ToolResult::Error("hold: true or false"));
+                hold = args["hold"].bool_value();
+            }
+            // Released before the camera is placed: the game's reset on the release edge does not undo the jump
+            if (!hold) app.releaseCamera();
+            lookFrom(app, pos, dir, space, hold);
             respond(ToolResult::Text(cameraJson(app).dump()));
         });
 

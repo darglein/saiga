@@ -169,7 +169,9 @@ class SAIGA_ENGINE_API EntityInspector
     void queueCall(uint64_t gen, std::function<void()> fn);
     const std::vector<FieldType>* fieldsOf(const std::string& component) const;
     void drawFilterRow(const ViewCamera& camera);
-    void drawList();
+    void drawList(const ViewCamera& camera);
+    // set_camera {hold: false} 3 m behind and 2 m above the selection (the toolbar's look at, a row's double click)
+    void lookAtSelection(const ViewCamera& camera);
     void drawTree(const ViewCamera& camera);
     void drawToolbar(const ViewCamera& camera);
     void drawValue(const std::string& component, std::vector<json11::Json>& path, const json11::Json& value,

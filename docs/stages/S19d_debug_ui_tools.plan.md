@@ -187,8 +187,10 @@ class SAIGA_ENGINE_API EntityInspector
   the entity, component and field. An entry whose entity is dead is dropped. The stack is cleared after a load
   (`world_generation` changed), because the handles may name other entities after a load.
 - **The toolbar:**
-  - "look at": `set_camera` through `McpServer::callLocal`, so it is logged as a console call. The camera goes 3 m behind
-    and 2 m above the entity in the current heading, looking at its position, in its space.
+  - "look at" (also a double click on a list row): `set_camera` with `hold: false` through `McpServer::callLocal`, so it
+    is logged as a console call. The camera goes 3 m behind and 2 m above the entity in the current heading, looking at
+    its position, in its space. It does not take the camera hold (and releases an existing one): the free camera stays
+    under the user's control after the jump. `set_camera`'s `hold` argument (default true) is new for this.
   - "copy JSON": the `inspect` answer.
   - "copy id".
   - "destroy": queued, after a confirmation popup.

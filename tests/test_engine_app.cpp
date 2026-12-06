@@ -1028,6 +1028,16 @@ TEST(EngineAppNoRender, SetAndMoveCamera)
     EXPECT_TRUE(toolJson(callApp(app, "app_status", Json::object{}))["camera_held"].bool_value());
     c = toolJson(callApp(app, "set_camera", obj(R"({"release": true})")));
     EXPECT_FALSE(app.cameraHeldByTool());
+    // hold: false (the debug UI's jumps) places the camera without the hold, and releases an existing one
+    c = toolJson(callApp(app, "set_camera", obj(R"({"position": [3, 4, 5], "hold": false})")));
+    EXPECT_FALSE(app.cameraHeldByTool());
+    EXPECT_NEAR(c["position"][0].number_value(), 3, 1e-3) << c.dump();
+    callApp(app, "set_camera", obj(R"({"yaw_deg": 10})"));
+    ASSERT_TRUE(app.cameraHeldByTool());
+    c = toolJson(callApp(app, "set_camera", obj(R"({"position": [6, 4, 5], "hold": false})")));
+    EXPECT_FALSE(app.cameraHeldByTool());
+    EXPECT_NEAR(c["position"][0].number_value(), 6, 1e-3) << c.dump();
+    EXPECT_TRUE(isError(callApp(app, "set_camera", obj(R"({"position": [1, 2, 3], "hold": 0})"))));
 }
 
 // Relative moves of the input use the heading of the (held) camera
@@ -3286,6 +3296,21 @@ void clickAt(EngineApp& app, ImVec2 at)
     io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
     app.runFrames(1, 1.0 / 60);
 }
+
+// Two clicks 2 frames apart (within ImGui's double-click time)
+void doubleClickAt(EngineApp& app, ImVec2 at)
+{
+    ImGuiIO& io = ImGui::GetIO();
+    io.AddMousePosEvent(at.x, at.y);
+    app.runFrames(1, 1.0 / 60);
+    for (int i = 0; i < 2; ++i)
+    {
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        app.runFrames(1, 1.0 / 60);
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        app.runFrames(1, 1.0 / 60);
+    }
+}
 }  // namespace
 
 // freeze_profile (handleMessage): read; freeze and live; arm; the bounds; the unknown argument; app_status.profile
@@ -3406,6 +3431,12 @@ TEST_F(EngineAppRender, InspectorAndCameraTools)
     ASSERT_TRUE(app.debugUi().itemCenter("entities/row 0", at));
     clickAt(app, at);
     ASSERT_EQ(app.inspector().selected(), e);
+    // A double click jumps the camera 3 m behind and 2 m above the entity, without the camera hold
+    app.world().get<Transform>(e).setPosition(Vec3(40, 0, -30));
+    doubleClickAt(app, at);
+    EXPECT_FALSE(app.cameraHeldByTool());
+    EXPECT_NEAR(app.viewCamera().position(1), 2, 1e-3);
+    EXPECT_NEAR((app.viewCamera().position - Vec3(40, 2, -30)).norm(), 3, 1e-3);
     // UiFlag starts collapsed (Transform is open): open it, then toggle its bool
     ASSERT_TRUE(app.debugUi().itemCenter("entities/component UiFlag", at));
     clickAt(app, at);
