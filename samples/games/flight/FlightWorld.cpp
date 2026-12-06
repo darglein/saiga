@@ -375,9 +375,16 @@ WorldSetup flightWorldSetup(std::shared_ptr<const FlightContext> context, const 
     };
     s.systems = [](SystemList& l)
     {
-        l.add(Phase::Gameplay, "flightDemoPilot", flightDemoPilotSystem, RunOn::Client);
-        l.add(Phase::Gameplay, "flightModel", flightModelSystem);
-        l.add(Phase::Gameplay, "driverPose", driverPoseSystem, RunOn::Both);
+        // S26c: declared systems (the access of their bodies and helpers: seatControls, flightModelOf, flightGround)
+        l.add(Phase::Gameplay, "flightDemoPilot", flightDemoPilotSystem, RunOn::Client,
+              SystemAccess()
+                  .view<AircraftControls, const DemoPilot, const Driver>()
+                  .reads<AircraftState, Transform>()
+                  .reads(SystemResource::Terrain));
+        l.add(Phase::Gameplay, "flightModel", flightModelSystem, RunOn::Host,
+              SystemAccess().view<Transform, AircraftState>().reads<VehicleSeat, AircraftControls>().reads(
+                  SystemResource::Terrain));
+        l.add(Phase::Gameplay, "driverPose", driverPoseSystem, RunOn::Both, driverPoseAccess());
     };
     s.classes = [](ClassList& c)
     {

@@ -17,6 +17,11 @@ namespace Game
 {
 using namespace Engine;
 
+SystemAccess driverPoseAccess()
+{
+    return SystemAccess().view<Transform, const Driver>().reads<RenderPose>();
+}
+
 void driverPoseSystem(World& w, double)
 {
     w.ownedBy<Transform, const Driver>(w.localPeer())

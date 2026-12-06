@@ -88,12 +88,13 @@ bool parseCommandLine(int argc, const char* const* argv, const std::vector<std::
             options.screenshot     = v;
             screenshotFromArgument = true;
         }
-        else if (a == "--screenshot-frame" || a == "--width" || a == "--height" || a == "--mcp-port")
+        else if (a == "--screenshot-frame" || a == "--width" || a == "--height" || a == "--mcp-port" ||
+                 a == "--world-threads")
         {
             const char* v = value("a number");
             int n         = 0;
             if (!v) return false;
-            const int max = a == "--mcp-port" ? 65535 : 100000;
+            const int max = a == "--mcp-port" ? 65535 : a == "--world-threads" ? 256 : 100000;
             if (!parseInt(v, a == "--mcp-port" ? 0 : 1, max, n))
             {
                 error = a + ": a number in range";
@@ -103,6 +104,7 @@ bool parseCommandLine(int argc, const char* const* argv, const std::vector<std::
             if (a == "--width") setup.width = n;
             if (a == "--height") setup.height = n;
             if (a == "--mcp-port") setup.mcpPort = n;
+            if (a == "--world-threads") setup.worldWorkerThreads = n;
         }
         else if (a == "--tonemap")
         {
@@ -281,9 +283,13 @@ int runGameScenarios(const EngineAppSetup& setup, const std::string& filter)
         return 1;
     }
     ScenarioOptions scenarioOptions;
-    scenarioOptions.networkVariants           = setup.networkVariants;
-    scenarioOptions.directoryRoundTrip        = false;
-    const std::vector<ScenarioResult> results = runScenarios(setup.world, list, filter, scenarioOptions);
+    scenarioOptions.networkVariants    = setup.networkVariants;
+    scenarioOptions.directoryRoundTrip = false;
+    // --world-threads applies to the scenario worlds too (EngineApp, which applies it otherwise, is not created here);
+    // 0 keeps the setup's own count
+    WorldSetup world = setup.world;
+    if (setup.worldWorkerThreads > 0) world.workerThreads = setup.worldWorkerThreads;
+    const std::vector<ScenarioResult> results = runScenarios(world, list, filter, scenarioOptions);
     int failed                                = 0;
     for (const ScenarioResult& r : results)
     {
@@ -309,7 +315,8 @@ int engineMain(int argc, const char* const* argv, EngineAppSetup setup, const st
     {
         std::cerr << error << "\nUsage: " << setup.name
                   << " [--headless] [--no-render] [--benchmark <name>] [--screenshot <file>] [--screenshot-frame N] "
-                     "[--width N] [--height N] [--validation] [--no-vsync] [--stats] [--tonemap identity|aces] "
+                     "[--width N] [--height N] [--world-threads N] [--validation] [--no-vsync] [--stats] "
+                     "[--tonemap identity|aces] "
                      "[--exposure x] [--time-of-day h] [--day-length s] "
                      "[--scenarios [filter]] [--mcp-port N] [--data <dir>] [--coop [delay]] [--save <dir>] "
                      "[--bake-impostors [dir]]";

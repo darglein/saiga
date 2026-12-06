@@ -15,6 +15,8 @@
 #include "saiga/engine/ecs/Visit.h"
 #include "saiga/engine/ecs/VisitBinary.h"
 #include "saiga/engine/ecs/VisitJson.h"
+#include "saiga/engine/world/Commands.h"
+#include "saiga/engine/world/SystemTask.h"
 #include "saiga/export.h"
 
 #include <cstring>
@@ -240,7 +242,14 @@ template <class E>
 void EventQueues::emit(const E& e)
 {
     checkNotParallel();
-    queue<E>().pending.push_back(e);
+    EventQueue<E>& q = queue<E>();
+    // S26c: inside a declared system the emit is routed: replayed after the level in registration order
+    if (SystemTask* task = routedTask(this, "emit", true))
+    {
+        task->defer(makeCommand([this, e](World&) { emit(e); }));
+        return;
+    }
+    q.pending.push_back(e);
 }
 
 template <class E>

@@ -42,12 +42,22 @@ const char* phaseName(Phase p)
 
 void SystemList::add(Phase phase, const char* name, SystemFn fn, RunOn runOn)
 {
+    addSystem(phase, name, fn, runOn, std::nullopt);
+}
+
+void SystemList::add(Phase phase, const char* name, SystemFn fn, RunOn runOn, const SystemAccess& access)
+{
+    addSystem(phase, name, fn, runOn, access);
+}
+
+void SystemList::addSystem(Phase phase, const char* name, SystemFn fn, RunOn runOn, std::optional<SystemAccess> access)
+{
     SAIGA_ASSERT(int(phase) >= kFirstPhase && int(phase) <= kLastPhase, "SystemList::add: invalid phase");
     SAIGA_ASSERT(fn, std::string("SystemList::add: system ") + name + " has no function");
     for (auto& list : perPhase)
         for (auto& s : list)
             SAIGA_ASSERT(s.name != name, std::string("SystemList::add: the name ") + name + " is already used");
-    perPhase[size_t(phase)].push_back(System{phase, name, fn, runOn});
+    perPhase[size_t(phase)].push_back(System{phase, name, fn, runOn, std::move(access)});
 }
 
 size_t SystemList::size() const
