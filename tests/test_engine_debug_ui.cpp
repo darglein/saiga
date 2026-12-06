@@ -534,9 +534,33 @@ TEST(DebugConsole, CompletesArguments)
     EXPECT_EQ(complete(con, "set_mode level={\"a\": t").line, "set_mode level={\"a\": t");
     EXPECT_EQ(complete(con, "nope m").line, "nope m");
     EXPECT_TRUE(complete(con, "nope m").candidates.empty());
+    // Round 3 (CodeRabbit #113): the whole tool name is replaced ("set_m|lp" -> "set_mode ", not "set_mode lp"); the
+    // rest of a value after the cursor too, a scalar to its token's end, an element to the next ','
+    EXPECT_EQ(con.completeLine("set_mlp", 5).line, "set_mode ");
+    EXPECT_EQ(con.completeLine("set_mode mode=slx loud=true", 15).line, "set_mode mode=slow loud=true");
+    EXPECT_EQ(con.completeLine("list_entities components=[Tra,\"Health\"]", 28).line,
+              "list_entities components=[\"Transform\",\"Health\"]");
     // help lists the enum values
     con.submit("help set_mode");
     EXPECT_NE(con.entries().back().text.find("[fast|slow|off]"), std::string::npos) << con.entries().back().text;
+}
+
+// Round 3 (CodeRabbit #113): a scalar string value the console would not read back as that string is quoted (a
+// snapshot "my save" became name=my save; "true" became a boolean); booleans stay literals
+TEST(DebugConsole, CompletionQuotesStrings)
+{
+    CompletionServer t;
+    DebugConsole con(&t.server, engineLog());
+    con.setValueCompleter([](const std::string&, const std::string&, const Json&)
+                          { return std::vector<std::string>{"my save", "true"}; });
+    EXPECT_EQ(complete(con, "list_entities class=m").line, "list_entities class=\"my save\" ");
+    EXPECT_EQ(complete(con, "list_entities class=t").line, "list_entities class=\"true\" ");
+    EXPECT_EQ(complete(con, "list_entities class=\"m").line, "list_entities class=\"my save\" ");
+    DebugConsole::Command cmd;
+    std::string err;
+    ASSERT_TRUE(DebugConsole::parse(complete(con, "list_entities class=m").line, cmd, err)) << err;
+    EXPECT_EQ(cmd.arguments["class"], Json("my save"));
+    EXPECT_EQ(complete(con, "set_mode loud=t").line, "set_mode loud=true ");
 }
 
 TEST(DebugConsole, SignatureHint)

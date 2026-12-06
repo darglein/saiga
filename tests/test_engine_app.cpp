@@ -3437,6 +3437,15 @@ TEST_F(EngineAppRender, InspectorAndCameraTools)
     EXPECT_FALSE(app.cameraHeldByTool());
     EXPECT_NEAR(app.viewCamera().position(1), 2, 1e-3);
     EXPECT_NEAR((app.viewCamera().position - Vec3(40, 2, -30)).norm(), 3, 1e-3);
+    // A game that drives the camera (onCameraReleased) would overwrite an unheld jump: there it takes the hold
+    // (CodeRabbit #113 round 3)
+    app.inspector().jumpHolds = true;
+    ImVec2 lookAt;
+    ASSERT_TRUE(app.debugUi().itemCenter("entities/look at", lookAt));
+    clickAt(app, lookAt);
+    app.runFrames(1, 1.0 / 60);  // the button fires on the release frame; its call runs in the next frame's poll
+    EXPECT_TRUE(app.cameraHeldByTool());
+    app.releaseCamera();
     // UiFlag starts collapsed and Transform open: close Transform (the tree under the list has room for one open
     // component at 720 lines), open UiFlag, then toggle its bool
     ASSERT_TRUE(app.debugUi().itemCenter("entities/component Transform", at));

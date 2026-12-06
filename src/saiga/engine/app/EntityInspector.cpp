@@ -1101,8 +1101,8 @@ void EntityInspector::lookAtSelection(const ViewCamera& camera)
 {
     const Json& t = inspectAnswer["components"]["Transform"];
     if (state != Selection::Live || !callTool || !t.is_object()) return;
-    // 3 m behind and 2 m above the entity in the current heading, looking at it, in its space. hold: false, so the
-    // free camera (or the game) keeps control after the jump
+    // 3 m behind and 2 m above the entity in the current heading, looking at it, in its space. Without the hold (the
+    // free camera keeps control after the jump) unless the game drives the camera (jumpHolds)
     const Vec3 p = vec3Of(t["position"]);
     Vec3 heading = camera.rotation * Vec3(0, 0, -1);
     heading(1)   = 0;
@@ -1110,8 +1110,9 @@ void EntityInspector::lookAtSelection(const ViewCamera& camera)
     heading.normalize();
     const Vec3 eye  = p - heading * 3 + Vec3(0, 2, 0);
     const int space = int(t["space"].number_value());
-    callTool("set_camera",
-             Json::object{{"space", space}, {"position", vec3Json(eye)}, {"look_at", vec3Json(p)}, {"hold", false}});
+    callTool(
+        "set_camera",
+        Json::object{{"space", space}, {"position", vec3Json(eye)}, {"look_at", vec3Json(p)}, {"hold", jumpHolds}});
 }
 
 void EntityInspector::drawToolbar(const ViewCamera& camera)
@@ -1120,11 +1121,13 @@ void EntityInspector::drawToolbar(const ViewCamera& camera)
     const bool live = state == Selection::Live;
     ImGui::BeginDisabled(!live || !callTool);
     if (ImGui::SmallButton("look at")) lookAtSelection(camera);
+    mark("entities/look at");
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip(
-            "set_camera 3 m behind and 2 m above the entity (a console call; hold: false, so the camera stays free; "
-            "also a double click on a list row)");
+        ImGui::SetTooltip("%s", jumpHolds ? "set_camera 3 m behind and 2 m above the entity (a console call; takes the "
+                                            "camera hold from the game's camera; also a double click on a list row)"
+                                          : "set_camera 3 m behind and 2 m above the entity (a console call; hold: "
+                                            "false, so the camera stays free; also a double click on a list row)");
     ImGui::SameLine();
     if (ImGui::SmallButton("copy JSON")) ImGui::SetClipboardText(McpServer::FormatJson(a, true).c_str());
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Copies the inspect answer");
@@ -1206,7 +1209,9 @@ void EntityInspector::drawTree(const ViewCamera& camera)
     if (a.is_null()) return;
     ImGui::BeginDisabled(!live);
     // The widget IDs are scoped to the entity: an active edit never moves to another selection
-    ImGui::PushID(entityText(selection).c_str());
+    // and to the world generation: after a load the same handle starts new widgets (an edit begun before the load is
+    // dropped, not committed to the restored entity)
+    ImGui::PushID((entityText(selection) + " " + std::to_string(selectionGeneration)).c_str());
     // The hierarchy: the parent and the children (links that select them)
     const auto& children = a["children"].array_items();
     if (!a["parent"].is_null() || !children.empty())

@@ -1545,6 +1545,9 @@ void EngineApp::setupDebugUi()
     inspectorPtr = std::make_unique<EntityInspector>(
         *worldApi, [this](std::function<void()> fn) { queueBetweenSteps(std::move(fn)); });
     inspectorPtr->setDebugUi(ui.get());
+    // A game that drives the camera itself (it resets it on the release edge) overwrites an unheld jump in its next
+    // beforeRender: there the jump takes the hold (the Engine tab's release gives it back)
+    inspectorPtr->jumpHolds = bool(appSetup.onCameraReleased);
     inspectorPtr->setToolCaller([this](const std::string& tool, const json11::Json& args)
                                 { server->callLocal(tool, args, [](McpServer::ToolResult) {}); });
     ui->setTabContent(DebugTab::Entities, [this]() { inspectorPtr->draw(view); });

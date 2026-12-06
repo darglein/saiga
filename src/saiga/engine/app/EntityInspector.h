@@ -148,6 +148,9 @@ class SAIGA_ENGINE_API EntityInspector
     void setDebugUi(DebugUi* ui) { debugUi = ui; }
     // The axis cross of the selection in the 3D view (the toolbar's "highlight")
     bool highlight = true;
+    // look at / a row's double click take the camera hold (games that drive the camera; false: the free camera keeps
+    // control after the jump)
+    bool jumpHolds = false;
     // The tab: the filter row, the list (left) and the tree (right); refreshes as described in §17.1
     void draw(const ViewCamera& camera);
 

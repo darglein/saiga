@@ -191,7 +191,9 @@ class SAIGA_ENGINE_API EntityInspector
   - "look at" (also a double click on a list row): `set_camera` with `hold: false` through `McpServer::callLocal`, so it
     is logged as a console call. The camera goes 3 m behind and 2 m above the entity in the current heading, looking at
     its position, in its space. It does not take the camera hold (and releases an existing one): the free camera stays
-    under the user's control after the jump. `set_camera`'s `hold` argument (default true) is new for this.
+    under the user's control after the jump. `set_camera`'s `hold` argument (default true) is new for this. A game
+    that drives the camera itself (it sets `EngineAppSetup::onCameraReleased`: flight, racing, platformer) would
+    overwrite an unheld jump in its next `beforeRender`, so there the jump takes the hold (`EntityInspector::jumpHolds`).
   - "copy JSON": the `inspect` answer.
   - "copy id".
   - "destroy": queued, after a confirmation popup.

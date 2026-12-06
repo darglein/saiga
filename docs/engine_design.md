@@ -4073,7 +4073,7 @@ S19d, the debug UI tools (`docs/stages/S19d_debug_ui_tools.plan.md`):
   entity's scale is one uniform drag. Errors show in red under the component; undo (50 entries) sends the edited key's
   previous value back, entries of dead entities are dropped, the stack is cleared by a load. The toolbar: look at
   (`set_camera` 3 m behind and 2 m above with `hold: false`, as a console call; also a double click on a list row; the
-  free camera stays under the user's control), copy JSON, copy id, highlight (an axis cross at the
+  free camera stays under the user's control; a game that drives the camera itself takes the hold instead), copy JSON, copy id, highlight (an axis cross at the
   interpolated pose in `RenderScene::debugLines()`, sized by the distance, only in the view space), undo, destroy (with a
   confirmation). A destroyed or unloaded selection stays greyed with "destroyed in step N" or "unloaded in step N"
   (one `changes_since` query from the last good answer); a load clears the selection. The list (columns: entity, name,

@@ -357,7 +357,8 @@ DebugConsole::Completion DebugConsole::completeLine(const std::string& line, siz
         size_t a = 0;
         while (a < line.size() && std::isspace((unsigned char)line[a])) a++;
         if (cursor < a) return out;
-        apply(a, complete(line.substr(a, cursor - a)), " ");
+        // The whole name is replaced: "he|lp" -> "help ", not "help lp"
+        apply(a, complete(line.substr(a, cursor - a)), " ", scan.toolEnd);
         return out;
     }
     const std::string tool = toolOf(line);
@@ -371,7 +372,11 @@ DebugConsole::Completion DebugConsole::completeLine(const std::string& line, siz
         if (line[k] == '{') return out;
         break;
     }
-    const std::string token        = line.substr(scan.tokenStart, cursor - scan.tokenStart);
+    const std::string token = line.substr(scan.tokenStart, cursor - scan.tokenStart);
+    // The end of the token at the cursor (only that token: between two tokens nothing after the cursor is replaced)
+    size_t tokenEnd = cursor;
+    for (const auto& t : scan.tokens)
+        if (t.first == scan.tokenStart && t.second > cursor) tokenEnd = t.second;
     const size_t eq                = token.find('=');
     const json11::Json& properties = schema["properties"];
     if (eq == std::string::npos)
@@ -391,10 +396,6 @@ DebugConsole::Completion DebugConsole::completeLine(const std::string& line, siz
         }
         // The rest of the name after the cursor is replaced too ("ta|b=engine" -> "tab=engine", not "tab=b=engine");
         // the value and the later arguments stay
-        // (only the token at the cursor: between two tokens nothing after the cursor is replaced)
-        size_t tokenEnd = cursor;
-        for (const auto& t : scan.tokens)
-            if (t.first == scan.tokenStart && t.second > cursor) tokenEnd = t.second;
         size_t nameEnd = cursor;
         while (nameEnd < tokenEnd && line[nameEnd] != '=') nameEnd++;
         apply(scan.tokenStart, filter(names, token), "=", nameEnd);
@@ -414,11 +415,35 @@ DebugConsole::Completion DebugConsole::completeLine(const std::string& line, siz
         element = true;
     }
     if (!value.empty() && value[0] == '{') return out;
-    // An array element is a JSON string: an opening quote the user typed is part of the replaced text, not the prefix
+    // An opening quote the user typed is part of the replaced text, not the prefix
     std::string prefix = line.substr(valueStart, cursor - valueStart);
-    if (element && !prefix.empty() && prefix[0] == '"') prefix.erase(0, 1);
+    const bool quoted  = !prefix.empty() && prefix[0] == '"';
+    if (quoted) prefix.erase(0, 1);
+    // The rest of the value after the cursor is replaced too ("format=p|ng gui=true" -> "format=png gui=true"): a
+    // scalar to the end of its token, an element to its closing quote (consumed by apply) or to the next ',' / ']'
+    size_t valueEnd = tokenEnd;
+    if (element)
+    {
+        valueEnd = cursor;
+        if (quoted)
+        {
+            bool escape = false;
+            while (valueEnd < tokenEnd && (escape || line[valueEnd] != '"'))
+            {
+                escape = !escape && line[valueEnd] == '\\';
+                valueEnd++;
+            }
+        }
+        else
+            while (valueEnd < tokenEnd && line[valueEnd] != ',' && line[valueEnd] != ']' &&
+                   !std::isspace((unsigned char)line[valueEnd]))
+                valueEnd++;
+    }
+    else if (quoted)
+        valueEnd = tokenEnd > cursor && line[tokenEnd - 1] == '"' ? tokenEnd - 1 : tokenEnd;
+    const bool booleanValue        = propertyType(p) == "boolean";
     std::vector<std::string> names = enumValues(p);
-    if (names.empty() && propertyType(p) == "boolean") names = {"false", "true"};
+    if (names.empty() && booleanValue) names = {"false", "true"};
     if (names.empty() && valueCompleter)
     {
         // The other arguments of the line (those that parse)
@@ -433,7 +458,19 @@ DebugConsole::Completion DebugConsole::completeLine(const std::string& line, siz
         }
         names = valueCompleter(tool, name, given);
     }
-    apply(valueStart, filter(names, prefix), element ? "" : " ", std::string::npos, element);
+    const std::vector<std::string> candidates = filter(names, prefix);
+    // A scalar string is quoted when the console would not read it back as that string: a JSON literal ("true", a
+    // number), spaces, a leading bracket or quote (a snapshot "my save"); booleans stay literals
+    bool quote = element || quoted;
+    if (!booleanValue)
+        for (const std::string& c : candidates)
+        {
+            std::string err;
+            json11::Json::parse(c, err);
+            quote = quote || c.empty() || err.empty() || c[0] == '[' || c[0] == '{' || c[0] == '"' ||
+                    std::any_of(c.begin(), c.end(), [](char ch) { return std::isspace((unsigned char)ch); });
+        }
+    apply(valueStart, candidates, element ? "" : " ", valueEnd, quote);
     return out;
 }
 
