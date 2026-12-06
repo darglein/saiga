@@ -13,6 +13,7 @@
 #include "saiga/engine/app/EntityInspector.h"
 #include "saiga/engine/components/LocalTransform.h"
 #include "saiga/engine/components/Parent.h"
+#include "saiga/engine/components/RenderInstance.h"
 #include "saiga/engine/core/Log.h"
 #include "saiga/engine/world/World.h"
 
@@ -194,6 +195,25 @@ TEST(EntityInspector, ListsWithFiltersAndPages)
     in.setFilter(f);
     EXPECT_EQ(in.listArguments()["class"], Json("nope"));
     EXPECT_FALSE(in.listError().empty());
+}
+
+// The rows' names: the class, else the RenderInstance mesh, else the components other than the common ones
+TEST(EntityInspector, RowNames)
+{
+    World w(inspectorSetup());
+    WorldApi api(w);
+    Queue q;
+    EntityInspector in(api, q.fn());
+    const Entity probe = spawnProbe(w, Vec3::Zero());
+    const Entity mesh  = w.create();
+    w.add<RenderInstance>(mesh, RenderInstance("test/box"));
+    const Entity plain = w.create();
+    in.refresh(ViewCamera());
+    std::map<uint32_t, std::string> names;
+    for (const auto& r : in.rows()) names[r.entity.index] = r.name;
+    EXPECT_EQ(names[probe.index], "Probe");
+    EXPECT_EQ(names[mesh.index], "test/box");
+    EXPECT_EQ(names[plain.index], "");
 }
 
 TEST(EntityInspector, LeafEditSendsTheTopLevelField)

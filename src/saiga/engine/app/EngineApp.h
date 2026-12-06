@@ -403,8 +403,8 @@ class SAIGA_ENGINE_API EngineApp
     // The axis cross of the inspector's selection (the Entities tab)
     void drawSelectionHighlight();
     std::unique_ptr<EntityInspector> inspectorPtr;
-    // The Entities tab's default panel width (em): the list and the tree side by side
-    static constexpr float kEntitiesPanelEm = 52;
+    // The Entities tab's default panel width (em): the list above the tree
+    static constexpr float kEntitiesPanelEm = 34;
     // The Engine tab's camera tools: the error of the last set_camera, the input buffers while a widget is active
     std::string cameraToolError;
     std::array<double, 3> cameraPositionBuffer = {};

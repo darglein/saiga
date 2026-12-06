@@ -65,6 +65,8 @@ class SAIGA_ENGINE_API EntityInspector
     {
         Entity entity;
         std::string className;
+        // The shown name: the class, else the RenderInstance mesh, else the specific components
+        std::string name;
         Vec3 position   = Vec3::Zero();
         double distance = -1;
         int components  = 0;
@@ -163,6 +165,7 @@ class SAIGA_ENGINE_API EntityInspector
     void describe();
     bool checkGeneration();
     void list();
+    static std::string rowName(const json11::Json& listEntry);
     void markGone();
     // Queued between steps; dropped (with an error) when the world was loaded since generation `gen` or the inspector
     // is gone: a queued edit must not change a restored world whose handles may name other entities

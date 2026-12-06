@@ -4072,11 +4072,13 @@ S19d, the debug UI tools (`docs/stages/S19d_debug_ui_tools.plan.md`):
   tick flags, a child's `Transform` ("edit LocalTransform"), `Transform.space`, everything without edits; a rendered
   entity's scale is one uniform drag. Errors show in red under the component; undo (50 entries) sends the edited key's
   previous value back, entries of dead entities are dropped, the stack is cleared by a load. The toolbar: look at
-  (`set_camera` 3 m behind and 2 m above, as a console call), copy JSON, copy id, highlight (an axis cross at the
+  (`set_camera` 3 m behind and 2 m above with `hold: false`, as a console call; also a double click on a list row; the
+  free camera stays under the user's control), copy JSON, copy id, highlight (an axis cross at the
   interpolated pose in `RenderScene::debugLines()`, sized by the distance, only in the view space), undo, destroy (with a
   confirmation). A destroyed or unloaded selection stays greyed with "destroyed in step N" or "unloaded in step N"
-  (one `changes_since` query from the last good answer); a load clears the selection. The tab's default panel width is
-  52 em (list and tree side by side on 1080p and larger screens).
+  (one `changes_since` query from the last good answer); a load clears the selection. The list (columns: entity, name,
+  position or distance, component count; the name is the class, else the `RenderInstance` mesh, else the specific
+  components) stands above the tree; the tab's default panel width is 34 em.
 - **The camera tools** (the Engine tab's "Camera and input"; `CameraCommand.h`): "copy camera" puts the view as a
   console line `set_camera space=0 position=[x,y,z] yaw_deg=a pitch_deg=b` (mm, 0.01 deg) on the clipboard, "copy JSON"
   its arguments, "paste camera" runs a pasted line or JSON (`parseCameraCommand`) through `callLocal` (logged, takes the

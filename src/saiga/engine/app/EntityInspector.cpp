@@ -354,9 +354,46 @@ Json EntityInspector::listArguments() const
     return a;
 }
 
+namespace
+{
+// The components every entity (or most) has: not shown as a row's name
+bool genericComponent(const std::string& c)
+{
+    static const char* kGeneric[] = {"Transform", "Parent",     "LocalTransform", "Persistent",    "Behaviour",
+                                     "NetOwner",  "RenderPose", "Simulated",      "RenderInstance"};
+    for (const char* g : kGeneric)
+        if (c == g) return true;
+    return false;
+}
+}  // namespace
+
+std::string EntityInspector::rowName(const Json& e)
+{
+    // The class, else the rendered mesh, else the specific components (e.g. "LightSource", "WorldTime, Weather")
+    if (!e["class"].string_value().empty()) return e["class"].string_value();
+    const std::string& mesh = e["values"]["RenderInstance"]["mesh"].string_value();
+    if (!mesh.empty()) return mesh;
+    std::string name;
+    for (const Json& c : e["components"].array_items())
+    {
+        if (genericComponent(c.string_value())) continue;
+        if (!name.empty()) name += ", ";
+        name += c.string_value();
+    }
+    return name;
+}
+
 void EntityInspector::list()
 {
-    const ApiResult r = api.call("list_entities", listArguments());
+    // The mesh of RenderInstance for the rows' names (an entity without a class)
+    Json args = listArguments();
+    if (std::find(components.begin(), components.end(), "RenderInstance") != components.end())
+    {
+        Json::object o = args.object_items();
+        o["include"]   = Json::array{"RenderInstance"};
+        args           = o;
+    }
+    const ApiResult r = api.call("list_entities", args);
     listRows.clear();
     hasNext      = false;
     lastGridStep = -1;
@@ -374,6 +411,7 @@ void EntityInspector::list()
         row.position   = vec3Of(e["position"]);
         row.distance   = e["distance"].is_number() ? e["distance"].number_value() : -1.0;
         row.components = int(e["components"].array_items().size());
+        row.name       = rowName(e);
         listRows.push_back(row);
     }
     hasNext   = r.value["next"].is_number();
@@ -835,12 +873,9 @@ void EntityInspector::draw(const ViewCamera& camera)
         lastInspect = now;
     }
     drawFilterRow(camera);
-    // The list on the left (40 %), the tree of the selection on the right: both visible on a 1080p screen
-    const float avail = ImGui::GetContentRegionAvail().x;
-    const float listW = std::floor(avail * 0.4f);
-    if (ImGui::BeginChild("##entities list", ImVec2(listW, 0), ImGuiChildFlags_None)) drawList(camera);
-    ImGui::EndChild();
-    ImGui::SameLine();
+    // The list (12 rows) above the tree of the selection: the panel stays narrow
+    drawList(camera);
+    ImGui::Separator();
     if (ImGui::BeginChild("##entities tree", ImVec2(0, 0), ImGuiChildFlags_None)) drawTree(camera);
     ImGui::EndChild();
     // A link clicked in the tree (select() clears the answer the tree iterated)
@@ -993,8 +1028,8 @@ void EntityInspector::drawList(const ViewCamera& camera)
                           ImVec2(0, height)))
     {
         ImGui::TableSetupScrollFreeze(0, 1);
-        ImGui::TableSetupColumn("entity", ImGuiTableColumnFlags_WidthStretch, 1.0f);
-        ImGui::TableSetupColumn("class", ImGuiTableColumnFlags_WidthStretch, 1.4f);
+        ImGui::TableSetupColumn("entity", ImGuiTableColumnFlags_WidthStretch, 0.8f);
+        ImGui::TableSetupColumn("name", ImGuiTableColumnFlags_WidthStretch, 1.8f);
         ImGui::TableSetupColumn(near ? "distance" : "position", ImGuiTableColumnFlags_WidthStretch, near ? 1.0f : 2.2f);
         ImGui::TableSetupColumn("comp.", ImGuiTableColumnFlags_WidthStretch, 0.6f);
         ImGui::TableHeadersRow();
@@ -1017,10 +1052,14 @@ void EntityInspector::drawList(const ViewCamera& camera)
             mark("entities/row " + std::to_string(i));
             ImGui::PopID();
             ImGui::TableNextColumn();
-            if (r.className.empty())
+            if (r.name.empty())
                 ImGui::TextDisabled("-");
             else
-                ImGui::TextUnformatted(r.className.c_str());
+            {
+                ImGui::TextUnformatted(r.name.c_str());
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s", r.className.empty() ? r.name.c_str() : ("class " + r.className).c_str());
+            }
             ImGui::TableNextColumn();
             char text[96];
             if (near)

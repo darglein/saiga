@@ -3437,7 +3437,10 @@ TEST_F(EngineAppRender, InspectorAndCameraTools)
     EXPECT_FALSE(app.cameraHeldByTool());
     EXPECT_NEAR(app.viewCamera().position(1), 2, 1e-3);
     EXPECT_NEAR((app.viewCamera().position - Vec3(40, 2, -30)).norm(), 3, 1e-3);
-    // UiFlag starts collapsed (Transform is open): open it, then toggle its bool
+    // UiFlag starts collapsed and Transform open: close Transform (the tree under the list has room for one open
+    // component at 720 lines), open UiFlag, then toggle its bool
+    ASSERT_TRUE(app.debugUi().itemCenter("entities/component Transform", at));
+    clickAt(app, at);
     ASSERT_TRUE(app.debugUi().itemCenter("entities/component UiFlag", at));
     clickAt(app, at);
     ASSERT_TRUE(app.debugUi().itemCenter("entities/field UiFlag.on", at));

@@ -60,9 +60,10 @@ already), as `DebugTab::Entities` = index 5 on **F6**:
   index 6 on, F7-F10 (later ones by click). `SAIGA_DEBUG_TAB` and `set_ui_tab tab=entities` select it by number or
   name; the games' own tab registrations need no change (they get the next index), only texts naming F6 change
   (`DebugUi.h`, §17.1, AGENTS.md);
-- the tab's layout: the list on the left (about 40 % of the panel width), the tree of the selection on the right, so
-  both stay visible on a 1080p screen; the filter row above the list; the section keys are `entities/List`,
-  `entities/Tree`.
+- the tab's layout: the filter row, the list (12 rows) below it and the tree of the selection below the list, so the
+  panel stays narrow; the list's columns are the entity, its name (the class, else the `RenderInstance` mesh, else
+  its components other than the common ones such as Transform), the position (or distance) and the component count;
+  the section keys are `entities/List`, `entities/Tree`.
 
 ```cpp
 class SAIGA_ENGINE_API EntityInspector
@@ -543,9 +544,9 @@ Locally, headless (no window), with MCP:
   `lastErrorComponent`, `setToolCaller` (look at through `callLocal`) and `setDebugUi` (`markItem`). The world
   generation is read with `world_status` every 0.5 s (and at every `refresh`); after each good `inspect` a
   `changes_since {cursor: "now"}` keeps the cursor from which the end of a selection is looked up once.
-- **The panel width:** at the default 28 em a 40 % list column is too narrow for its four columns, so `DebugUi` gained
-  `setTabDefaultWidth`; the Entities tab defaults to 52 em (about half of a 1080p screen; the list and the tree side by
-  side). A width dragged at the panel's edge still applies to every tab.
+- **The panel width:** the default 28 em is too narrow for the list's columns, so `DebugUi` gained
+  `setTabDefaultWidth`; the Entities tab defaults to 34 em (the list above the tree; side by side at 52 em was too
+  wide). A width dragged at the panel's edge still applies to every tab.
 - **The highlight** is drawn while the Entities tab is selected (not in every tab: the cross would sit in the game view
   of F1 and the other tabs).
 - **The click test** opens the collapsed component node first (marked `entities/component <Component>`), since only
