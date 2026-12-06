@@ -95,8 +95,9 @@ std::vector<ToolSpec> toolSpecs()
     const Json comp = S::StringProperty("Component name (describe_world lists them)");
     return {
         {"describe_world",
-         "Reads the registrations: every component (fields with types, replication, global/space state), game object "
-         "class and event, and the spaces (id, name, kind, size_chunks, has_terrain, sea_level with terrain, "
+         "Reads the registrations: every component (fields with types, replication, global/space state), structs "
+         "(the field types of the nested structs a component field names by its type), game object class and event, "
+         "and the spaces (id, name, kind, size_chunks, has_terrain, sea_level with terrain, "
          "site_origin of an enclosed space), and the content generators (name, version, the pinned plan and current "
          "placement versions, the slots with their flags, integer_only). Start here to learn the names and fields "
          "the other tools take. Changes nothing.",

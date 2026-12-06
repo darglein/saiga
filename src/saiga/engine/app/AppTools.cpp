@@ -5,13 +5,15 @@
  */
 
 // The app's MCP tools: quit, app_status, set_input (S13); screenshot, set_camera, move_camera, list_scenarios,
-// run_scenario (S14).
+// run_scenario (S14); freeze_profile (S19d).
 
 #include "saiga/engine/app/AppTools.h"
 
 #include "saiga/core/image/managedImage.h"
 #include "saiga/core/util/mcp/McpServer.h"
+#include "saiga/engine/app/CameraCommand.h"
 #include "saiga/engine/app/EngineApp.h"
+#include "saiga/engine/app/EntityInspector.h"
 #include "saiga/engine/app/LightingTools.h"
 #include "saiga/engine/sync/VulkanRenderSink.h"
 #include "saiga/engine/terrain/TerrainSystem.h"
@@ -41,7 +43,6 @@ Json schema(const Json::object& properties)
     return Json::object{{"type", "object"}, {"properties", properties}, {"additionalProperties", false}};
 }
 
-constexpr double kPi = 3.14159265358979323846;
 // Camera coordinates: finite and within this range (the app camera is float: cm resolution there)
 constexpr double kCameraLimit = 1e6;
 
@@ -98,24 +99,12 @@ Vec3 cameraForward(const ViewCamera& camera)
     return camera.rotation * Vec3(0, 0, -1);
 }
 
-// yaw: 0 looks along -z, 90 along +x; pitch: positive looks up
-Vec3 directionFromYawPitch(double yawDeg, double pitchDeg)
-{
-    const double y = yawDeg * kPi / 180.0, p = pitchDeg * kPi / 180.0;
-    return Vec3(std::sin(y) * std::cos(p), std::sin(p), -std::cos(y) * std::cos(p));
-}
-
-void yawPitchFromDirection(const Vec3& d, double& yawDeg, double& pitchDeg)
-{
-    yawDeg   = std::atan2(d(0), -d(2)) * 180.0 / kPi;
-    pitchDeg = std::asin(std::min(std::max(d(1), -1.0), 1.0)) * 180.0 / kPi;
-}
-
 // A tool's camera write (held): the view camera at eye looking along dir (a heading kept near straight up / down)
-void lookFrom(EngineApp& app, const Vec3& eye, const Vec3& dir, std::optional<SpaceId> space = std::nullopt)
+void lookFrom(EngineApp& app, const Vec3& eye, const Vec3& dir, std::optional<SpaceId> space = std::nullopt,
+              bool hold = true)
 {
     const ViewCamera& c = app.viewCamera();
-    app.setViewCameraByTool(space.value_or(c.space), eye, cameraLookRotation(dir, cameraForward(c)), c.fovy, true);
+    app.setViewCameraByTool(space.value_or(c.space), eye, cameraLookRotation(dir, cameraForward(c)), c.fovy, hold);
 }
 
 double round3(double x)
@@ -479,7 +468,7 @@ void registerAppTools(McpServer& server, EngineApp& app)
         "(ui_tab; null when the UI is off), terrain {resident, pending, uploads_pending_bytes, cpu_mb, gpu_mb, "
         "readiness (at 256 m of the view camera)} and space_loading (null, or {space, name, progress, frames} while a "
         "loading screen of the view camera's space runs), lighting {time_of_day, ev100, tone_map, debug_view} (null "
-        "without a device). Changes nothing.",
+        "without a device), profile {frozen, armed} (the Performance tab's freeze, freeze_profile). Changes nothing.",
         schema({}),
         [&app](const Json&, McpServer::Respond respond)
         {
@@ -513,6 +502,8 @@ void registerAppTools(McpServer& server, EngineApp& app)
             o["terrain"]      = terrainStatusJson(app);
             // S36: {time_of_day, ev100, tone_map, debug_view} (null without a device)
             o["lighting"] = lightingStatusJson(app);
+            // S19d: the Performance tab's freeze
+            o["profile"] = Json::object{{"frozen", app.profileFrozen()}, {"armed", app.profileFreeze().armed()}};
             // S21: the view space's load (null: none)
             if (const SpaceLoading* l = app.spaceLoading())
                 o["space_loading"] = Json::object{{"space", int(l->space)},
@@ -528,18 +519,22 @@ void registerAppTools(McpServer& server, EngineApp& app)
         "set_ui_tab",
         "Selects a tab of the developer UI, as its F-key does: game (F1, the game without a panel), performance (F2), "
         "engine (F3), console (F4, the log with the MCP call log), lighting (F5: time, weather, sun and moon, "
-        "exposure) "
-        "or a game tab by name (case-insensitive). Without "
+        "exposure), entities (F6: the entity inspector) or a game tab by name (case-insensitive). Without "
         "tab the current tab stays; without tab and sections it only reads. Returns the selected tab, the tabs with "
         "their keys and whether the UI is visible (G hides "
         "all ImGui; this tool does not show it again). sections (S36b): {key: open} opens or closes collapsible "
-        "sections by their key (e.g. \"lighting/Local lights\"; the keys are in the answer's sections). Use it before "
+        "sections by their key (e.g. \"lighting/Local lights\"; the keys are in the answer's sections). entity (S19d; "
+        "{index, generation} or \"i:g\"): selects the Entities tab (F6) and selects the entity in its inspector, to "
+        "show it to the user (a dead entity is an error; the answer adds entity). Use it before "
         "screenshot(gui: true) to capture a tab. Changes only the UI, not the world.",
         schema({{"tab", McpServer::StringProperty("The tab's name")},
-                {"sections", Json::object{{"type", "object"}, {"description", "{section key: open (bool)}"}}}}),
+                {"sections", Json::object{{"type", "object"}, {"description", "{section key: open (bool)}"}}},
+                {"entity", Json::object{{"description",
+                                         "An entity to select in the Entities tab: {index, generation} "
+                                         "or \"i:g\""}}}}),
         [&app](const Json& a, McpServer::Respond respond)
         {
-            if (unknownArgument(a, {"tab", "sections"}, respond)) return;
+            if (unknownArgument(a, {"tab", "sections", "entity"}, respond)) return;
             DebugUi& ui = app.debugUi();
             if (!ui.enabled()) return respond(ToolResult::Error("The debug UI is off (EngineAppSetup::debugUi)"));
             Json::array tabs;
@@ -569,7 +564,23 @@ void registerAppTools(McpServer& server, EngineApp& app)
                     if (!kv.second.is_bool())
                         return respond(ToolResult::Error("sections: \"" + kv.first + "\": true or false"));
             }
+            // S19d: an entity to show in the inspector (alive, checked through the tools' world API)
+            Entity entity;
+            if (!a["entity"].is_null())
+            {
+                std::string error;
+                if (!WorldApi::parseEntity(a["entity"], entity, error))
+                    return respond(ToolResult::Error("entity: " + error));
+                const ApiResult r = app.api().call(
+                    "inspect", Json::object{{"entity", WorldApi::entityJson(entity)}, {"components", Json::array{}}});
+                if (!r.ok) return respond(ToolResult::Error("entity: " + r.error));
+                if (tab >= 0 && tab != int(DebugTab::Entities))
+                    return respond(ToolResult::Error("entity selects the Entities tab (tab: \"" +
+                                                     a["tab"].string_value() + "\" is another one)"));
+                tab = int(DebugTab::Entities);
+            }
             if (tab >= 0) ui.select(tab);
+            if (entity.valid()) app.inspector().select(entity);
             if (!a["sections"].is_null())
             {
                 Json::object state    = ui.state().object_items();
@@ -579,11 +590,68 @@ void registerAppTools(McpServer& server, EngineApp& app)
                 ui.setState(state);
             }
             const bool visible = app.scene() && app.scene()->imguiVisible() && app.setup().render.imgui;
-            respond(ToolResult::Text(Json(Json::object{{"tab", ui.tabName(ui.selected())},
-                                                       {"tabs", tabs},
-                                                       {"visible", visible},
-                                                       {"sections", ui.state()["sections"]}})
-                                         .dump()));
+            Json::object answer{{"tab", ui.tabName(ui.selected())},
+                                {"tabs", tabs},
+                                {"visible", visible},
+                                {"sections", ui.state()["sections"]}};
+            if (app.inspector().selected().valid()) answer["entity"] = WorldApi::entityJson(app.inspector().selected());
+            respond(ToolResult::Text(Json(answer).dump()));
+        });
+
+    server.addTool(
+        "freeze_profile",
+        "The Performance tab's freeze (S19d): freeze true freezes the tab's numbers and graph now, false makes them "
+        "live (and disarms the spike detection). on_spike arms (true) or disarms the freeze on a spike: after a frame "
+        "longer than the threshold the tab freezes once (0.5 s later, with the frame's GPU times) and keeps the "
+        "frame's report. spike_ms sets a fixed threshold (0 = automatic: max(spike_factor x the median, the median + "
+        "2 ms) of the last 3 s), spike_factor the automatic factor (1.2..10), include_tool_frames whether a frame "
+        "whose MCP poll ran a tool longer than the threshold counts (default false: a connected agent's blocking "
+        "calls are no spikes). Without arguments it only reads. Returns frozen, reason (manual / spike), armed, "
+        "waiting (a spike recorded, not frozen yet), the settings, threshold_ms and, after a spike, spike "
+        "(interval_ms, "
+        "work_ms, the frame scopes of its loop, the steps it ran with their scopes, the GPU sections, the MCP calls "
+        "started in its poll, the log lines written during it). Changes only the UI's view: the profiles, get_profile "
+        "and measure_performance stay live. Without a device nothing is counted, so nothing triggers.",
+        schema({{"freeze", McpServer::BooleanProperty("true: freeze now; false: live (and disarm)")},
+                {"on_spike", McpServer::BooleanProperty("Arm or disarm the freeze on a spike")},
+                {"spike_ms", McpServer::NumberProperty("A fixed spike threshold in ms (0 = automatic; <= 10000)")},
+                {"spike_factor", McpServer::NumberProperty("The automatic threshold's factor (1.2..10)")},
+                {"include_tool_frames",
+                 McpServer::BooleanProperty("Frames with a long tool call count as spikes (default false)")}}),
+        [&app](const Json& a, McpServer::Respond respond)
+        {
+            if (unknownArgument(a, {"freeze", "on_spike", "spike_ms", "spike_factor", "include_tool_frames"}, respond))
+                return;
+            // Everything is checked before anything changes
+            for (const char* b : {"freeze", "on_spike", "include_tool_frames"})
+                if (!a[b].is_null() && !a[b].is_bool())
+                    return respond(ToolResult::Error(std::string(b) + ": true or false"));
+            const Json& ms = a["spike_ms"];
+            if (!ms.is_null() && (!ms.is_number() || !(ms.number_value() >= 0) || !(ms.number_value() <= 10000)))
+                return respond(ToolResult::Error("spike_ms: a number in [0, 10000] (0 = automatic)"));
+            const Json& factor = a["spike_factor"];
+            if (!factor.is_null() &&
+                (!factor.is_number() || !(factor.number_value() >= 1.2) || !(factor.number_value() <= 10)))
+                return respond(ToolResult::Error("spike_factor: a number in [1.2, 10]"));
+            ProfileFreeze& f = app.profileFreeze();
+            if (ms.is_number()) f.settings.spikeMs = ms.number_value();
+            if (factor.is_number()) f.settings.spikeFactor = factor.number_value();
+            if (a["include_tool_frames"].is_bool())
+                f.settings.includeToolFrames = a["include_tool_frames"].bool_value();
+            if (a["freeze"].is_bool())
+            {
+                if (a["freeze"].bool_value())
+                    app.freezeProfile(false);
+                else
+                    app.unfreezeProfile();
+            }
+            if (a["on_spike"].is_bool())
+            {
+                // Arming starts from the live view (a frozen view would hide the spike's freeze)
+                if (a["on_spike"].bool_value() && app.profileFrozen()) app.unfreezeProfile();
+                f.arm(a["on_spike"].bool_value());
+            }
+            respond(ToolResult::Text(app.profileFreezeJson().dump()));
         });
 
     server.addTool(
@@ -767,18 +835,23 @@ void registerAppTools(McpServer& server, EngineApp& app)
         "(0 looks along -z, 90 along +x; within +-3600) and pitch_deg (-90..90, positive looks up); missing values "
         "stay. Takes the camera from the game (camera "
         "hold: games that drive the camera stop doing so) until release: true (alone). While held, relative moves of "
-        "the input (keys, set_input) use this camera's heading. The field of view is a game setting. Returns the "
-        "camera. space: the space the camera views (default: the current one; describe_world lists them). Changes the "
+        "the input (keys, set_input) use this camera's heading. hold: false places the camera without the hold (an "
+        "existing hold is released first): the free camera or the game keeps driving it from there (the debug UI's "
+        "jumps). The field of view is a game setting. Returns the camera. space: the space the camera views (default: "
+        "the current one; describe_world lists them). Changes the "
         "camera.",
         schema({{"space", McpServer::IntegerProperty("The space of the camera (default: the current one)")},
                 {"position", McpServer::Vec3Property("Camera position [x, y, z] in meters")},
                 {"look_at", McpServer::Vec3Property("Point to look at [x, y, z]")},
                 {"yaw_deg", McpServer::NumberProperty("Heading in degrees, 0 = -z, 90 = +x")},
                 {"pitch_deg", McpServer::NumberProperty("Pitch in degrees, positive looks up")},
+                {"hold", McpServer::BooleanProperty("Take the camera hold (default true; false: the free camera or the "
+                                                    "game keeps control after the jump)")},
                 {"release", McpServer::BooleanProperty("Give the camera back to the game (no other argument)")}}),
         [&app](const Json& args, McpServer::Respond respond)
         {
-            if (unknownArgument(args, {"space", "position", "look_at", "yaw_deg", "pitch_deg", "release"}, respond))
+            if (unknownArgument(args, {"space", "position", "look_at", "yaw_deg", "pitch_deg", "hold", "release"},
+                                respond))
                 return;
             if (!args["release"].is_null())
             {
@@ -818,7 +891,15 @@ void registerAppTools(McpServer& server, EngineApp& app)
                 yawPitchFromDirection(dir, y0, p0);
                 dir = directionFromYawPitch(hasYaw ? yaw : y0, hasPitch ? pitch : p0);
             }
-            lookFrom(app, pos, dir, space);
+            bool hold = true;
+            if (!args["hold"].is_null())
+            {
+                if (!args["hold"].is_bool()) return respond(ToolResult::Error("hold: true or false"));
+                hold = args["hold"].bool_value();
+            }
+            // Released before the camera is placed: the game's reset on the release edge does not undo the jump
+            if (!hold) app.releaseCamera();
+            lookFrom(app, pos, dir, space, hold);
             respond(ToolResult::Text(cameraJson(app).dump()));
         });
 

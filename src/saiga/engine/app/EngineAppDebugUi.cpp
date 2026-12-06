@@ -8,13 +8,18 @@
 // bar's summary and the MCP call log
 
 #include "saiga/core/imgui/imgui.h"
+#include "saiga/engine/app/CameraCommand.h"
 #include "saiga/engine/app/DebugUiStyle.h"
 #include "saiga/engine/app/EngineApp.h"
+#include "saiga/engine/app/EntityInspector.h"
 #include "saiga/engine/app/LightingTab.h"
+#include "saiga/engine/core/Log.h"
 #include "saiga/engine/streaming/ChunkResidency.h"
 #include "saiga/engine/streaming/SimulationSet.h"
+#include "saiga/engine/sync/ExtractSystem.h"
 #include "saiga/engine/sync/VulkanRenderSink.h"
 #include "saiga/engine/terrain/TerrainSystem.h"
+#include "saiga/engine/tools/ScenarioList.h"
 #include "saiga/vulkan/scene/DebugLines.h"
 #include "saiga/vulkan/scene/RenderScene.h"
 #include "saiga/vulkan/window/Window.h"
@@ -61,8 +66,9 @@ struct GraphLine
 // long frame stays visible) on a scale that shows the refresh; below it a strip of the CPU busy time (area) and the
 // GPU busy time (line) scaled to them, so their size shows also when they are tiny against the refresh. Reference
 // lines with their labels in a gutter on the right; intervals above the scale are clipped and marked red at the top.
+// markTime >= 0: a vertical line at that frame (the spike of a freeze, S19d)
 void frameGraph(const FrameStatistics& fs, double span, float frameScale, const std::vector<GraphLine>& lines,
-                float busyScale, float budgetMs, float height)
+                float busyScale, float budgetMs, float height, double markTime = -1)
 {
     const float gutter = 62;
     const float width  = std::max(ImGui::GetContentRegionAvail().x, 140.0f);
@@ -162,6 +168,15 @@ void frameGraph(const FrameStatistics& fs, double span, float frameScale, const 
                  if (ly > p0.y + 3 * lineH) dl->AddText(ImVec2(p1.x + 4, ly - lineH / 2), kRefColor, "budget");
              }
          });
+    // The spike's frame (S19d): a vertical line over both plots, its label on the side with room (not over the legend)
+    if (markTime >= 0 && markTime > from)
+    {
+        const float x  = origin.x + float(column(markTime)) + 0.5f;
+        const float tw = ImGui::CalcTextSize("spike").x;
+        dl->AddLine(ImVec2(x, origin.y), ImVec2(x, busyTop + busyH), kWarnColor, 2.0f);
+        const float tx = x + 4 + tw <= origin.x + plotW ? x + 4 : x - 4 - tw;
+        dl->AddText(ImVec2(tx, origin.y + 2), kWarnColor, "spike");
+    }
     // The frame plot's scale and legend at the top of its gutter (the reference lines below them)
     char text[96];
     std::snprintf(text, sizeof(text), "%.3g ms", frameScale);
@@ -196,6 +211,8 @@ void EngineApp::checkStatisticsReset()
 
 void EngineApp::clearFrameStatistics()
 {
+    // S19d: a reset between a spike's detection and the freeze makes its report partial
+    freezeDetector.onProfileReset();
     frameStats.clear();
     renderedFrameTimes.clear();
     sessionPeriodMs       = 0;
@@ -337,9 +354,9 @@ void EngineApp::perfSummary()
 {
     // The headline: what limits the frame rate as a short tag (the sentence in its tooltip), fps and stutter, the CPU's
     // and the GPU's busy time against the frame (of the refresh with vsync)
-    const FrameStatistics::Summary& sum = shownStatistics.summary;
+    const FrameStatistics::Summary& sum = shown().summary;
     const bool vsync                    = renderScene && renderScene->vsync();
-    const Verdict& verdict              = shownVerdict;
+    const Verdict& verdict              = verdictShown();
     const double period                 = verdict.period;
     char text[160];
     coloredText(verdict.warn ? kWarnColor : kWhite, verdict.tag.c_str());
@@ -442,7 +459,7 @@ void EngineApp::perfSummary()
 
 void EngineApp::perfTable()
 {
-    const FrameStatistics::Summary& sum = shownStatistics.summary;
+    const FrameStatistics::Summary& sum = shown().summary;
     const bool vsync                    = renderScene && renderScene->vsync();
     char text[400];
     // ------------------------------------------------------------------------------------ The table
@@ -491,21 +508,23 @@ void EngineApp::perfGraph(float height)
 {
     // Every frame of the window: the frame intervals above, the busy times below (own scale); the legend and the
     // reference lines in the gutter on the right, the scales on the time axis (nothing over the data)
-    const FrameStatistics::Summary& sum = shownStatistics.summary;
+    const FrameStatistics::Summary& sum = shown().summary;
     const bool vsync                    = renderScene && renderScene->vsync();
-    const double period                 = shownVerdict.period;
+    const double period                 = verdictShown().period;
     const float frameScale              = float(std::max(2.2 * period, sum.interval.p99 * 1.2));
     std::vector<GraphLine> lines        = {{float(period), kRefColor, vsync ? "refresh" : "median"}};
     if (vsync) lines.push_back({float(2 * period), kWarnColor, "missed"});
     const float busyScale = float(std::max({sum.work.p99, sum.gpu.p99, 0.05}) * 1.5);
-    frameGraph(frameStats, shownStatistics.graphSpan, frameScale, lines, busyScale, float(period), height);
+    // The spike of a freeze on a spike: marked
+    const double mark = snapshot && snapshot->spike && freezeDetector.spike() ? freezeDetector.spike()->time : -1.0;
+    frameGraph(shownFrames(), shown().graphSpan, frameScale, lines, busyScale, float(period), height, mark);
 }
 
 void EngineApp::perfSimulation()
 {
     // The world step: its time, then the systems sorted by their mean time (where a slow system shows), the counters
-    const FrameStatistics::Summary& sum = shownStatistics.summary;
-    const json11::Json& report          = shownStatistics.stepReport;
+    const FrameStatistics::Summary& sum = shown().summary;
+    const json11::Json& report          = shown().stepReport;
     if (report.is_null())
     {
         ImGui::TextDisabled("no world steps in the window (paused)");
@@ -568,6 +587,8 @@ void EngineApp::perfSimulation()
 
 void EngineApp::ensureShownStatistics()
 {
+    // Frozen (S19d): the snapshot is shown, the live numbers are not refreshed
+    if (snapshot) return;
     if (!shownStatistics.valid || std::chrono::steady_clock::now() - shownStatistics.at >=
                                       std::chrono::duration<double>(kStatisticsRefreshSeconds))
         refreshShownStatistics();
@@ -586,21 +607,31 @@ void EngineApp::perfGpu()
     ImGui::TableSetupColumn("median ms", ImGuiTableColumnFlags_WidthStretch, 1.0f);
     ImGui::TableSetupColumn("p95 ms", ImGuiTableColumnFlags_WidthStretch, 1.0f);
     DebugUiStyle::headerRow({"GPU section", "median ms", "p95 ms"});
+    // Frozen: the snapshot's rows
+    for (const GpuRow& r : snapshot ? snapshot->gpu : gpuRows())
+    {
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        coloredText(r.frame ? kGpuColor : ImGui::GetColorU32(ImGuiCol_Text), r.frame ? "GPU frame" : r.name.c_str());
+        cellRight(msText(r.p50).c_str());
+        cellRight(msText(r.p95).c_str());
+    }
+    ImGui::EndTable();
+}
+
+std::vector<EngineApp::GpuRow> EngineApp::gpuRows() const
+{
+    std::vector<GpuRow> rows;
+    if (!renderScene) return rows;
     const int samples = 120;
     std::vector<int> ids{scopeGpuFrame};
     ids.insert(ids.end(), scopeGpuSections.begin(), scopeGpuSections.end());
     for (int id : ids)
     {
         const Profiler::Stats st = gpuProfiler.scopeStats(id, samples);
-        ImGui::TableNextRow();
-        ImGui::TableNextColumn();
-        const std::string& name = gpuScopeNames[size_t(id)];
-        coloredText(id == scopeGpuFrame ? kGpuColor : ImGui::GetColorU32(ImGuiCol_Text),
-                    id == scopeGpuFrame ? "GPU frame" : name.c_str());
-        cellRight(msText(st.p50).c_str());
-        cellRight(msText(st.p95).c_str());
+        rows.push_back(GpuRow{gpuScopeNames[size_t(id)], st.p50, st.p95, id == scopeGpuFrame});
     }
-    ImGui::EndTable();
+    return rows;
 }
 
 void EngineApp::performanceTab()
@@ -620,8 +651,8 @@ void EngineApp::performanceTab()
         const float reserve = float(sections + 2) * ImGui::GetFrameHeightWithSpacing();
         perfGraph(std::clamp(ImGui::GetContentRegionAvail().y - reserve, 9 * em, 18 * em));
     }
-    // The window, copy and reset in one line under the graph (wrapped when the panel is narrow)
-    const FrameStatistics::Summary& sum = shownStatistics.summary;
+    // The window, copy and reset in one line under the graph (wrapped when the panel is narrow); S19d: the freeze
+    const FrameStatistics::Summary& sum = shown().summary;
     auto sameLineIfFits                 = [](const char* next)
     {
         const float w = ImGui::CalcTextSize(next).x + 2 * ImGui::GetStyle().FramePadding.x;
@@ -632,22 +663,34 @@ void EngineApp::performanceTab()
     ImGui::SameLine();
     ImGui::SetNextItemWidth(4.5f * ImGui::GetFontSize());
     const char* windows[] = {"3 s", "10 s", "30 s"};
+    // Disabled while frozen: the step report of another window cannot be recomputed from the copy
+    ImGui::BeginDisabled(profileFrozen());
     if (ImGui::Combo("##window", &statisticsWindowIndex, windows, 3)) shownStatistics.valid = false;
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("The time window of the numbers and the graph (now %.1f s, %d frames)", sum.seconds,
-                          sum.interval.samples);
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("The time window of the numbers and the graph (now %.1f s, %d frames)%s", sum.seconds,
+                          sum.interval.samples, profileFrozen() ? "\nFixed while frozen" : "");
     sameLineIfFits("reset");
     if (ImGui::SmallButton("reset")) clearFrameStatistics();
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Starts the statistics anew");
     sameLineIfFits("copy JSON");
     if (ImGui::SmallButton("copy JSON"))
     {
-        const ApiResult r = worldApi->call("get_profile", json11::Json::object{});
-        ImGui::SetClipboardText((r.ok ? McpServer::FormatJson(r.value, true) : r.error).c_str());
+        if (snapshot)
+            ImGui::SetClipboardText(McpServer::FormatJson(snapshot->profile, true).c_str());
+        else
+        {
+            const ApiResult r = worldApi->call("get_profile", json11::Json::object{});
+            ImGui::SetClipboardText((r.ok ? McpServer::FormatJson(r.value, true) : r.error).c_str());
+        }
     }
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Copies the get_profile answer (step, frame and GPU profiles) to the clipboard");
+        ImGui::SetTooltip("Copies the get_profile answer (step, frame and GPU profiles) to the clipboard%s",
+                          profileFrozen() ? "\n(frozen: the answer at the freeze)" : "");
+    freezeControls();
 
+    // The spike frame's report (open when there is one)
+    if (freezeDetector.spike() && ui->section("performance/Spike", "Spike frame", true)) perfSpike();
     if (ui->section("performance/Frame times", "Frame timings", false)) perfTable();
     if (ui->section("performance/Simulation", "World step (systems)", false)) perfSimulation();
     // The engine's GPU sections only when no game section breaks the GPU down itself (the world prototype does)
@@ -664,10 +707,10 @@ void EngineApp::barSummary(float width)
     // The bar's line (replaces PR #66's overlay): fps, frame, CPU and GPU busy, step; warnings; dropped from the right
     // when the bar is narrow (fps and the warnings stay)
     ensureShownStatistics();
-    const FrameStatistics::Summary& sum   = shownStatistics.summary;
+    const FrameStatistics::Summary& sum   = shown().summary;
     const bool vsync                      = renderScene && renderScene->vsync();
     const FrameStatistics::Series& frames = vsync && sum.shown.samples > 0 ? sum.shown : sum.interval;
-    const double stepMs                   = shownStatistics.stepMs;
+    const double stepMs                   = shown().stepMs;
     struct Item
     {
         std::string text;
@@ -694,7 +737,7 @@ void EngineApp::barSummary(float width)
         std::snprintf(text, sizeof(text), "%s %.1f/s", vsync ? "missed" : "long", stutters / sum.seconds);
         items.push_back({text, kWarnColor, 0});
     }
-    if (shownStatistics.droppedSteps) items.push_back({"dropped steps", kWarnColor, 0});
+    if (shown().droppedSteps) items.push_back({"dropped steps", kWarnColor, 0});
     double runningFor     = 0;
     const std::string mcp = callLog ? callLog->longestRunning(&runningFor) : std::string();
     if (!mcp.empty() && runningFor > McpCallLog::kRunningSeconds)
@@ -716,14 +759,34 @@ void EngineApp::barSummary(float width)
     };
     // The pause button before the numbers, in every tab (the user's request after the S36 demo; before, only a PAUSED
     // button while paused): "pause" while running, the red "PAUSED (Pause)" while paused (a click resumes)
-    const bool paused   = gameWorld->isPaused();
-    const char* pausedL = paused ? "PAUSED (Pause)" : "pause";
-    const float pausedW = ImGui::CalcTextSize(pausedL).x + 2 * ImGui::GetStyle().FramePadding.x + gap;
-    for (int drop = 4; drop >= 1 && total() + pausedW > width; --drop)
+    const bool paused         = gameWorld->isPaused();
+    const char* pausedL       = paused ? "PAUSED (Pause)" : "pause";
+    const float pausedW       = ImGui::CalcTextSize(pausedL).x + 2 * ImGui::GetStyle().FramePadding.x + gap;
+    const float frozenReserve = profileFrozen() ? 6 * ImGui::GetFontSize() : 0.0f;
+    for (int drop = 4; drop >= 1 && total() + pausedW + frozenReserve > width; --drop)
         items.erase(std::remove_if(items.begin(), items.end(), [&](const Item& i) { return i.drop == drop; }),
                     items.end());
-    const float w = total() + pausedW;
+    // S19d: FROZEN (the Performance tab shows a snapshot); a click makes it live
+    const char* frozenL = "FROZEN";
+    const float frozenW =
+        profileFrozen() ? ImGui::CalcTextSize(frozenL).x + 2 * ImGui::GetStyle().FramePadding.x + gap : 0.0f;
+    const float w = total() + pausedW + frozenW;
     ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(width - w, 0.0f));
+    // The click unfreezes at the end of the bar: the tooltip and the summary below still read the snapshot (sum and
+    // frames may refer into it)
+    bool unfreezeClicked = false;
+    if (profileFrozen())
+    {
+        ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(150, 60, 50, 255));
+        if (ImGui::Button(frozenL)) unfreezeClicked = true;
+        ImGui::PopStyleColor();
+        if (ui) ui->markItem("bar/frozen");
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip(
+                "The Performance tab's numbers are frozen%s (the profiles keep recording): click for live",
+                snapshot->spike ? " on a spike" : "");
+        ImGui::SameLine(0, gap);
+    }
     if (paused) ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(150, 60, 50, 255));
     if (ImGui::Button(pausedL))
     {
@@ -749,8 +812,8 @@ void EngineApp::barSummary(float width)
     ImGui::EndGroup();
     if (ImGui::IsItemHovered())
     {
-        std::string tip = vsync && shownStatistics.periodMs > 0
-                              ? "vsync " + std::to_string(int(1000.0 / shownStatistics.periodMs + 0.5)) + " Hz\n"
+        std::string tip = vsync && shown().periodMs > 0
+                              ? "vsync " + std::to_string(int(1000.0 / shown().periodMs + 0.5)) + " Hz\n"
                               : std::string("no vsync\n");
         if (frames.lowValid)
         {
@@ -763,6 +826,7 @@ void EngineApp::barSummary(float width)
         ImGui::SetTooltip("%s", tip.c_str());
     }
     if (ImGui::IsItemClicked()) ui->select(DebugUi::kSummaryTab);
+    if (unfreezeClicked) unfreezeProfile();
 }
 
 void EngineApp::togglePause()
@@ -1132,16 +1196,75 @@ void EngineApp::engineTab()
     }
     if (ui->section("engine/Camera", "Camera and input", false))
     {
+        // S19d: the camera tools. The command is a plain set_camera console line (notes, chat, the console); paste
+        // and the inputs run set_camera through callLocal (logged, takes the hold like an agent's call)
+        auto setCamera = [this](const json11::Json& args)
+        {
+            cameraToolError.clear();
+            server->callLocal("set_camera", args,
+                              [this](McpServer::ToolResult r)
+                              {
+                                  if (r.isError && !r.content.empty())
+                                      cameraToolError = r.content[0]["text"].string_value();
+                              });
+        };
+        if (ImGui::SmallButton("copy camera")) ImGui::SetClipboardText(cameraCommand(view).c_str());
+        ui->markItem("engine/copy camera");
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip(
+                "Copies the view as a set_camera console line:\n%s\nRun it in the console, or paste it here, to "
+                "restore the view.\nset_camera has no roll: a rolled view (a chase camera) restores the position and "
+                "the forward direction only; at pitch +-90 the yaw is arbitrary",
+                cameraCommand(view).c_str());
+        ImGui::SameLine();
+        if (ImGui::SmallButton("copy JSON##camera")) ImGui::SetClipboardText(cameraArguments(view).dump().c_str());
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Copies the set_camera arguments as JSON");
+        ImGui::SameLine();
+        if (ImGui::SmallButton("paste camera"))
+        {
+            json11::Json args;
+            const char* clip = ImGui::GetClipboardText();
+            if (parseCameraCommand(clip ? clip : "", args, cameraToolError)) setCamera(args);
+        }
+        ui->markItem("engine/paste camera");
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Runs the set_camera line (or JSON) on the clipboard; takes the camera hold");
+        if (cameraHeld)
+        {
+            ImGui::SameLine();
+            if (ImGui::SmallButton("release")) setCamera(json11::Json::object{{"release", true}});
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Gives the camera back to the game (set_camera release=true)");
+        }
+        if (!cameraToolError.empty()) coloredText(DebugUiStyle::kError, cameraToolError.c_str());
         if (DebugUiStyle::beginProperties("##camera"))
         {
-            const Vec3 fwd = view.rotation * Vec3(0, 0, -1);
+            double yaw = 0, pitch = 0;
+            yawPitchFromDirection(view.rotation * Vec3(0, 0, -1), yaw, pitch);
+            // The inputs: a committed value runs set_camera; the buffer is kept while a widget is active
             DebugUiStyle::property("position");
-            ImGui::Text("%.2f  %.2f  %.2f", view.position.x(), view.position.y(), view.position.z());
-            DebugUiStyle::property("yaw / pitch");
-            ImGui::Text("%.1f / %.1f deg", std::atan2(-fwd.x(), -fwd.z()) * 180 / 3.14159265358979323846,
-                        std::asin(std::clamp(fwd.y(), -1.0, 1.0)) * 180 / 3.14159265358979323846);
+            ImGui::SetNextItemWidth(-1);
+            if (!cameraPositionActive)
+                for (int i = 0; i < 3; ++i) cameraPositionBuffer[size_t(i)] = view.position(i);
+            ImGui::InputScalarN("##camera position", ImGuiDataType_Double, cameraPositionBuffer.data(), 3, nullptr,
+                                nullptr, "%.3f");
+            cameraPositionActive = ImGui::IsItemActive();
+            if (ImGui::IsItemDeactivatedAfterEdit())
+                setCamera(json11::Json::object{
+                    {"position",
+                     json11::Json::array{cameraPositionBuffer[0], cameraPositionBuffer[1], cameraPositionBuffer[2]}}});
+            DebugUiStyle::property("yaw / pitch (deg)");
+            ImGui::SetNextItemWidth(-1);
+            if (!cameraAnglesActive) cameraAnglesBuffer = {yaw, pitch};
+            ImGui::InputScalarN("##camera angles", ImGuiDataType_Double, cameraAnglesBuffer.data(), 2, nullptr, nullptr,
+                                "%.2f");
+            cameraAnglesActive = ImGui::IsItemActive();
+            if (ImGui::IsItemDeactivatedAfterEdit())
+                setCamera(json11::Json::object{{"yaw_deg", cameraAnglesBuffer[0]},
+                                               {"pitch_deg", std::clamp(cameraAnglesBuffer[1], -90.0, 90.0)}});
             DebugUiStyle::property("field of view");
             ImGui::Text("%.1f deg", view.fovy * 180 / 3.14159265358979323846);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("A game setting (read-only)");
             DebugUiStyle::property("held by a tool");
             ImGui::Text("%s", cameraHeld ? "yes (set_camera release=true)" : "no");
             DebugUiStyle::property("local player");
@@ -1156,6 +1279,245 @@ void EngineApp::engineTab()
             ImGui::Text("0x%x", inputMap.heldBits());
             DebugUiStyle::endProperties();
         }
+    }
+}
+
+// ---- S19d: profile freeze ------------------------------------------------------------------------------------------
+
+void EngineApp::freezeProfile(bool spike)
+{
+    // The newest live numbers, then the copy (the FrameStatistics deques once per freeze)
+    snapshot.reset();
+    refreshShownStatistics();
+    ProfileSnapshot s;
+    s.stats           = frameStats;
+    s.shown           = shownStatistics;
+    s.verdict         = shownVerdict;
+    s.gpu             = gpuRows();
+    const ApiResult r = worldApi->call("get_profile", json11::Json::object{});
+    s.profile         = r.ok ? r.value : json11::Json(r.error);
+    s.spike           = spike && freezeDetector.spike().has_value();
+    snapshot          = std::move(s);
+    if (snapshot->spike)
+    {
+        // One app line per freeze on a spike: the interval and the top-level scopes
+        const ProfileFreeze::Spike& sp = *freezeDetector.spike();
+        std::string scopes;
+        for (const auto& sc : sp.report["frame"]["scopes"].array_items())
+        {
+            const std::string& path = sc["scope"].string_value();
+            if (path.rfind("frame/", 0) != 0 || path.find('/', 6) != std::string::npos) continue;
+            char text[96];
+            std::snprintf(text, sizeof(text), "%s%s %.2f ms", scopes.empty() ? "" : ", ", path.c_str() + 6,
+                          sc["avg"].number_value());
+            scopes += text;
+        }
+        SAIGA_LOG("app", "profile frozen on a spike: frame interval %.2f ms (threshold %.2f ms; %s)", sp.intervalMs,
+                  sp.thresholdMs, scopes.empty() ? "no frame scopes" : scopes.c_str());
+    }
+}
+
+void EngineApp::unfreezeProfile()
+{
+    snapshot.reset();
+    freezeDetector.arm(false);
+    shownStatistics.valid = false;
+}
+
+json11::Json EngineApp::profileFreezeJson() const
+{
+    const ProfileFreeze::Settings& st = freezeDetector.settings;
+    json11::Json::object o{
+        {"frozen", profileFrozen()},
+        {"reason", profileFrozen() ? json11::Json(snapshot->spike ? "spike" : "manual") : json11::Json()},
+        {"armed", freezeDetector.armed()},
+        {"waiting", freezeDetector.waiting()},
+        {"settings", json11::Json::object{{"spike_ms", st.spikeMs},
+                                          {"spike_factor", st.spikeFactor},
+                                          {"after_seconds", st.afterSeconds},
+                                          {"min_frames", st.minFrames},
+                                          {"include_tool_frames", st.includeToolFrames}}},
+        {"threshold_ms", freezeDetector.threshold()}};
+    if (const auto& sp = freezeDetector.spike())
+    {
+        json11::Json::object spike = sp->report.object_items();
+        spike["interval_ms"]       = sp->intervalMs;
+        spike["work_ms"]           = sp->workMs;
+        spike["threshold_ms"]      = sp->thresholdMs;
+        spike["time"]              = sp->time;
+        spike["steps_ran"]         = sp->context.steps;
+        o["spike"]                 = spike;
+    }
+    return o;
+}
+
+void EngineApp::freezeControls()
+{
+    // freeze / live, freeze on spike, the threshold (in the toolbar line of window, reset and copy JSON)
+    auto sameLineIfFits = [](float w)
+    {
+        if (ImGui::GetContentRegionAvail().x > w + ImGui::GetStyle().ItemSpacing.x) ImGui::SameLine();
+    };
+    const float em = ImGui::GetFontSize();
+    sameLineIfFits(4 * em);
+    if (profileFrozen())
+    {
+        ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(150, 60, 50, 255));
+        if (ImGui::SmallButton("live")) unfreezeProfile();
+        ImGui::PopStyleColor();
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Back to the live numbers (also the bar's FROZEN)");
+    }
+    else
+    {
+        if (ImGui::SmallButton("freeze")) freezeProfile(false);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip(
+                "Stops the numbers and the graph on this moment (the profiles keep recording;\n"
+                "get_profile and measure_performance stay live)");
+    }
+    ui->markItem("performance/freeze");
+    sameLineIfFits(14 * em);
+    bool armed = freezeDetector.armed();
+    if (ImGui::Checkbox("freeze on spike", &armed))
+    {
+        if (armed && profileFrozen()) unfreezeProfile();
+        freezeDetector.arm(armed);
+    }
+    ui->markItem("performance/freeze on spike");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip(
+            "Freezes once after a long frame (%.1f s later, with its GPU times) and shows the frame's report.\n"
+            "A frame whose MCP poll ran a tool longer than the threshold is no spike (freeze_profile "
+            "include_tool_frames).%s",
+            freezeDetector.settings.afterSeconds, freezeDetector.waiting() ? "\nSpike recorded: freezing soon" : "");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(6 * em);
+    double ms = freezeDetector.settings.spikeMs;
+    char autoFormat[48];
+    std::snprintf(autoFormat, sizeof(autoFormat), "auto %.0f ms", freezeDetector.threshold());
+    if (ImGui::DragScalar("##spike ms", ImGuiDataType_Double, &ms, 0.1f, nullptr, nullptr,
+                          ms > 0 ? "%.1f ms" : (freezeDetector.threshold() > 0 ? autoFormat : "auto")))
+        freezeDetector.settings.spikeMs = std::clamp(ms, 0.0, 10000.0);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip(
+            "The spike threshold: 0 = automatic, max(%.1f x the median, the median + 2 ms) of the last 3 s",
+            freezeDetector.settings.spikeFactor);
+}
+
+void EngineApp::perfSpike()
+{
+    const ProfileFreeze::Spike& sp = *freezeDetector.spike();
+    const json11::Json& r          = sp.report;
+    if (DebugUiStyle::beginProperties("##spike"))
+    {
+        DebugUiStyle::property("frame interval");
+        coloredText(kWarnColor, (msText(sp.intervalMs) + " ms").c_str());
+        ImGui::SameLine();
+        ImGui::TextDisabled("(threshold %s ms)", msText(sp.thresholdMs).c_str());
+        DebugUiStyle::property("CPU work / wait");
+        ImGui::Text("%s ms / %s ms", msText(sp.workMs).c_str(),
+                    msText(std::max(sp.intervalMs - sp.workMs, 0.0)).c_str());
+        DebugUiStyle::property("steps");
+        ImGui::Text("%d", sp.context.steps);
+        if (sp.partial || r["partial"].bool_value())
+        {
+            DebugUiStyle::property("report");
+            coloredText(kWarnColor, "partial (a profile reset, or samples already gone)");
+        }
+        DebugUiStyle::endProperties();
+    }
+    if (freezeDetector.waiting()) ImGui::TextDisabled("spike recorded: freezing soon");
+    // The frame scopes of its loop
+    auto scopeTable = [&](const char* id, const json11::Json& report, bool perStep)
+    {
+        if (!ImGui::BeginTable(id, perStep ? 3 : 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) return;
+        ImGui::TableSetupColumn("scope", ImGuiTableColumnFlags_WidthStretch, 2.4f);
+        ImGui::TableSetupColumn("ms", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        if (perStep) ImGui::TableSetupColumn("max", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        if (perStep)
+            DebugUiStyle::headerRow({"scope", "avg ms / step", "max ms"});
+        else
+            DebugUiStyle::headerRow({"scope", "ms"});
+        for (const auto& sc : report["scopes"].array_items())
+        {
+            const double avg = sc["avg"].number_value();
+            if (avg < 0.005 && perStep) continue;
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(sc["scope"].string_value().c_str());
+            cellRight(msText(avg).c_str());
+            if (perStep) cellRight(msText(sc["max"].number_value()).c_str());
+        }
+        ImGui::EndTable();
+    };
+    if (ui->subSection("performance/Spike: frame scopes", "Frame scopes", true))
+    {
+        if (r["frame"].is_null())
+            ImGui::TextDisabled("not kept");
+        else
+            scopeTable("##spike frame", r["frame"], false);
+    }
+    if (ui->subSection("performance/Spike: steps", "Steps", false))
+    {
+        if (r["steps"].is_null())
+            ImGui::TextDisabled("%s", sp.context.steps > 0 ? "not kept" : "the frame ran no step");
+        else
+            scopeTable("##spike steps", r["steps"], true);
+    }
+    if (ui->subSection("performance/Spike: gpu", "GPU sections", false))
+    {
+        if (r["gpu"].is_null())
+            ImGui::TextDisabled("%s", sp.context.renderFrame == 0 ? "not rendered" : "not arrived");
+        else
+            for (const auto& g : r["gpu"].array_items())
+                ImGui::Text("%s  %s ms", g["section"].string_value().c_str(), msText(g["ms"].number_value()).c_str());
+    }
+    if (ui->subSection("performance/Spike: mcp", "MCP calls", false))
+    {
+        if (r["mcp"].array_items().empty()) ImGui::TextDisabled("none in its poll");
+        for (const auto& c : r["mcp"].array_items())
+            ImGui::Text("%s%s  %s", c["local"].bool_value() ? "(console) " : "", c["tool"].string_value().c_str(),
+                        c["answered"].bool_value() ? (msText(c["ms"].number_value()) + " ms").c_str() : "running");
+    }
+    if (ui->subSection("performance/Spike: log", "Log lines", false))
+    {
+        if (r["log"].array_items().empty()) ImGui::TextDisabled("none");
+        for (const auto& l : r["log"].array_items())
+            ImGui::TextWrapped("[%s] %s", l["category"].string_value().c_str(), l["message"].string_value().c_str());
+        if (r["log_more"].int_value() > 0) ImGui::TextDisabled("%d more", r["log_more"].int_value());
+    }
+    ui->endSubSection();
+}
+
+// ---- S19d: the inspector's highlight
+// ---------------------------------------------------------------------------------
+
+void EngineApp::drawSelectionHighlight()
+{
+    if (!renderScene || !inspectorPtr || !inspectorPtr->highlight || !ui->enabled() ||
+        !ui->isSelected(DebugTab::Entities))
+        return;
+    const Entity e = inspectorPtr->selected();
+    World& w       = *gameWorld;
+    if (!e.valid() || !w.alive(e)) return;
+    // The interpolated render pose when the entity renders, else its Transform
+    WorldPose pose;
+    if (!w.extract().interpolatedPose(e, w.alpha(), pose))
+    {
+        const Transform& t = w.read<Transform>(e);
+        pose.space         = t.space();
+        pose.position      = t.position();
+        pose.rotation      = t.rotation();
+    }
+    if (pose.space != view.space) return;
+    const double size    = std::max(0.02 * (pose.position - view.position).norm(), 0.05);
+    const vec3 colors[3] = {vec3(1, 0.25f, 0.25f), vec3(0.3f, 1, 0.3f), vec3(0.3f, 0.5f, 1)};
+    for (int i = 0; i < 3; ++i)
+    {
+        Vec3 axis = Vec3::Zero();
+        axis(i)   = 1;
+        axis      = pose.rotation * axis;
+        renderScene->debugLines().addLine(pose.position - axis * size, pose.position + axis * size, colors[i]);
     }
 }
 
@@ -1179,6 +1541,71 @@ void EngineApp::setupDebugUi()
     ui->setTabContent(DebugTab::Engine, [this]() { engineTab(); });
     lightingTab = std::make_unique<LightingTab>(*this);
     ui->setTabContent(DebugTab::Lighting, [this]() { lightingTab->draw(); });
+    // S19d: the Entities tab (the inspector on the tools' WorldApi; edits between steps, "look at" as a console call)
+    inspectorPtr = std::make_unique<EntityInspector>(
+        *worldApi, [this](std::function<void()> fn) { queueBetweenSteps(std::move(fn)); });
+    inspectorPtr->setDebugUi(ui.get());
+    // A game that drives the camera itself (it resets it on the release edge) overwrites an unheld jump in its next
+    // beforeRender: there the jump takes the hold (the Engine tab's release gives it back)
+    inspectorPtr->jumpHolds = bool(appSetup.onCameraReleased);
+    inspectorPtr->setToolCaller([this](const std::string& tool, const json11::Json& args)
+                                { server->callLocal(tool, args, [](McpServer::ToolResult) {}); });
+    ui->setTabContent(DebugTab::Entities, [this]() { inspectorPtr->draw(view); });
+    ui->setTabDefaultWidth(DebugTab::Entities, kEntitiesPanelEm);
+    // S19d: the console's value completion by (tool, argument): world names from the registries and API reads
+    ui->console().setValueCompleter(
+        [this](const std::string& tool, const std::string& argument, const json11::Json& given)
+        {
+            std::vector<std::string> out;
+            auto names = [&](const json11::Json& list, const char* key = "name")
+            {
+                for (const auto& x : list.array_items()) out.push_back(x[key].string_value());
+            };
+            const bool wantsComponent = argument == "component" || argument == "components" ||
+                                        (argument == "include" && tool == "list_entities");
+            if (wantsComponent || argument == "class" || argument == "event" ||
+                (argument == "type" && tool == "get_data") || (argument == "name" && tool == "get_data"))
+            {
+                const ApiResult d = worldApi->call("describe_world", json11::Json::object{});
+                if (!d.ok) return out;
+                if (wantsComponent) names(d.value["components"]);
+                if (argument == "class") names(d.value["classes"]);
+                if (argument == "event") names(d.value["events"]);
+                if (argument == "type") names(d.value["data_types"]);
+                if (argument == "name")
+                    for (const auto& t : d.value["data_types"].array_items())
+                        if (given["type"].is_null() || t["name"] == given["type"])
+                            for (const auto& e : t["entries"].array_items()) out.push_back(e.string_value());
+            }
+            else if (argument == "entity")
+            {
+                if (inspectorPtr->selected().valid())
+                    out.push_back(std::to_string(inspectorPtr->selected().index) + ":" +
+                                  std::to_string(inspectorPtr->selected().generation));
+            }
+            else if (argument == "player")
+            {
+                const ApiResult r =
+                    worldApi->call("list_entities",
+                                   json11::Json::object{{"components", json11::Json::array{"Player"}}, {"limit", 100}});
+                if (r.ok)
+                    for (const auto& e : r.value["entities"].array_items())
+                        out.push_back(std::to_string(int64_t(e["entity"]["index"].number_value())) + ":" +
+                                      std::to_string(int64_t(e["entity"]["generation"].number_value())));
+            }
+            else if (argument == "name" && tool == "run_scenario")
+            {
+                ScenarioList list;
+                if (appSetup.scenarios) appSetup.scenarios(list);
+                for (const ScenarioList::Entry* e : list.match("")) out.push_back(e->name);
+            }
+            else if (argument == "name" && tool.find("snapshot") != std::string::npos)
+            {
+                const ApiResult r = worldApi->call("list_snapshots", json11::Json::object{});
+                if (r.ok) names(r.value["snapshots"]);
+            }
+            return out;
+        });
     ui->setSummary([this](float width) { barSummary(width); });
     ui->setPauseKey([this]() { togglePause(); });
 }

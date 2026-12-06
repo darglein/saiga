@@ -229,12 +229,16 @@ src/
                         interpolatedPose; tests/test_engine_extract.cpp); app/: EngineApp (the engine's frame loop:
                         window or headless, RenderScene and the World's VulkanRenderSink, the view camera
                         setViewCamera, the render hooks init/shutdown/beforeRender/gui, MCP,
-                        input map, frame/GPU profiles; S19c: the debug UI DebugUi with its tabs F1-F5 (S36: F5 the
-                        LightingTab; game tabs F6-F10), DebugConsole whose
+                        input map, frame/GPU profiles; S19c: the debug UI DebugUi with its tabs F1-F6 (S36: F5 the
+                        LightingTab; S19d: F6 Entities; game tabs F7-F10), DebugConsole whose
                         commands are the MCP tools, McpCallLog of every tool call, set_ui_tab; S21: LoadingScreen, the
                         load of a view space switch, EngineApp::spaceLoading), engineMain and the command line of engine
                         games, InputMap, the app tools (quit, app_status, set_input; screenshot, set_camera (S21: space)
-                        /move_camera with the camera hold, list_scenarios/run_scenario); S36: the app's
+                        /move_camera with the camera hold, list_scenarios/run_scenario); S19d: the debug UI tools: EntityInspector (the
+                        Entities tab F6, game tabs F7-F10: list_entities / inspect / set_component, undo), CameraCommand
+                        (copy / paste camera as a set_camera line), ProfileFreeze (the Performance tab's freeze and
+                        freeze on spike, the tool freeze_profile), the console's argument completion, set_ui_tab(entity),
+                        describe_world.structs; S36: the app's
                         EnvironmentSettings, LightingTools (get_lighting, set_time_of_day, set_weather, set_lighting;
                         S36a1b: set_lighting_debug, capture_lighting, probe_lighting, screenshot lighting_view /
                         overlays)
@@ -447,9 +451,9 @@ ctest -R test_core_ini --output-on-failure             # one test
     lavapipe; a new test case above 0.5 s needs a reason in its comment. Budget per binary, alone on lavapipe (24
     threads, a RelWithDebInfo build with Makefiles; all binaries: 207 s before the first pass, 89 s after it, now 54 s):
     `test_vulkan_world` 9.5 s (prototype scenes with terrain and trees; S36: their frames shade with the lighting's
-    `shadeSurface` and per-vertex light terms, ~1.5x lavapipe's frame cost of S19a's shaders), `test_engine_app` 8.5 s
+    `shadeSurface` and per-vertex light terms, ~1.5x lavapipe's frame cost of S19a's shaders), `test_engine_app` 8.8 s
     (75 tests; the MCP deadline tests wait ~3 s of real time; S24: the streaming app tests 0.6 s, an app whose complete
-    point and arrival generate the residency of a terrain space; measured 8.1-8.3 s alone after S26, 6.9 s before S24), `test_engine_terrain_render` 6 s (goldens at 512 x 512 in
+    point and arrival generate the residency of a terrain space; measured 8.1-8.3 s alone after S26, 6.9 s before S24; S19d: 8.8 s, +0.2 s for the inspector, camera and freeze tests, the sixth tab's render test at 2 frames per tab), `test_engine_terrain_render` 6 s (goldens at 512 x 512 in
     the S36 golden mode: cascades at 1024, the horizon map, ACES), `test_engine_content` 6 s (the test generator's
     pyramids and the committed hashes), `test_vulkan_scene` 5.5 s, `test_vulkan_terrain` 5 s, the S36 lighting
     binaries `test_vulkan_shadows` 4 s (39 tests: cascade and horizon maps rendered per test), `test_engine_lighting_tools`
@@ -653,7 +657,7 @@ day passes in 10 minutes from 6:00, `game_world` is at 10:00 frozen. Every engin
 `--day-length s` (S36: the world's `WorldTime`, an error for a game without `EnvironmentSetup::enabled`), e.g.
 `SAIGA_SCREENSHOT=/tmp/flight_sunset.png ./build/samples/games/game_flight --demo --time-of-day 19`, and `--exposure x`
 (a multiplier on top of the EV100); `SAIGA_DEBUG_TAB=5` opens the debug UI's Lighting tab (F1 Game, F2 Performance, F3 Engine, F4 Console,
-F5 Lighting; game tabs F6-F10). S36a2: the sun and moon cast shadows (cascades to `lighting.shadowDistance`, flight 2500
+F5 Lighting, F6 Entities; game tabs F7-F10). S36a2: the sun and moon cast shadows (cascades to `lighting.shadowDistance`, flight 2500
 m in `data/flight/environment.json`; the far terrain horizon map) in every engine game; the environment file's `lighting`
 key takes every `LightingParameters` field (e.g. `"sunShadows": false`), the Lighting tab's Cascades and Far terrain
 shadows sections and `set_lighting` change them at run time. S36b: local point and spot lights (`LightSource` entities,

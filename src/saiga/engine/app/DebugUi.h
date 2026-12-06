@@ -23,24 +23,26 @@ class McpServer;
 
 namespace Engine
 {
-// The engine's tabs (indices of DebugUi's tabs; game tabs follow from 5 on). Engine tabs F1-F5, game tabs F6-F10
+// The engine's tabs (indices of DebugUi's tabs; game tabs follow from 6 on). Engine tabs F1-F6, game tabs F7-F10
 enum class DebugTab : int
 {
     Game        = 0,
     Performance = 1,
     Engine      = 2,
     Console     = 3,
-    Lighting    = 4  // S36
+    Lighting    = 4,  // S36
+    Entities    = 5   // S19d: the entity inspector
 };
+constexpr int kEngineTabCount = 6;
 
 /**
  * The developer UI of the engine app (docs/engine_design.md §17.1; S19c): a one-line bar at the top of the screen with
- * the tabs (F1 Game, F2 Performance, F3 Engine, F4 Console, F5 Lighting, game tabs on F6..F10) and a performance
- * summary, and one panel docked at the right edge of the screen that shows the selected tab. The tabs are tabs, not
- * toggles: an F-key selects its tab, the selected tab's key changes nothing. F1 Game shows no panel (the game alone,
- * with its own GUI). The panel is never a floating window and cannot be moved: it is placed at the right edge every
- * frame from the display size; only its width can be dragged at its left edge. The grave key (`) selects the console
- * and focuses its command line.
+ * the tabs (F1 Game, F2 Performance, F3 Engine, F4 Console, F5 Lighting, F6 Entities, game tabs on F7..F10) and a
+ * performance summary, and one panel docked at the right edge of the screen that shows the selected tab. The tabs are
+ * tabs, not toggles: an F-key selects its tab, the selected tab's key changes nothing. F1 Game shows no panel (the game
+ * alone, with its own GUI). The panel is never a floating window and cannot be moved: it is placed at the right edge
+ * every frame from the display size; only its width can be dragged at its left edge. The grave key (`) selects the
+ * console and focuses its command line.
  *
  * The state (selected tab, panel width, open sections, the console's filters and history) is not kept between runs
  * (S36: the user's choice; a saved file kept outdated defaults, e.g. every section open). Exists in every app mode
@@ -70,14 +72,17 @@ class SAIGA_ENGINE_API DebugUi
     void select(DebugTab t) { select(int(t)); }
     // By name, case-insensitive; -1 if unknown
     int findTab(const std::string& name) const;
-    // A game tab (F6..F10 while keys are left; later tabs only by click), shown in the panel; returns its index
+    // A game tab (F7..F10 while keys are left; later tabs only by click), shown in the panel; returns its index
     int addTab(const std::string& name, std::function<void()> draw);
-    // The content of an engine tab (the app sets Performance, Engine and Lighting; the console is built in)
+    // The content of an engine tab (the app sets Performance, Engine, Lighting and Entities; the console is built in)
     void setTabContent(DebugTab tab, std::function<void()> draw);
     // A section appended to a tab, drawn after the tab's content in registration order, with a persisted header
     // (collapsed at first unless defaultOpen: the details a tab does not need at a glance)
     void addSection(DebugTab tab, const std::string& title, std::function<void()> draw, bool defaultOpen = false);
     void addSection(int tab, const std::string& title, std::function<void()> draw, bool defaultOpen = false);
+    // The panel's default width (em) while this tab is selected (S19d: the Entities tab's list and tree side by side);
+    // a width dragged at the panel's edge applies to every tab
+    void setTabDefaultWidth(DebugTab tab, float em) { tabs[size_t(tab)].defaultWidthEm = em; }
     // The performance summary on the right of the bar; gets the width it may use
     void setSummary(std::function<void(float width)> draw) { summary = std::move(draw); }
     // Clicking the summary selects this tab
@@ -137,6 +142,7 @@ class SAIGA_ENGINE_API DebugUi
             bool defaultOpen = false;
         };
         std::vector<Section> sections;
+        float defaultWidthEm = 28;
     };
     void drawBar(float em);
     void drawPanel(float em);

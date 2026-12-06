@@ -11,8 +11,10 @@
 #include "saiga/core/imgui/imgui_internal.h"
 #include "saiga/core/util/env.h"
 #include "saiga/core/util/mcp/McpServer.h"
+#include "saiga/engine/app/CameraCommand.h"
 #include "saiga/engine/app/EngineApp.h"
 #include "saiga/engine/app/EngineMain.h"
+#include "saiga/engine/app/EntityInspector.h"
 #include "saiga/engine/app/FrameStatistics.h"
 #include "saiga/engine/app/LightingTools.h"
 #include "saiga/engine/components/LightSource.h"
@@ -1026,6 +1028,16 @@ TEST(EngineAppNoRender, SetAndMoveCamera)
     EXPECT_TRUE(toolJson(callApp(app, "app_status", Json::object{}))["camera_held"].bool_value());
     c = toolJson(callApp(app, "set_camera", obj(R"({"release": true})")));
     EXPECT_FALSE(app.cameraHeldByTool());
+    // hold: false (the debug UI's jumps) places the camera without the hold, and releases an existing one
+    c = toolJson(callApp(app, "set_camera", obj(R"({"position": [3, 4, 5], "hold": false})")));
+    EXPECT_FALSE(app.cameraHeldByTool());
+    EXPECT_NEAR(c["position"][0].number_value(), 3, 1e-3) << c.dump();
+    callApp(app, "set_camera", obj(R"({"yaw_deg": 10})"));
+    ASSERT_TRUE(app.cameraHeldByTool());
+    c = toolJson(callApp(app, "set_camera", obj(R"({"position": [6, 4, 5], "hold": false})")));
+    EXPECT_FALSE(app.cameraHeldByTool());
+    EXPECT_NEAR(c["position"][0].number_value(), 6, 1e-3) << c.dump();
+    EXPECT_TRUE(isError(callApp(app, "set_camera", obj(R"({"position": [1, 2, 3], "hold": 0})"))));
 }
 
 // Relative moves of the input use the heading of the (held) camera
@@ -2452,9 +2464,10 @@ TEST(EngineAppNoRender, SetUiTab)
     Poller poller(app.mcp());
     Json r = toolJson(callTool(app.mcp(), "set_ui_tab", Json::object{}));
     EXPECT_EQ(r["tab"], Json("Game"));
-    ASSERT_EQ(r["tabs"].array_items().size(), 5u);
+    ASSERT_EQ(r["tabs"].array_items().size(), 6u);
     EXPECT_EQ(r["tabs"][1]["key"], Json("F2"));
     EXPECT_EQ(r["tabs"][4]["key"], Json("F5"));
+    EXPECT_EQ(r["tabs"][5]["key"], Json("F6"));  // S19d: Entities
     EXPECT_FALSE(r["visible"].bool_value());
     r = toolJson(callTool(app.mcp(), "set_ui_tab", obj(R"({"tab": "console"})")));
     EXPECT_EQ(r["tab"], Json("Console"));
@@ -2466,7 +2479,8 @@ TEST(EngineAppNoRender, SetUiTab)
     EXPECT_TRUE(app.debugUi().isSelected(DebugTab::Lighting));
     Json bad = callTool(app.mcp(), "set_ui_tab", obj(R"({"tab": "nope"})"));
     EXPECT_TRUE(bad["result"]["isError"].bool_value());
-    EXPECT_NE(bad["result"]["content"][0]["text"].string_value().find("Game, Performance, Engine, Console, Lighting"),
+    EXPECT_NE(bad["result"]["content"][0]["text"].string_value().find(
+                  "Game, Performance, Engine, Console, Lighting, Entities"),
               std::string::npos);
     EXPECT_TRUE(callTool(app.mcp(), "set_ui_tab", obj(R"({"tab": 3})"))["result"]["isError"].bool_value());
     EXPECT_TRUE(callTool(app.mcp(), "set_ui_tab", obj(R"({"page": "game"})"))["result"]["isError"].bool_value());
@@ -3244,4 +3258,220 @@ TEST_F(EngineAppRender, DebugUiStreamingSectionRenders)
     app.runFrames(3, 1.0 / 60);
     ASSERT_TRUE(ImGui::GetCurrentContext());
     EXPECT_NE(ImGui::FindWindowByName("##debug panel"), nullptr);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// S19d: the debug UI tools (the inspector, the camera command, the profile freeze)
+
+namespace
+{
+enum class AppTestComponent : uint8_t
+{
+    UiFlag = kFirstGameComponent,
+};
+struct UiFlag
+{
+    static constexpr const char* name = "UiFlag";
+    static constexpr ComponentId id   = ComponentId(AppTestComponent::UiFlag);
+    static constexpr uint32_t version = 1;
+    bool on                           = false;
+    template <class V>
+    void visit(V& v)
+    {
+        v("on", on);
+    }
+};
+void uiFlagComponents(Registry& r)
+{
+    r.registerComponent<UiFlag>();
+}
+
+void clickAt(EngineApp& app, ImVec2 at)
+{
+    ImGuiIO& io = ImGui::GetIO();
+    io.AddMousePosEvent(at.x, at.y);
+    app.runFrames(1, 1.0 / 60);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+    app.runFrames(1, 1.0 / 60);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+    app.runFrames(1, 1.0 / 60);
+}
+
+// Two clicks 2 frames apart (within ImGui's double-click time)
+void doubleClickAt(EngineApp& app, ImVec2 at)
+{
+    ImGuiIO& io = ImGui::GetIO();
+    io.AddMousePosEvent(at.x, at.y);
+    app.runFrames(1, 1.0 / 60);
+    for (int i = 0; i < 2; ++i)
+    {
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        app.runFrames(1, 1.0 / 60);
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        app.runFrames(1, 1.0 / 60);
+    }
+}
+}  // namespace
+
+// freeze_profile (handleMessage): read; freeze and live; arm; the bounds; the unknown argument; app_status.profile
+TEST(EngineAppNoRender, FreezeProfileTool)
+{
+    EngineApp app(appSetup(false));
+    Poller poller(app.mcp());
+    Json r = toolJson(callTool(app.mcp(), "freeze_profile", Json::object{}));
+    EXPECT_FALSE(r["frozen"].bool_value());
+    EXPECT_TRUE(r["reason"].is_null());
+    EXPECT_FALSE(r["armed"].bool_value());
+    EXPECT_EQ(r["settings"]["spike_factor"], Json(2.0));
+    EXPECT_FALSE(r["settings"]["include_tool_frames"].bool_value());
+    // Freeze and live
+    r = toolJson(callTool(app.mcp(), "freeze_profile", obj(R"({"freeze": true})")));
+    EXPECT_TRUE(r["frozen"].bool_value());
+    EXPECT_EQ(r["reason"], Json("manual"));
+    EXPECT_TRUE(app.profileFrozen());
+    Json st = toolJson(callTool(app.mcp(), "app_status", Json::object{}));
+    EXPECT_TRUE(st["profile"]["frozen"].bool_value());
+    r = toolJson(callTool(app.mcp(), "freeze_profile", obj(R"({"freeze": false})")));
+    EXPECT_FALSE(r["frozen"].bool_value());
+    // Arm with settings; freeze false also disarms
+    r = toolJson(
+        callTool(app.mcp(), "freeze_profile",
+                 obj(R"({"on_spike": true, "spike_ms": 25, "spike_factor": 3, "include_tool_frames": true})")));
+    EXPECT_TRUE(r["armed"].bool_value());
+    EXPECT_EQ(r["settings"]["spike_ms"], Json(25.0));
+    EXPECT_EQ(r["settings"]["spike_factor"], Json(3.0));
+    EXPECT_TRUE(r["settings"]["include_tool_frames"].bool_value());
+    EXPECT_TRUE(toolJson(callTool(app.mcp(), "app_status", Json::object{}))["profile"]["armed"].bool_value());
+    r = toolJson(callTool(app.mcp(), "freeze_profile", obj(R"({"freeze": false})")));
+    EXPECT_FALSE(r["armed"].bool_value());
+    // Bounds, types and the unknown argument; nothing changes on an error
+    for (const char* bad :
+         {R"({"spike_ms": -1})", R"({"spike_ms": 20000})", R"({"spike_factor": 1.1})", R"({"spike_factor": 11})",
+          R"({"freeze": 1})", R"({"on_spike": true, "spike_ms": "x"})", R"({"window": 3})"})
+        EXPECT_TRUE(isError(callTool(app.mcp(), "freeze_profile", obj(bad)))) << bad;
+    EXPECT_FALSE(app.profileFreeze().armed());
+    EXPECT_EQ(app.profileFreeze().settings.spikeMs, 25);
+}
+
+// set_ui_tab(entity) selects the Entities tab and the entity in the inspector; a dead entity is an error
+TEST(EngineAppNoRender, SetUiTabSelectsEntity)
+{
+    EngineApp app(appSetup(false));
+    const Entity e    = app.world().create();
+    const Entity dead = app.world().create();
+    app.world().destroy(dead);
+    Poller poller(app.mcp());
+    const std::string id = std::to_string(e.index) + ":" + std::to_string(e.generation);
+    Json r               = toolJson(callTool(app.mcp(), "set_ui_tab", Json::object{{"entity", id}}));
+    EXPECT_EQ(r["tab"], Json("Entities"));
+    EXPECT_EQ(r["entity"], WorldApi::entityJson(e));
+    EXPECT_TRUE(app.debugUi().isSelected(DebugTab::Entities));
+    EXPECT_EQ(app.inspector().selected(), e);
+    EXPECT_EQ(app.inspector().selectionState(), EntityInspector::Selection::Live);
+    // The object form
+    r = toolJson(callTool(app.mcp(), "set_ui_tab", Json::object{{"entity", WorldApi::entityJson(e)}}));
+    EXPECT_EQ(r["entity"], WorldApi::entityJson(e));
+    // A dead or malformed entity; another tab with an entity
+    app.debugUi().select(DebugTab::Console);
+    EXPECT_TRUE(isError(callTool(app.mcp(), "set_ui_tab", Json::object{{"entity", WorldApi::entityJson(dead)}})));
+    EXPECT_TRUE(isError(callTool(app.mcp(), "set_ui_tab", Json::object{{"entity", "x"}})));
+    EXPECT_TRUE(isError(callTool(app.mcp(), "set_ui_tab", Json::object{{"entity", id}, {"tab", "engine"}})));
+    EXPECT_TRUE(app.debugUi().isSelected(DebugTab::Console));
+}
+
+// cameraCommand -> set_camera restores the camera within 1 mm and 0.01 deg (roll-free); a rolled camera gets back its
+// position and forward direction
+TEST(EngineAppNoRender, CameraCommandRoundTrips)
+{
+    EngineApp app(appSetup(false));
+    auto roundTrip = [&](const Quat& rotation)
+    {
+        app.setViewCameraByTool(0, Vec3(12.3456, 7.8912, -345.6789), rotation, app.viewCamera().fovy, false);
+        const ViewCamera before = app.viewCamera();
+        Json args;
+        std::string error;
+        EXPECT_TRUE(parseCameraCommand(cameraCommand(before), args, error)) << error;
+        app.setViewCameraByTool(0, Vec3::Zero(), Quat::Identity(), before.fovy, false);
+        EXPECT_FALSE(isError(callApp(app, "set_camera", args)));
+        const ViewCamera after = app.viewCamera();
+        EXPECT_LT((after.position - before.position).norm(), 1e-3);
+        const Vec3 f0 = before.rotation * Vec3(0, 0, -1), f1 = after.rotation * Vec3(0, 0, -1);
+        EXPECT_LT(std::acos(std::min(1.0, f0.dot(f1))) * 180 / 3.14159265358979323846, 0.01);
+        return after;
+    };
+    const Quat look    = cameraLookRotation(directionFromYawPitch(-123.45, 21.5));
+    const ViewCamera c = roundTrip(look);
+    const Vec3 up0 = look * Vec3(0, 1, 0), up1 = c.rotation * Vec3(0, 1, 0);
+    EXPECT_LT((up0 - up1).norm(), 1e-3);  // roll-free: the whole rotation
+    // Rolled by 30 degrees about the view axis: the position and the forward direction only
+    const Quat roll = look * Quat(AngleAxis(0.5236, Vec3(0, 0, 1)));
+    roundTrip(roll);
+    EXPECT_TRUE(app.cameraHeldByTool());
+}
+
+// The Entities tab and the camera tools with real clicks, in a 1280 x 720 headless app (a 96 x 64 target cannot fit a
+// list row, a tree field and a toolbar), terrain draws off, one entity: 16 frames, 0.13 s on lavapipe (target <= 0.8 s)
+TEST_F(EngineAppRender, InspectorAndCameraTools)
+{
+    EngineAppSetup s   = appSetup(true);
+    s.render.imgui     = true;
+    s.width            = 1280;
+    s.height           = 720;
+    s.world.components = uiFlagComponents;
+    EngineApp app(s);
+    noTerrainDraws(app);
+    const Entity e = app.world().create();
+    app.world().add<UiFlag>(e);
+    EntityInspector::Filter f;
+    f.components = {"UiFlag"};
+    app.inspector().setFilter(f);
+    app.debugUi().select(DebugTab::Entities);
+    app.runFrames(2, 1.0 / 60);
+    ImVec2 at;
+    ASSERT_TRUE(app.debugUi().itemCenter("entities/row 0", at));
+    clickAt(app, at);
+    ASSERT_EQ(app.inspector().selected(), e);
+    // A double click jumps the camera 3 m behind and 2 m above the entity, without the camera hold
+    app.world().get<Transform>(e).setPosition(Vec3(40, 0, -30));
+    doubleClickAt(app, at);
+    EXPECT_FALSE(app.cameraHeldByTool());
+    EXPECT_NEAR(app.viewCamera().position(1), 2, 1e-3);
+    EXPECT_NEAR((app.viewCamera().position - Vec3(40, 2, -30)).norm(), 3, 1e-3);
+    // A game that drives the camera (onCameraReleased) would overwrite an unheld jump: there it takes the hold
+    // (CodeRabbit #113 round 3)
+    app.inspector().jumpHolds = true;
+    ImVec2 lookAt;
+    ASSERT_TRUE(app.debugUi().itemCenter("entities/look at", lookAt));
+    clickAt(app, lookAt);
+    app.runFrames(1, 1.0 / 60);  // the button fires on the release frame; its call runs in the next frame's poll
+    EXPECT_TRUE(app.cameraHeldByTool());
+    app.releaseCamera();
+    // UiFlag starts collapsed and Transform open: close Transform (the tree under the list has room for one open
+    // component at 720 lines), open UiFlag, then toggle its bool
+    ASSERT_TRUE(app.debugUi().itemCenter("entities/component Transform", at));
+    clickAt(app, at);
+    ASSERT_TRUE(app.debugUi().itemCenter("entities/component UiFlag", at));
+    clickAt(app, at);
+    ASSERT_TRUE(app.debugUi().itemCenter("entities/field UiFlag.on", at));
+    clickAt(app, at);
+    // The edit is queued between steps: applied in the next frame
+    app.runFrames(1, 1.0 / 60);
+    EXPECT_TRUE(app.world().read<UiFlag>(e).on);
+    EXPECT_EQ(app.inspector().undoDepth(), 1u);
+    // The Engine tab with only the camera section open: copy camera puts a set_camera line on the clipboard
+    app.debugUi().select(DebugTab::Engine);
+    app.debugUi().setState(Json::object{
+        {"tab", "Engine"},
+        {"sections",
+         Json::object{{"engine/Simulation", false}, {"engine/Rendering", false}, {"engine/Camera", true}}}});
+    app.runFrames(1, 1.0 / 60);  // the panel exists: its items are marked in the first frame
+    ASSERT_TRUE(app.debugUi().itemCenter("engine/copy camera", at));
+    ImGui::SetClipboardText("");
+    clickAt(app, at);
+    const char* clip = ImGui::GetClipboardText();
+    ASSERT_NE(clip, nullptr);
+    Json args;
+    std::string error;
+    EXPECT_TRUE(parseCameraCommand(clip, args, error)) << clip << ": " << error;
+    EXPECT_EQ(std::string(clip).rfind("set_camera space=0 position=", 0), 0u) << clip;
 }

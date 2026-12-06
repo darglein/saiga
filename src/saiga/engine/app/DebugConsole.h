@@ -11,6 +11,7 @@
 #include "saiga/export.h"
 
 #include <deque>
+#include <functional>
 #include <memory>
 #include <set>
 #include <string>
@@ -81,6 +82,27 @@ class SAIGA_ENGINE_API DebugConsole
     void submit(const std::string& line);
     // The tool and built-in names starting with prefix (sorted)
     std::vector<std::string> complete(const std::string& prefix) const;
+
+    // S19d: argument completion from the tool's input schema
+    struct Completion
+    {
+        std::string line;                     // the line after the completion (unchanged if nothing applies)
+        size_t cursor = 0;                    // the cursor after the completion
+        std::vector<std::string> candidates;  // listed when more than one remains
+    };
+    // The completion of the token that ends at the cursor: a tool name (no space yet); an argument name (completed to
+    // "name=", leaving out arguments already given); a value after "name=": the schema's enum values, true/false for a
+    // boolean, else the value completer's names (in an array value the element after the last '[' or ','). Nothing
+    // inside a JSON object argument or for an unknown tool
+    Completion completeLine(const std::string& line, size_t cursor) const;
+    // Names for argument values the schema does not enumerate: (tool, argument, the other arguments of the line as
+    // far as they parse, e.g. get_data's type) -> candidates
+    using ValueCompleter = std::function<std::vector<std::string>(const std::string& tool, const std::string& argument,
+                                                                  const json11::Json& given)>;
+    void setValueCompleter(ValueCompleter f) { valueCompleter = std::move(f); }
+    // The hint line: "tool a b? c?" (required arguments without "?") and the argument under the cursor with its
+    // description ("" for no known tool)
+    std::string signatureHint(const std::string& line, size_t cursor) const;
     void clear();
 
     const std::deque<Entry>& entries() const { return view; }
@@ -110,6 +132,7 @@ class SAIGA_ENGINE_API DebugConsole
 
     McpServer* server;
     LogRing& ring;
+    ValueCompleter valueCompleter;
     uint64_t lastSequence = 0;
     std::deque<Entry> view;
     std::set<std::string> seenCategories;
@@ -119,6 +142,7 @@ class SAIGA_ENGINE_API DebugConsole
     mutable std::pair<std::string, std::string> searchLower;  // the search and its lowercase form
     // draw() state
     std::string inputLine;
+    size_t inputCursor    = 0;  // the command line's cursor (the hint line)
     int historyPos        = -1;
     size_t seenEntries    = 0;  // entries when the view was last at the bottom
     bool scrollToBottom   = true;

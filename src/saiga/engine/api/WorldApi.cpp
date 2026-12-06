@@ -48,7 +48,9 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <map>
 #include <random>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 
@@ -685,6 +687,45 @@ ApiResult WorldApi::describeWorld(const Json&)
         if (id == Parent::id) o["note"] = "{entity}: the parent must be alive and must not be a descendant";
         components.push_back(o);
     }
+    // S19d: the nested structs reached from the components' fields (also through vector<Struct> and array<Struct, N>):
+    // a field's type names a struct only by its name, so a nested leaf's type (int or double, enum or string, Entity
+    // or object) is found here
+    Json::object structs;
+    Json::array structConflicts;
+    {
+        // Per component, so two different structs of the same name (from different components) are detected: such a
+        // name is listed in struct_conflicts and left out of structs (a consumer must not resolve it to either)
+        std::map<std::string, std::vector<FieldInfo>> byName;
+        std::set<std::string> conflicts;
+        auto same = [](const std::vector<FieldInfo>& a, const std::vector<FieldInfo>& b)
+        {
+            if (a.size() != b.size()) return false;
+            for (size_t i = 0; i < a.size(); ++i)
+                if (a[i].name != b[i].name || a[i].type != b[i].type || a[i].enumValues != b[i].enumValues)
+                    return false;
+            return true;
+        };
+        for (size_t id = 0; id < kMaxComponents; ++id)
+        {
+            if (!reg.registered(ComponentId(id))) continue;
+            std::vector<SchemaType> nested;
+            if (id == Transform::id)
+                collectNestedTypes<Transform>(nested);
+            else
+                reg.poolById(ComponentId(id))->describeNested(nested);
+            for (const SchemaType& t : nested)
+            {
+                auto it = byName.find(t.name);
+                if (it == byName.end())
+                    byName.emplace(t.name, t.fields);
+                else if (!same(it->second, t.fields))
+                    conflicts.insert(t.name);
+            }
+        }
+        for (const auto& [name, fields] : byName)
+            if (!conflicts.count(name)) structs[name] = fieldsJson(fields);
+        for (const std::string& name : conflicts) structConflicts.push_back(name);
+    }
     Json::array classes;
     for (const auto& c : w->classList().all())
         if (c.factory) classes.push_back(Json::object{{"name", c.name}, {"id", int(c.id)}});
@@ -759,6 +800,8 @@ ApiResult WorldApi::describeWorld(const Json&)
         }
     }
     return ApiResult::success(Json::object{{"components", components},
+                                           {"structs", structs},
+                                           {"struct_conflicts", structConflicts},
                                            {"generators", generators},
                                            {"spaces", spaces},
                                            {"messages", messages},
@@ -787,6 +830,11 @@ Json WorldApi::hostStatus(const World& host)
                         {"game_objects", double(objects)},
                         {"dropped_steps", double(host.droppedSteps())},
                         {"hash", hash}};
+}
+
+uint32_t WorldApi::aliveEntities() const
+{
+    return w ? w->registry().aliveCount() : 0;
 }
 
 ApiResult WorldApi::worldStatus(const Json&)
