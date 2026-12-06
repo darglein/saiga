@@ -21,7 +21,8 @@ it), no engine or game system uses `parallelEach`, and the real game systems cha
 be `player_control` + `world_time`. S26b required a named consumer for each follow-up; the user decided to build the
 complete scheduler now (2026-12-05), so that S44 / S31 systems are declared and scheduled from their first line. The
 gain is shown by the benchmark; the games get a thread setting (`EngineAppSetup::worldWorkerThreads`, command line
-`--world-threads N`, default 1) so a game can run its world on the parallel schedule.
+`--world-threads N`; 0, the default, keeps `WorldSetup::workerThreads`, whose own default is 1) so a game can run its
+world on the parallel schedule.
 
 ## Depends on
 
@@ -338,10 +339,13 @@ function and a null test when no task is active (exclusive systems), then a mask
 
 ### 8. The games' world threads
 
-- `EngineAppSetup::worldWorkerThreads` (default 1) and the engine command line's `--world-threads N` set
-  `WorldSetup::workerThreads` of the game world (and of the host world with `--coop`). The value is shown in the
-  Engine tab's system list together with the levels per phase.
-- With 1 (the default) the step is today's serial loop, so no game changes unless started with the flag.
+- `EngineAppSetup::worldWorkerThreads` and the engine command line's `--world-threads N` set
+  `WorldSetup::workerThreads` of the game world (and of the host world with `--coop`, and of the scenario worlds of
+  `--scenarios`). The setting's default is 0, a sentinel that keeps the nested `WorldSetup::workerThreads` (default
+  1): without the flag a game that sets its world to 2 threads keeps 2. The value is shown in the Engine tab's system
+  list together with the levels per phase.
+- With 1 thread (the nested default) the step is today's serial loop, so no game changes unless started with the
+  flag or setting its own count.
 - Test: `EngineAppNoRender.WorldThreadsFlag` (the flag reaches the world; an invalid value is a command-line error).
 
 ## Out of scope
@@ -440,7 +444,8 @@ their budgets, and `test_engine_ecs_benchmark` (default form within 2 s).
   between the serial order and the parallel schedule at 3 worker threads.
 - The four games' `--scenarios` pass locally with the declared game systems.
 - Validation catches an undeclared access with 1 thread (death tests, CI); the exclusive-only gateways stop with
-  `SAIGA_EXIT_ERROR`; the asserts-on ECS benchmark within 5 %.
+  `SAIGA_EXIT_ERROR`; the asserts-on ECS benchmark within 5 % (result: the `get` / `read` loops faster, the moving
+  `World::step` +6 %, over this line; see Results).
 - The benchmark's independent case at 4 threads takes <= 0.4x the serial step (local, Release). The chained and tiny
   cases are within +10 % of serial or their overhead is reported. S26b's idle and moving steps are unchanged within
   5 %.
@@ -448,6 +453,7 @@ their budgets, and `test_engine_ecs_benchmark` (default form within 2 s).
 ## Verification
 
 ```shell
+set -e  # every command below must pass
 # build/ configured as in AGENTS.md but with -DSAIGA_BUILD_SAMPLES=ON (the games' scenarios need the samples)
 cmake --build build --parallel
 (cd build && ctest --output-on-failure --parallel 4)
@@ -566,8 +572,11 @@ shuffled at 10^5: `read` no longer goes through `get`).
 `get` / `read` loop (`HundredThousandEntities`' random read) 1.54-1.63 -> 1.32-1.51 ms (faster: `read` has its own
 path); `World::step` moving 10^5 entities 2.03-2.08 -> 2.15-2.25 ms (+6 %: the check of `read<Transform>` per moved
 entity in the exclusive `spatial_grid`, one relaxed load after deviation 2; before it +15-20 %); the spatial grid step
-2.28-2.48 -> 2.38-2.54 ms (+4 %); idle steps unchanged. The 5 % criterion of the plan is for the `get` / `read`
-loops, which got faster; the moving step of the asserts build is reported here (Release: +1.4 %).
+2.28-2.48 -> 2.38-2.54 ms (+4 %); idle steps unchanged. **Deviation:** the moving step of the asserts build misses the
+plan's 5 % line (R-TEST-2 above, acceptance) by about 1 %. It is the access check that validation needs in every
+exclusive `read<Transform>`, already cut from +15-20 % by deviation 2; the shipped configuration (Release, no asserts,
+the benchmark build of AGENTS.md) is +1.4 %. It is recorded here and in the PR for the merge decision, not narrowed
+away.
 
 **Tests**: `test_engine_scheduler` 11 tests in 27-30 ms. `test_engine_scenarios` 1.18-1.19 s -> 1.20 s (the Repeat
 variant's second run now on the parallel schedule at 3 threads; no extra run); `test_engine_ecs_benchmark` (default)

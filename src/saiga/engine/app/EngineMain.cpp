@@ -283,9 +283,13 @@ int runGameScenarios(const EngineAppSetup& setup, const std::string& filter)
         return 1;
     }
     ScenarioOptions scenarioOptions;
-    scenarioOptions.networkVariants           = setup.networkVariants;
-    scenarioOptions.directoryRoundTrip        = false;
-    const std::vector<ScenarioResult> results = runScenarios(setup.world, list, filter, scenarioOptions);
+    scenarioOptions.networkVariants    = setup.networkVariants;
+    scenarioOptions.directoryRoundTrip = false;
+    // --world-threads applies to the scenario worlds too (EngineApp, which applies it otherwise, is not created here);
+    // 0 keeps the setup's own count
+    WorldSetup world = setup.world;
+    if (setup.worldWorkerThreads > 0) world.workerThreads = setup.worldWorkerThreads;
+    const std::vector<ScenarioResult> results = runScenarios(world, list, filter, scenarioOptions);
     int failed                                = 0;
     for (const ScenarioResult& r : results)
     {

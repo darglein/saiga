@@ -8,6 +8,8 @@
 // the serial order, the routed calls in registration order, exceptions, parallelEach inside a level, the validation
 // mode and the exclusive-only gateways.
 
+#include "saiga/engine/components/Parent.h"
+#include "saiga/engine/components/Player.h"
 #include "saiga/engine/gameplay/Behaviour.h"
 #include "saiga/engine/gameplay/GameObject.h"
 #include "saiga/engine/world/SystemSchedule.h"
@@ -16,6 +18,7 @@
 #include "gtest/gtest.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <stdexcept>
@@ -623,10 +626,55 @@ TEST(Schedule, ReadOfADeclaredReadPasses)
     EXPECT_EQ(w.stepIndex(), 2u);
 }
 
+namespace
+{
+Entity s_playerRoot, s_plainRoot;
+std::atomic<int> s_playerRootAnswers{0};
+void askPlayerRoot(World& w, double)
+{
+    for (int i = 0; i < 50; ++i)
+        if (w.isPlayerRoot(s_playerRoot) && !w.isPlayerRoot(s_plainRoot)) s_playerRootAnswers++;
+}
+}  // namespace
+
+// Regression (CodeRabbit #112): isPlayerRoot in declared systems of one concurrent level rebuilt the shared link cache
+// of collectSubtree at the same time after a reparent changed a child count; a declared system now rebuilds into its
+// own links (the answers stay right; TSAN builds see no race)
+TEST(Schedule, IsPlayerRootInConcurrentSystems)
+{
+    auto systems = [](SystemList& l)
+    {
+        const SystemAccess access = SystemAccess().reads<Parent>().reads<Player>();
+        for (const char* name : {"ask_a", "ask_b", "ask_c"}) l.add(kPhase, name, askPlayerRoot, RunOn::Host, access);
+    };
+    World w(schedulerSetup(4, true, systems));
+    s_playerRoot = w.create();
+    s_plainRoot  = w.create();
+    std::vector<Entity> children;
+    for (int i = 0; i < 4; ++i)
+    {
+        children.push_back(w.create());
+        w.add<Parent>(children.back(), Parent{i < 2 ? s_playerRoot : s_plainRoot});
+    }
+    w.add<Player>(children[0]);
+    s_playerRootAnswers = 0;
+    w.step();
+    EXPECT_EQ(s_playerRootAnswers.load(), 150);
+    // A reparent changes both roots' child counts: the cached links no longer match
+    w.remove<Parent>(children[1]);
+    w.add<Parent>(children[1], Parent{s_plainRoot});
+    s_playerRootAnswers = 0;
+    w.step();
+    EXPECT_EQ(s_playerRootAnswers.load(), 150);
+}
+
 // ---- death tests: validation with 1 worker thread (no concurrency needed), the exclusive-only gateways --------------
 
 namespace
 {
+// The helpers of the validation death tests only exist with asserts (unused functions are errors with
+// -Werror and SAIGA_ASSERTS=OFF; CodeRabbit #112)
+#ifdef SAIGA_ASSERTS
 void undeclaredViewWrite(World& w, double)
 {
     w.view<A>().each([](Entity, A& a) { a.v = 1; });
@@ -643,6 +691,7 @@ void undeclaredRandom(World& w, double)
 {
     (void)w.random().nextU32();
 }
+#endif
 void spawnInDeclared(World& w, double)
 {
     w.spawn<Dummy>(Vec3(0, 0, 0));
@@ -655,10 +704,12 @@ void registryInDeclared(World& w, double)
 {
     (void)w.registry();
 }
+#ifdef SAIGA_ASSERTS
 void addInsideParallelEach(World& w, double)
 {
     w.view<const A>().parallelEach([&w](Entity e, const A&) { w.add<Tag>(e); }, 4);
 }
+#endif
 
 World* s_otherWorld = nullptr;
 Entity s_otherEntity;
@@ -666,11 +717,13 @@ void destroyInOtherWorld(World&, double)
 {
     s_otherWorld->destroy(s_otherEntity);
 }
+#ifdef SAIGA_ASSERTS
 View<A>* s_outsideView = nullptr;
 void iterateOutsideView(World&, double)
 {
     s_outsideView->each([](Entity, A& a) { a.v = 2; });
 }
+#endif
 
 void runDeclared(SystemFn fn, const SystemAccess& access, int threads = 1)
 {

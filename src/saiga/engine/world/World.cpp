@@ -1472,7 +1472,8 @@ std::vector<Entity> World::collectSubtree(Entity e) const
     if (childCount(e) == 0) return doomed;
     // It writes the link cache: not inside a parallelEach body (R-PAR-1)
     checkNotParallel("subtree");
-    auto traverse = [&]()
+    using Links   = std::vector<std::pair<uint32_t, Entity>>;
+    auto traverse = [&](const Links& links)
     {
         doomed.assign(1, e);
         std::unordered_set<uint32_t> visited{e.index};
@@ -1483,9 +1484,9 @@ std::vector<Entity> World::collectSubtree(Entity e) const
             if (want == 0) continue;
             uint32_t found = 0;
             auto it =
-                std::lower_bound(linkCache.begin(), linkCache.end(), parent.index,
+                std::lower_bound(links.begin(), links.end(), parent.index,
                                  [](const std::pair<uint32_t, Entity>& l, uint32_t index) { return l.first < index; });
-            for (; it != linkCache.end() && it->first == parent.index; ++it)
+            for (; it != links.end() && it->first == parent.index; ++it)
             {
                 const Entity child = it->second;
                 // A cached child may have lost its Parent since (a remove<Parent>): skipped, the count check rebuilds
@@ -1498,15 +1499,28 @@ std::vector<Entity> World::collectSubtree(Entity e) const
         }
         return true;
     };
-    if (linkCacheValid && traverse()) return doomed;
-    linkCache.clear();
-    const_cast<Registry&>(reg).view<const Parent>().each([&](Entity child, const Parent& p)
-                                                         { linkCache.push_back({p.entity.index, child}); });
-    std::sort(linkCache.begin(), linkCache.end(),
-              [](const std::pair<uint32_t, Entity>& a, const std::pair<uint32_t, Entity>& b)
-              { return a.first != b.first ? a.first < b.first : a.second.index < b.second.index; });
+    if (linkCacheValid && traverse(linkCache)) return doomed;
+    auto build = [&](Links& links)
+    {
+        links.clear();
+        const_cast<Registry&>(reg).view<const Parent>().each([&](Entity child, const Parent& p)
+                                                             { links.push_back({p.entity.index, child}); });
+        std::sort(links.begin(), links.end(),
+                  [](const std::pair<uint32_t, Entity>& a, const std::pair<uint32_t, Entity>& b)
+                  { return a.first != b.first ? a.first < b.first : a.second.index < b.second.index; });
+    };
+    // A declared system may run concurrently with others of its level (isPlayerRoot reaches here without the hold of
+    // subtree()): it reads the shared cache but rebuilds into its own links, never the cache (CodeRabbit #112)
+    if (activeAccessCheck())
+    {
+        Links local;
+        build(local);
+        traverse(local);
+        return doomed;
+    }
+    build(linkCache);
     linkCacheValid = true;
-    traverse();
+    traverse(linkCache);
     return doomed;
 }
 

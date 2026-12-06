@@ -828,8 +828,11 @@ class SAIGA_ENGINE_API World
     void setWorkerThreads(int n);
     int workerThreads() const { return pool.workerThreads() + 1; }
     // S26c (docs/engine_design.md §8.2): the declared systems of a level run concurrently when this is on and the
-    // frame pool has workers (WorldSetup::parallelSchedule); off or with 1 thread: the serial order. The result is the
-    // same either way. Between steps
+    // frame pool has workers (WorldSetup::parallelSchedule); off or with 1 thread: the serial order. The result of a
+    // step that succeeds is the same either way. A failed step (a system throws) is outside this: in a concurrent
+    // level the other systems of the level still run to completion and their direct component writes stay, where the
+    // serial order stops at the throwing system; in both modes the routed calls of the step are dropped and abortStep()
+    // restores no component values. Between steps
     void setParallelSchedule(bool on);
     bool parallelSchedule() const { return parallelFlag; }
     // The levels of a phase for this world's role (built once at the end of the constructor)
