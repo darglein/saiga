@@ -53,6 +53,7 @@ target_link_options(${MODULE_NAME} PUBLIC "$<BUILD_INTERFACE:${SAIGA_WERROR_LD_F
 target_compile_features(${MODULE_NAME} PUBLIC cxx_std_17)
 
 target_link_libraries(${MODULE_NAME} PUBLIC ${CORE_LIBS} ${CORE_TARGETS})
+target_link_libraries(${MODULE_NAME} PRIVATE ${CORE_PRIVATE_TARGETS})
 #target_link_options(${MODULE_NAME} PUBLIC ${SAIGA_LD_FLAGS})
 target_link_libraries(${MODULE_NAME} PRIVATE $<$<AND:$<CXX_COMPILER_ID:GNU>,$<VERSION_LESS:$<CXX_COMPILER_VERSION>,8.0>>:stdc++fs>)
 

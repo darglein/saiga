@@ -27,6 +27,15 @@ PackageHelperTarget(TIFF::CXX LIBTIFF_FOUND)
 PackageHelperTarget(TinyTIFF TINYTIFF_FOUND)
 PackageHelperTarget(avif LIBAVIF_FOUND)
 
+# glslang from submodules/glslang (with the vulkan module or SAIGA_WITH_GLSLANG, see submodules/CMakeLists.txt): the GLSL
+# compiler of saiga/core/rendering/GLSLCompiler.h. No saiga header includes it, so it is linked privately.
+unset(CORE_PRIVATE_TARGETS)
+if (TARGET glslang::glslang)
+    SET(SAIGA_USE_GLSLANG 1)
+    set(CORE_PRIVATE_TARGETS glslang::glslang)
+    message(STATUS "Package glslang::glslang           Yes, submodule")
+endif ()
+
 #openmp
 if (CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND SAIGA_CXX_FLAGS_MSVC)
     # with clang-cl don't pass the OpenMP_CXX_FLAGS flags because they point to the clang-style flags
