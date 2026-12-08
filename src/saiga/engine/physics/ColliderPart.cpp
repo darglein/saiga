@@ -158,20 +158,29 @@ void PhysicsWorld::Impl::requestChunk(const ChunkId& chunk, int priority, std::f
     const bool cells = spaceHasCells(chunk.space);
     auto inputs      = std::make_shared<CellInputs>();
     if (cells) prepareCells(chunk, *inputs);
-    StreamingPool::Job job =
-        [source, chunk, deltas, config, margin, terrain, cells, inputs, result](const std::atomic<bool>&)
+    // Streaming worlds: the residency's delivered base and placement (the part is requested after them: afterCore), so
+    // the job generates nothing; the collision sets generate through the cache
+    std::shared_ptr<const ChunkBase> heldBase;
+    std::shared_ptr<const ChunkPlacement> heldPlacement;
+    if (w.streaming())
+    {
+        heldBase = w.residency().heldBase(chunk);
+        if (cells && !inputs->slots.empty()) heldPlacement = w.residency().heldPlacement(chunk, inputs->version);
+    }
+    StreamingPool::Job job = [source, chunk, deltas, config, margin, terrain, cells, inputs, heldBase, heldPlacement,
+                              result](const std::atomic<bool>&)
     {
         std::shared_ptr<const ChunkBase> base;
         ChunkHeights heights;
         if (terrain)
         {
-            base = source.baseInJob(chunk);
+            base = heldBase ? heldBase : source.baseInJob(chunk);
             buildTerrainPart(base.get(), deltas, config, margin, *result);
             if (base) chunkHeights(*base, deltas, heights);
         }
         if (!cells) return;
-        std::shared_ptr<const ChunkPlacement> placement;
-        if (!inputs->slots.empty()) placement = source.placementInJob(chunk, inputs->version);
+        std::shared_ptr<const ChunkPlacement> placement = heldPlacement;
+        if (!placement && !inputs->slots.empty()) placement = source.placementInJob(chunk, inputs->version);
         // The re-snapped instances on the snapshot's surface (the chunk's closed sample range)
         const int64_t S  = int64_t(heights.samples) - 1;
         const int64_t i0 = int64_t(chunk.x) * S, k0 = int64_t(chunk.z) * S;
@@ -214,7 +223,12 @@ void PhysicsWorld::Impl::requestChunk(const ChunkId& chunk, int priority, std::f
         }
         if (done) done();
     };
-    w.terrain().streamingPool().submit(std::move(job), priority, std::move(completion));
+    // A prefetch chunk's request (50000 + d) is not re-prioritized when the chunk becomes required (the residency only
+    // resubmits its own jobs), and at prefetch priority it waited behind the visual tiles: the flight crossing stalled
+    // (S28a). Every collider job runs at the required class by distance (-100000 + d): before the visual tiles, nearer
+    // first; a required core job still goes before a farther prefetch collider
+    const int colliderPriority = priority >= 50000 ? -100000 + (priority - 50000) : priority;
+    w.terrain().streamingPool().submit(std::move(job), colliderPriority, std::move(completion));
 }
 
 void PhysicsWorld::Impl::applyChunkBuild(const ChunkId& chunk, ChunkBuild&& b)
@@ -338,6 +352,8 @@ void PhysicsWorld::Impl::attachResidency()
     part.request = [this](const ChunkId& c, int priority, std::function<void()> done)
     { requestChunk(c, priority, std::move(done)); };
     part.drop = [this](const ChunkId& c) { dropChunk(c); };
+    // Built from the delivered base and placement (no second generation on the pool)
+    part.afterCore = true;
     // resetColliders runs before every dropAll (load, replaceGeneration, Resync): nothing left to reset here
     part.reset = []() {};
     w.residency().addPart(std::move(part));

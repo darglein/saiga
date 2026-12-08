@@ -411,20 +411,27 @@ TEST(PhysicsTerrain, StreamingPartColliders)
     EXPECT_FALSE(w.physics().collisionReady(0, p.x(), p.z()));
 }
 
-// An edit between the request and the delivery is applied with the result (P12: appliedAfterModification); a chunk
-// edited, unloaded and requested again gets its deltas from the job (no patch, no rebuild)
+// Streaming: the colliders part is requested after the chunk's base and placement (afterCore: built from them); a body
+// on a chunk whose colliders are not built is held meanwhile, an edit while the chunk is pending is in the colliders
+// (P12: appliedAfterModification); a chunk edited, unloaded and requested again gets its deltas from the job (no
+// patch, no rebuild)
 TEST(PhysicsTerrain, DeliveredWithPriorDeltas)
 {
     World w(streamingHookSetup(latchedHook));
     const Vec3 p(1000, 0, 1000);
     const ChunkId c = w.chunkAt(0, p.x(), p.z());
+    Entity body;
     {
         ScopedLatch latch;
         const Entity player = streamingPlayer(w, p);
+        // A body on the chunk whose colliders are pending: held (static) until they are built (§12.3)
+        body = spawnBox(w, Vec3(p.x() - 40, w.terrainHeight(0, p.x() - 40, p.z()) + 0.6, p.z()));
         w.step();
         EXPECT_FALSE(w.residency().ready(c));
-        EXPECT_TRUE(w.physics().colliderPending(c));
-        // The edit between the request and the delivery
+        EXPECT_FALSE(w.physics().colliderBuilt(c));
+        EXPECT_EQ(w.physics().bodyMotionType(body), MotionType::Static);
+        EXPECT_EQ(w.physics().stats().held, 1u);
+        // The edit while the chunk is pending
         w.editTerrain(0, brush(TerrainBrush::Subtract, p.x(), p.z(), 5, 2));
         (void)player;
     }
@@ -435,7 +442,11 @@ TEST(PhysicsTerrain, DeliveredWithPriorDeltas)
     }
     ASSERT_TRUE(w.residency().ready(c));
     ASSERT_TRUE(w.physics().colliderBuilt(c));
-    EXPECT_GE(w.physics().stats().patches, 1u);
+    EXPECT_GE(w.residency().stats().appliedAfterModification, 1u);
+    // The held body resumes on the built collider
+    w.step();
+    EXPECT_EQ(w.physics().bodyMotionType(body), MotionType::Dynamic);
+    EXPECT_EQ(w.physics().stats().held, 0u);
     EXPECT_LE(worstError(w, p.x(), p.z(), 6, 0.7), quantizationBound(80));
     // Away (unloaded) and back: the job builds from the base and the delta snapshot
     Entity player;
@@ -454,6 +465,32 @@ TEST(PhysicsTerrain, DeliveredWithPriorDeltas)
     EXPECT_EQ(w.physics().stats().patches, before.patches);
     EXPECT_EQ(w.physics().stats().rebuilds, before.rebuilds);
     EXPECT_LE(worstError(w, p.x(), p.z(), 6, 0.7), quantizationBound(80));
+}
+
+// A terrain change while a chunk's colliders are built on the pool is patched into the result when it is applied (P12;
+// the collision sets' prefetch with a latched height hook: the job blocks in the base generation)
+TEST(PhysicsTerrain, PendingEditPatchedOnDelivery)
+{
+    World w(hookSetup(latchedHook));
+    // The box in chunk (4, 4): required only that chunk, prefetched (192 m) chunk (5, 4) among others
+    const ChunkId far = w.chunkAt(0, 1400, 1100);
+    {
+        ScopedLatch latch;
+        // Required chunks are built on the main thread (it passes the latch), the prefetch ones block on the pool
+        spawnBox(w, Vec3(1100, w.terrainHeight(0, 1100, 1100) + 5, 1100));
+        w.step();
+        ASSERT_TRUE(w.physics().colliderPending(far));
+        w.editTerrain(0, brush(TerrainBrush::Add, 1400, 1100, 5, 2));
+    }
+    for (int i = 0; i < 400 && !w.physics().colliderBuilt(far); ++i)
+    {
+        w.terrain().streamingPool().waitIdleFor(0.01);
+        w.step();
+    }
+    ASSERT_TRUE(w.physics().colliderBuilt(far));
+    EXPECT_GE(w.physics().stats().patches, 1u);
+    EXPECT_EQ(w.physics().stats().rebuilds, 0u);
+    EXPECT_LE(worstError(w, 1400, 1100, 6, 0.7), quantizationBound(80));
 }
 
 // Worlds without streaming: no colliders without a non-static body; the required chunks of a body are built

@@ -482,7 +482,11 @@ TEST(Residency, BetweenStepChangeSeenNextStep)
 
 TEST(Residency, AsyncAppliesInPhase7)
 {
-    World w(streamingTestSetup(sharedStreamingCache()));
+    // The core parts' timing: without the colliders part (S28a), which is requested after the core parts are delivered
+    // and makes the chunk resident one asynchronous job later
+    WorldSetup s                      = streamingTestSetup(sharedStreamingCache());
+    s.config.physics.terrainColliders = false;
+    World w(s);
     const ChunkId c               = chunkOf(0, 1150, 1400);
     w.residency().jobHookForTests = holdChunks({c});
     ScopedLatch hold;

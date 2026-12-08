@@ -65,6 +65,9 @@ struct ResidencyPartInfo
     std::function<void(const ChunkId&)> drop;
     // S28a (P12): dropAll() calls it for every part (it does not call drop): the part forgets every chunk
     std::function<void()> reset;
+    // S28a: requested only once the chunk's wanted core parts (base, placement) are delivered: the part builds from
+    // them (heldBase, heldPlacement) instead of generating them again on the pool
+    bool afterCore = false;
 };
 
 // A streaming centre (G4): the root's world position (also a held player at its current position) or the target of a
@@ -167,6 +170,8 @@ class SAIGA_ENGINE_API ChunkResidency
     // The held placement of a resident or pending chunk at this placement version (null: none; G17: resident chunks
     // never regenerate when the cache evicts)
     std::shared_ptr<const ChunkPlacement> heldPlacement(const ChunkId& chunk, uint16_t placementVersion) const;
+    // S28a: the delivered base of a requested or resident chunk (null: none yet)
+    std::shared_ptr<const ChunkBase> heldBase(const ChunkId& chunk) const;
     // Client (G4): the owned player root's arrival target stays a centre until the move's OwnerCommand is applied; the
     // root is held while it is listed
     bool clientAwaitsMove(Entity root) const;

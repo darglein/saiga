@@ -128,10 +128,13 @@ void ChunkResidency::requestParts()
     // The added parts of requested chunks (S25): asynchronous requests at the chunk's priority, nearest first
     for (const ChunkId& c : requestedSet)
     {
-        Entry& e = entries[c];
+        Entry& e           = entries[c];
+        const uint8_t core = uint8_t(e.wanted & (PartBase | PartPlacement));
         for (const ResidencyPartInfo& p : parts)
         {
             if (!(e.wanted & p.bit) || (e.partsDone & p.bit) || (e.partsRequested & p.bit)) continue;
+            // S28a: a part that builds from the core parts waits for them
+            if (p.afterCore && (e.partsDone & core) != core) continue;
             e.partsRequested |= p.bit;
             if (e.partSerial == 0) e.partSerial = ++nextSerial;
             shared->partsInFlight++;
@@ -226,6 +229,12 @@ std::shared_ptr<const ChunkPlacement> ChunkResidency::heldPlacement(const ChunkI
     auto it = entries.find(chunk);
     if (it == entries.end() || !it->second.placement) return nullptr;
     return it->second.placement->placementVersion == placementVersion ? it->second.placement : nullptr;
+}
+
+std::shared_ptr<const ChunkBase> ChunkResidency::heldBase(const ChunkId& chunk) const
+{
+    auto it = entries.find(chunk);
+    return it == entries.end() ? nullptr : it->second.base;
 }
 
 bool ChunkResidency::clientAwaitsMove(Entity root) const
