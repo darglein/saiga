@@ -72,8 +72,8 @@ void CollisionAssetList::validate(size_t spaceCount) const
 {
     const std::string prefix = "WorldSetup::collisionAssets: ";
     if (!duplicates.empty()) SAIGA_EXIT_ERROR(prefix + "the asset '" + duplicates[0] + "' is added twice");
-    constexpr int32_t kLimit = int32_t(1) << 24;  // 16 km: exact in float
-    auto inRange             = [](int32_t v) { return v > -kLimit && v < kLimit; };
+    static constexpr int32_t kLimit = int32_t(1) << 24;  // 16 km: exact in float (static: MSVC does not capture it)
+    auto inRange                    = [](int32_t v) { return v > -kLimit && v < kLimit; };
     for (const Asset& a : list)
     {
         const std::string what = prefix + "asset '" + a.name + "': ";
