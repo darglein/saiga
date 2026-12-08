@@ -19,7 +19,10 @@
 #include "saiga/engine/physics/PhysicsWorld.h"
 #include "saiga/engine/physics/internal/JoltIncludes.h"
 #include "saiga/engine/physics/internal/SpaceSystem.h"
+#include "saiga/engine/physics/internal/TerrainCollider.h"
+#include "saiga/engine/terrain/SampleRect.h"
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -31,6 +34,8 @@ namespace Saiga
 namespace Engine
 {
 class World;
+struct Collider;
+class CollisionAssetList;
 
 namespace PhysicsDetail
 {
@@ -97,6 +102,7 @@ struct BodyEntry
     bool sensor          = false;
     bool triangleMesh    = false;
     CollisionLayer layer = CollisionLayer::Auto;
+    double radius        = 1;  // a bounding radius of the shape around the entity (collision sets, the held check)
     // The last written pose (read back from Transform) or the last kinematic target; the last written velocities
     Vec3 lastPos = Vec3::Zero();
     Quat lastRot = Quat::Identity();
@@ -116,16 +122,48 @@ struct BodyEntry
     }
 };
 
+// The world colliders of a chunk (P11, P14): the terrain height field (spaces with terrain)
+struct ChunkColliders
+{
+    JPH::BodyID terrain;
+    JPH::Ref<JPH::HeightFieldShape> heightField;
+    int32_t ref = 0, samples = 0, spacing = 1;
+};
+
+// A chunk whose colliders are being built on the pool (P12): the request's token (a late result of a dropped or reset
+// request is discarded) and what changed since the request (applied with the result)
+struct PendingChunk
+{
+    uint64_t token = 0;
+    SampleRect box;  // the union of the terrain changes that touched the chunk
+    bool recordChanged = false;
+};
+
+// What a chunk's build produced (pool or main thread)
+struct ChunkBuild
+{
+    bool terrain = false;
+    JPH::Ref<JPH::HeightFieldShape> heightField;
+    int32_t ref = 0, samples = 0, spacing = 1;
+    std::string error;
+};
+
+// A bounding radius of a collider around its entity (shape and offset)
+double colliderRadius(const Collider& c, const CollisionAssetList& assets);
+
 }  // namespace PhysicsDetail
 
 struct PhysicsWorld::Impl
 {
-    using SpaceSystem = PhysicsDetail::SpaceSystem;
-    using BodyEntry   = PhysicsDetail::BodyEntry;
-    using ColliderKey = PhysicsDetail::ColliderKey;
-    using PairKey     = PhysicsDetail::PairKey;
-    using PairState   = PhysicsDetail::PairState;
-    using SubKey      = PhysicsDetail::SubKey;
+    using SpaceSystem    = PhysicsDetail::SpaceSystem;
+    using BodyEntry      = PhysicsDetail::BodyEntry;
+    using ColliderKey    = PhysicsDetail::ColliderKey;
+    using PairKey        = PhysicsDetail::PairKey;
+    using PairState      = PhysicsDetail::PairState;
+    using SubKey         = PhysicsDetail::SubKey;
+    using ChunkColliders = PhysicsDetail::ChunkColliders;
+    using PendingChunk   = PhysicsDetail::PendingChunk;
+    using ChunkBuild     = PhysicsDetail::ChunkBuild;
 
     Impl(World& world, PhysicsWorld& self);
     ~Impl();
@@ -188,6 +226,38 @@ struct PhysicsWorld::Impl
     void processContacts();
     void eraseContactsOf(uint32_t entityIndex);
     void eraseContactsOfBody(SpaceId space, JPH::BodyID id);
+
+    // ---- chunk colliders (ColliderPart.cpp, TerrainCollider.cpp, CollisionSet.cpp)
+    std::map<ChunkId, ChunkColliders> chunkColliders;  // built
+    std::map<ChunkId, PendingChunk> pendingChunks;     // requested on the pool
+    uint64_t nextToken = 1;
+    // Late pool completions check it (the World may be gone)
+    std::shared_ptr<bool> alive = std::make_shared<bool>(true);
+    // Worlds without streaming: the chunks the collision sets hold (built or pending)
+    std::set<ChunkId> setChunks;
+    // The chunk wants colliders: a space with terrain (S28a step 5 adds cells)
+    bool wantsColliders(const ChunkId& chunk) const;
+    // The chunk's colliders are built (true for a chunk that wants none)
+    bool chunkReady(const ChunkId& chunk) const;
+    // The chunks a box around (x, z) with radius r touches, clamped to the space
+    void chunksAround(SpaceId space, double x, double z, double r, std::vector<ChunkId>& out) const;
+    // Synchronous build (the residency's synchronous mode, required set chunks, rebuilds): a pending request is
+    // superseded
+    void buildChunkNow(const ChunkId& chunk);
+    // A pool job from the chunk's state now (P12); done() after the result was applied (or discarded)
+    void requestChunk(const ChunkId& chunk, int priority, std::function<void()> done);
+    void applyChunkBuild(const ChunkId& chunk, ChunkBuild&& build);
+    void dropChunk(const ChunkId& chunk);
+    void resetColliders();
+    void terrainChanged(SpaceId space, const SampleRect& box);
+    bool currentHeights(const ChunkId& chunk, PhysicsDetail::ChunkHeights& out) const;
+    void patchTerrain(const ChunkId& chunk, ChunkColliders& c, const SampleRect& box);
+    void rebuildTerrain(const ChunkId& chunk, ChunkColliders& c);
+    void attachResidency();
+    void updateCollisionSets();
+    // Some space has terrain (the held check of bodies); a scratch list
+    bool anyTerrain = false;
+    std::vector<ChunkId> scratchChunks;
 
     // ---- statistics and profiling
     PhysicsStats statistics;

@@ -34,10 +34,14 @@ PhysicsWorld::Impl::Impl(World& world, PhysicsWorld& owner) : w(world), self(own
     initJoltProcess();
     consumer      = w.structuralLog().addConsumer();
     workerThreads = w.workerThreads();
+    for (size_t i = 0; i < w.spaceCount(); ++i)
+        if (w.spaceHasTerrain(SpaceId(i))) anyTerrain = true;
 }
 
 PhysicsWorld::Impl::~Impl()
 {
+    // Late pool completions apply nothing
+    *alive = false;
     // The bodies before their systems (the systems own the body manager)
     for (auto& s : spaces)
     {

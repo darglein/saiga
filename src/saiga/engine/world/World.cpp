@@ -271,6 +271,8 @@ World::World(const WorldSetup& setup)
     // stall counters and loading screen wait for it)
     if (config.streaming && role == NetRole::Client)
         residencyPtr->setModificationGate([this](const ChunkId& c) { return chunkSynced(c); });
+    // S28a (P12): the colliders of a streaming world's chunks are a residency part (after S25's PartStored)
+    physicsPtr->attachResidency();
 }
 
 bool World::chunkSynced(const ChunkId& chunk) const
@@ -280,6 +282,8 @@ bool World::chunkSynced(const ChunkId& chunk) const
 
 void World::replaceGeneration(GenerationPlans&& plans)
 {
+    // S28a (P12): the colliders of the old plans go first
+    physicsPtr->resetColliders();
     pipeline->replacePlans(std::move(plans));
     std::vector<TerrainHeightSource> sources;
     std::vector<ContentSource> content;
@@ -1287,6 +1291,8 @@ void World::onTerrainChanged(SpaceId space, const SampleRect& box, bool load)
             emitTerrainEvent(c);
         }
     }
+    // S28a (P13): the chunk colliders the box touches are patched now (every peer, loads too)
+    physicsPtr->terrainChanged(space, box);
     // The visual dirty queue (only while a render sink is attached)
     terrainSys->terrainChanged(space, box);
     // S23b: the re-snap queue of the content sets (only while sets exist)

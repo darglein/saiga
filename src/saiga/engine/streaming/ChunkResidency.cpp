@@ -837,6 +837,9 @@ void ChunkResidency::dropAll()
     shared->inFlight      = 0;
     shared->partsInFlight = 0;
     shared->deliveries.clear();
+    // S28a: the added parts forget their chunks too (their own requests are dropped by the generation above)
+    for (const ResidencyPartInfo& p : parts)
+        if (p.reset) p.reset();
     updateCurrentStats();
 }
 

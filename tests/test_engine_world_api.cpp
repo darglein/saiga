@@ -2648,7 +2648,9 @@ TEST(WorldTools, StreamingTools)
     const Json info = call("chunk_info", obj(R"({"position": [1150, 1400]})"));
     EXPECT_EQ(info["residency"]["state"].string_value(), "resident");
     EXPECT_TRUE(info["residency"]["requested"].bool_value());
-    EXPECT_EQ(info["residency"]["parts"].array_items().size(), 2u);
+    // base, placement and (S28a) colliders
+    ASSERT_EQ(info["residency"]["parts"].array_items().size(), 3u);
+    EXPECT_EQ(info["residency"]["parts"][2].string_value(), "colliders");
     EXPECT_EQ(call("chunk_info", obj(R"({"position": [20000, 20000]})"))["residency"]["state"].string_value(), "none");
     const Json ws = call("world_status", Json::object{});
     EXPECT_TRUE(ws["streaming"]["enabled"].bool_value());

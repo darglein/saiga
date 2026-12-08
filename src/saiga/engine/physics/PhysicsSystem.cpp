@@ -53,6 +53,7 @@ void PhysicsWorld::step(double dt)
         Profiler::Timer timer(p, m.scopeSync);
         m.consumeLog();
         m.createMarked();
+        m.updateCollisionSets();
         if (host) m.syncBodies(dt);
     }
     if (host && !m.bodies.empty())

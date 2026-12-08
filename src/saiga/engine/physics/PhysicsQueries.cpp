@@ -143,15 +143,5 @@ std::vector<Entity> PhysicsWorld::overlapSphere(SpaceId space, const Vec3& cente
     return out;
 }
 
-bool PhysicsWorld::collisionReady(SpaceId space, double x, double z) const
-{
-    impl->w.checkResourceAccess(SystemResource::Physics, false, "physics().collisionReady");
-    (void)space;
-    (void)x;
-    (void)z;
-    // Terrain colliders come with their residency part (implementation step 4); the floor plane is always there
-    return true;
-}
-
 }  // namespace Engine
 }  // namespace Saiga

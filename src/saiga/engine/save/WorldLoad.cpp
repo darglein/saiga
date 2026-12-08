@@ -738,6 +738,11 @@ void WorldLoader::commit()
     if (reg.registered(Persistent::id))
         reg.view<const Persistent>().each([&](Entity e, const Persistent& x)
                                           { w.persistentIndex.emplace(x.persistentId.value, e); });
+    // S28a (P7, P12): the colliders and bodies of the replaced world go before the terrain state changes (the bodies
+    // are recreated from the loaded components in the first phase 5, the colliders by the residency or the collision
+    // sets)
+    w.physicsPtr->resetColliders();
+    w.physicsPtr->dropAllBodies();
     // S25: the stored groups and unloaded spaces (before the state entities: an unloaded space gets none)
     w.store->replace(std::move(stagedStore));
     restoreStateEntities();

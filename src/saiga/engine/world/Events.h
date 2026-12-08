@@ -68,7 +68,12 @@ struct InteractEvent
     }
 };
 
-// A contact between a and b (physics, S28); delivered to the onContact of both
+// A contact between a and b (physics, S28a; docs/engine_design.md §9.3, §11): emitted when an entity pair (or an entity
+// and a world collider: b is Entity{}) starts touching, once per pair (not per Jolt sub-shape), in the order of (a, b)
+// with a.index < b.index and world colliders after entities; point is a contact point in world coordinates, normal
+// points from a to b. Sensors (CollisionLayer::Trigger) produce it too. The touching state is derived: it starts empty
+// after a load, a chunk reload of the entity, an unfreeze and a rebuild of the collider, so a resting contact fires
+// once more there. Delivered to the onContact of both (Entity{} is skipped)
 struct ContactEvent
 {
     static constexpr const char* name = "ContactEvent";

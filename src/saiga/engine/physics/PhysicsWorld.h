@@ -32,6 +32,7 @@ namespace Saiga
 namespace Engine
 {
 class World;
+struct SampleRect;
 
 // What the physics code was built with (tests cannot include Jolt, S28 P4)
 struct PhysicsBuildInfo
@@ -91,6 +92,19 @@ class SAIGA_ENGINE_API PhysicsWorld
     void step(double dt);
     // World::setWorkerThreads (between steps): Jolt's job system follows the world's worker count (P5)
     void setWorkerThreads(int n);
+    // World::onTerrainChanged (every applied change, both roles): the built chunk colliders the box touches are patched
+    // now (P13); a pending build applies it with its result
+    void terrainChanged(SpaceId space, const SampleRect& box);
+    // A load, replaceGeneration and a client Resync (before they change the terrain state; P12): every chunk collider
+    // and pending request goes, the collision sets and the contact sets are cleared
+    void resetColliders();
+    // A load: every entity body goes (recreated from the loaded components in the next phase 5)
+    void dropAllBodies();
+    // The end of the World's construction: the residency part PartColliders of a streaming world
+    void attachResidency();
+    // Tests and tools: the chunk's colliders are built / requested on the pool
+    bool colliderBuilt(const ChunkId& chunk) const;
+    bool colliderPending(const ChunkId& chunk) const;
 
    private:
     struct Impl;

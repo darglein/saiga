@@ -67,6 +67,9 @@ struct SpaceTemplate
     // (lux-equivalent linear colour, no sun or sky) and its EV100 (a room of about 50 lux)
     Vec3 ambient = Vec3(50, 50, 50);
     double ev100 = 6;
+    // S28a (§11, P11): the height range (metres) the terrain colliders of the space's chunks keep above and below their
+    // heights for edits: an edit beyond it rebuilds the chunk's shape instead of patching it
+    double terrainEditMargin = 64;
 
     // An enclosed space of sizeChunks x sizeChunks chunks (chunk range [0, sizeChunks)^2; 4: 1 km): no terrain, no sea
     static SpaceTemplate enclosed(std::string name, int32_t sizeChunks = 4)
@@ -132,6 +135,8 @@ inline void validateSpaceTemplates(const std::vector<SpaceTemplate>& templates, 
             SAIGA_EXIT_ERROR(what + "residencyRadius must be 0 or in [simulationRadius, fullRadius] (is " +
                              std::to_string(t.residencyRadius) + ")");
         if (t.prefetchMargin < 0) SAIGA_EXIT_ERROR(what + "prefetchMargin must not be negative");
+        if (!std::isfinite(t.terrainEditMargin) || !(t.terrainEditMargin > 0))
+            SAIGA_EXIT_ERROR(what + "terrainEditMargin must be finite and positive");
         if (t.unloadMargin < 0) SAIGA_EXIT_ERROR(what + "unloadMargin must not be negative");
         if (t.farLevels != 0 && t.kind != SpaceKind::OpenWorld)
             SAIGA_EXIT_ERROR(what + "farLevels must be 0 in an enclosed space (is " + std::to_string(t.farLevels) +

@@ -82,6 +82,7 @@ struct PhysicsStats
     uint32_t terrainColliders = 0;                         // chunk height fields
     uint32_t cells            = 0;                         // compound cells (tier 1, static parts)
     uint64_t patches = 0, rebuilds = 0, cellRebuilds = 0;  // terrain patches, terrain rebuilds, cell rebuilds
+    uint64_t resets    = 0;                                // resetColliders (loads, replaceGeneration, Resync)
     uint64_t contacts  = 0;                                // ContactEvents emitted
     uint64_t overflows = 0;                                // Update errors (buffers full) and refused bodies
     double stepMs      = 0;                                // the last physics system (wall clock; not state)

@@ -2471,6 +2471,8 @@ void Replication::onResync(uint8_t from, const uint8_t* data, size_t size)
     pendingSnapshots.clear();
     buffers.clear();
     written.clear();
+    // S28a (P12): the colliders go before the terrain state changes
+    w.physicsForUpdate().resetColliders();
     // S22, S23b: the terrain modification state and the chunk records go; S26 (D11): every chunk is subscribed again
     // in the new epoch
     clearReplicatedChunkState();

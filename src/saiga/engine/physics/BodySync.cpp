@@ -247,6 +247,7 @@ void PhysicsWorld::Impl::createBody(Entity e)
     b.layer           = col.layer;
     b.sensor          = col.layer == CollisionLayer::Trigger;
     b.forcedKinematic = !b.child && w.ownerOf(e) != 0;
+    b.radius          = colliderRadius(col, w.collisionAssets());
     if (b.child && rb.type != MotionType::Kinematic)
     {
         logOnce(e, "a child body must be Kinematic (no body)");
@@ -383,12 +384,24 @@ void PhysicsWorld::Impl::syncBodies(double dt)
                 if (bi.GetObjectLayer(b.id) != layer) bi.SetObjectLayer(b.id, layer);
             }
         }
-        // Frozen (not Simulated) bodies are static and keep their velocities in RigidBody (§11)
+        // Frozen (not Simulated) bodies are static and keep their velocities in RigidBody (§11); held bodies too: their
+        // bounds touch a chunk whose colliders are not built yet (streaming, §12.3)
         const bool frozenNow  = !(reg.flags(e) & Registry::kSimulated);
         const bool wasStopped = b.frozen || b.held;
         b.frozen              = frozenNow;
-        const MotionType eff  = b.effectiveType();
-        const bool resumes    = wasStopped && !(b.frozen || b.held);
+        b.held                = false;
+        if (anyTerrain && !b.child && b.type != MotionType::Static && !b.forcedKinematic && !frozenNow)
+        {
+            chunksAround(b.space, t.position().x(), t.position().z(), b.radius, scratchChunks);
+            for (const ChunkId& c : scratchChunks)
+                if (!chunkReady(c))
+                {
+                    b.held = true;
+                    break;
+                }
+        }
+        const MotionType eff = b.effectiveType();
+        const bool resumes   = wasStopped && !(b.frozen || b.held);
         if (joltMotion(eff) != b.joltType)
         {
             setMotion(b, eff);

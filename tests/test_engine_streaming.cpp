@@ -505,7 +505,11 @@ TEST(Residency, AsyncAppliesInPhase7)
 
 TEST(Residency, StaleResultDropped)
 {
-    World w(streamingTestSetup(sharedStreamingCache()));
+    // Counts the dropped result of the base / placement job; without the colliders part (S28a), whose late deliveries
+    // of the unloaded chunks would add theirs
+    WorldSetup s                      = streamingTestSetup(sharedStreamingCache());
+    s.config.physics.terrainColliders = false;
+    World w(s);
     // One job in flight: only the held one is running when its chunk unloads (others would count their cancels too)
     StreamingSettings one;
     one.maxInFlight = 1;
@@ -588,9 +592,10 @@ TEST(Residency, ResidentVersionChange)
     w.contentRecordsForUpdate().replace(records, w.contentRecords().stamped());
     w.onRecordChanged(c);
     w.step();
-    // Not ready, the placement requested at the new version, the base pinned
+    // Not ready, the placement requested at the new version, the base pinned (S28a: the colliders stay built; their
+    // cells follow the version through onRecordChanged)
     EXPECT_FALSE(w.residency().ready(c));
-    EXPECT_EQ(w.residency().partsReady(c), uint8_t(PartBase));
+    EXPECT_EQ(w.residency().partsReady(c), uint8_t(PartBase | PartColliders));
     ASSERT_NE(w.terrain().store(0).tile(level0(c)), nullptr);
     EXPECT_TRUE(w.terrain().store(0).tile(level0(c))->pinned);
     w.residency().jobHookForTests = nullptr;

@@ -1850,6 +1850,7 @@ Json partsJson(uint8_t parts)
     if (parts & PartBase) a.push_back("base");
     if (parts & PartPlacement) a.push_back("placement");
     if (parts & PartStored) a.push_back("stored");
+    if (parts & PartColliders) a.push_back("colliders");
     return a;
 }
 

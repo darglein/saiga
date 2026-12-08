@@ -42,12 +42,14 @@ enum class ChunkState : uint8_t
     Requested,
     Resident
 };
-// The parts of a chunk's residency (S25 adds PartStored = 4 through addPart, S28 PartColliders = 8)
+// The parts of a chunk's residency (S25 adds PartStored = 4 through addPart, S28a PartColliders = 8: the chunk's
+// terrain height field and compound cells, physics/ColliderPart.cpp)
 enum ResidencyPart : uint8_t
 {
     PartBase      = 1,
     PartPlacement = 2,
-    PartStored    = 4
+    PartStored    = 4,
+    PartColliders = 8
 };
 
 // A residency part added by a consumer (S25: the chunk store's stored groups; S28 the colliders): wanted per chunk at
@@ -61,6 +63,8 @@ struct ResidencyPartInfo
     // priority: the chunk's residency priority (required -100000 + d, prefetch 50000 + d)
     std::function<void(const ChunkId&, int priority, std::function<void()> done)> request;
     std::function<void(const ChunkId&)> drop;
+    // S28a (P12): dropAll() calls it for every part (it does not call drop): the part forgets every chunk
+    std::function<void()> reset;
 };
 
 // A streaming centre (G4): the root's world position (also a held player at its current position) or the target of a
