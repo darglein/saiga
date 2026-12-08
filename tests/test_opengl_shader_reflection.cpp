@@ -133,7 +133,10 @@ Compared Compare(GLuint program, const ShaderReflection& reflection, const std::
             // OpenGL's size is that of the last member, rounded up to the alignment of the block, and with one element
             // of a runtime sized array.
             EXPECT_LE(res->block.size, uint32_t(values[1])) << name << ": " << blockName;
-            if (!storage) EXPECT_LE(uint32_t(values[1]), (res->block.size + 15) / 16 * 16) << name << ": " << blockName;
+            if (!storage)
+            {
+                EXPECT_LE(uint32_t(values[1]), (res->block.size + 15) / 16 * 16) << name << ": " << blockName;
+            }
             compared.resources++;
         }
 
@@ -158,7 +161,10 @@ Compared Compare(GLuint program, const ShaderReflection& reflection, const std::
             EXPECT_EQ(member->offset, uint32_t(v[1])) << where;
             EXPECT_EQ(member->type.glslName(), GLTypeName(static_cast<GLenum>(v[2]))) << where;
             EXPECT_EQ(member->arraySize, uint32_t(v[3])) << where;
-            if (member->arraySize != 1) EXPECT_EQ(member->arrayStride, uint32_t(v[4])) << where;
+            if (member->arraySize != 1)
+            {
+                EXPECT_EQ(member->arrayStride, uint32_t(v[4])) << where;
+            }
             if (member->type.columns > 1)
             {
                 EXPECT_EQ(member->matrixStride, uint32_t(v[5])) << where;

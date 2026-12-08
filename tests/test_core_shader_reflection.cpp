@@ -40,7 +40,10 @@ void ExpectMember(const ShaderBlock& block, const std::string& name, uint32_t of
     EXPECT_EQ(m->offset, offset) << name;
     EXPECT_EQ(m->type.glslName(), type) << name;
     EXPECT_EQ(m->arraySize, arraySize) << name;
-    if (arraySize != 1) EXPECT_EQ(m->arrayStride, arrayStride) << name;
+    if (arraySize != 1)
+    {
+        EXPECT_EQ(m->arrayStride, arrayStride) << name;
+    }
 }
 
 const std::string resources = R"(#version 450
@@ -367,7 +370,10 @@ TEST(ShaderReflection, SaigaVulkanShaders)
         {
             EXPECT_FALSE(res.name.empty()) << file;
             // A storage block of only a runtime sized array has size 0.
-            if (res.kind == ShaderResourceKind::UniformBlock) EXPECT_GT(res.block.size, 0u) << file << ": " << res.name;
+            if (res.kind == ShaderResourceKind::UniformBlock)
+            {
+                EXPECT_GT(res.block.size, 0u) << file << ": " << res.name;
+            }
         }
         resources += (int)r.resources.size();
         reflected++;
