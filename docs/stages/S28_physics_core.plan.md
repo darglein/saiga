@@ -6,7 +6,7 @@ define, contacts as entity-pair begin events, the collider delivery rule and the
 handshake, client colliders in worlds without streaming, the body-sync details.
 
 Sections follow the stage plan template of S05; "Current state", "Interfaces used", "Decisions", "API", "Algorithms",
-"Implementation steps", "Files", "Risks", "Open questions", "Design-doc amendments" and "AGENTS.md changes" are added
+"Implementation steps", "Files", "Risks", "User decisions", "Design-doc amendments" and "AGENTS.md changes" are added
 as in S24-S27 and S36. Decision IDs use the letter **P** (unused by earlier plans).
 
 **Split (P1).** One plan, two parts, each its own PR, opened as stacked PRs (AGENTS.md "Pull Requests"); every commit
@@ -117,10 +117,11 @@ scopes and counters; `WorldApi::worldStatus`.
   - `SAIGA_WITH_JOLT` defaults to the value of `SAIGA_MODULE_ENGINE` (ON by default); `Dependencies_jolt.cmake` is
     included only when the engine can be built (`SAIGA_MODULE_ENGINE AND MODULE_VULKAN`) or when `SAIGA_WITH_JOLT` was
     set explicitly (the samples), so AGENTS.md's core-only Eigen recipe does not download or build Jolt; `Dependencies_engine.cmake` sets
-    `MODULE_ENGINE` only with `JOLT_FOUND` and prints `message(WARNING "The engine module needs Jolt: configure with
-    -DSAIGA_WITH_JOLT=ON")` when the engine was requested without it (a build directory configured before S28 has
-    `SAIGA_WITH_JOLT=OFF` cached and would silently lose the engine otherwise; the CI's `grep -q "define
-    SAIGA_USE_ENGINE"` turns that into a failure). The option text becomes "Download and build the Jolt physics
+    `MODULE_ENGINE` only with `JOLT_FOUND`, and **fails the configure** (`message(FATAL_ERROR "The engine module
+    needs Jolt: configure with -DSAIGA_WITH_JOLT=ON, or -DSAIGA_MODULE_ENGINE=OFF")`, user decision 4) when
+    `SAIGA_MODULE_ENGINE` is ON, the engine's other dependencies are there (`MODULE_VULKAN`) and Jolt is off or was
+    not found. A build directory configured before S28 has `SAIGA_WITH_JOLT=OFF` cached and gets this error once
+    instead of silently losing the engine; the core-only Eigen recipe (Vulkan off) is unaffected. The option text becomes "Download and build the Jolt physics
     library (FetchContent): required by the engine module, used by the physics samples".
   - Jolt options in `Dependencies_jolt.cmake` (all `CACHE` defaults, overridable): `DOUBLE_PRECISION ON` (§9.1),
     `CROSS_PLATFORM_DETERMINISTIC OFF` (P10), `USE_ASSERTS ${SAIGA_ASSERTS}` (Jolt's asserts follow saiga's; the
@@ -132,7 +133,13 @@ scopes and counters; `WorldApi::worldStatus`.
     RelWithDebInfo), `GENERATE_DEBUG_SYMBOLS OFF` (the build type's flags decide; Jolt's own `/Zi` would write
     a shared PDB that ccache cannot cache on MSVC), the existing static / PIC / warnings / MSVC runtime / LTO / GPU
     settings unchanged. The ISA options keep Jolt's defaults (SSE4.2, AVX, AVX2, FMA, F16C, LZCNT, TZCNT): Jolt and the
-    physics sources require an x86-64-v3 CPU (the Steam Deck and the CI runners qualify; Open question 3).
+    physics sources require an x86-64-v3 CPU (the Steam Deck and the CI runners qualify), and this minimum is
+    **enforced** (user decision 3): `Dependencies_jolt.cmake` refuses ISA options below AVX2 on x86-64
+    (`FATAL_ERROR` if `USE_AVX2` is OFF), and `physics/CpuCheck.cpp` (in the main engine sources, compiled
+    without AVX, so the check itself cannot fault) checks the CPU (`__builtin_cpu_supports` on GCC / Clang, `__cpuid` / `_xgetbv` on MSVC: AVX2, FMA, BMI1, LZCNT,
+    F16C and OS support of the YMM state) at the World constructor before any Jolt code runs and aborts with
+    "saiga_engine needs an x86-64-v3 CPU (AVX2)" otherwise. Non-x86 targets (ARM64: Jolt's NEON path) are not
+    affected; a test checks that the check passes on the CI CPU.
   - The download becomes the release tarball (`URL https://github.com/jrouwe/JoltPhysics/archive/<commit>.tar.gz`,
     the same commit e77f1755) with `URL_HASH SHA256=<computed in step 1>` and `DOWNLOAD_EXTRACT_TIMESTAMP TRUE` (CMP0135)
     instead of a full git clone with history
@@ -657,9 +664,9 @@ XML skip check applies. The racing scenarios and the terraforming benchmark are 
   system), `SAIGA_STREAMING_BENCHMARK=full ./build-bench/tests/test_engine_streaming_benchmark` (the step with
   `PartColliders`; 0 stalls), `game_flight --headless --benchmark crossing` (colliders of the resident chunks on the
   pool: stalls stay 0).
-- S28b: `game_world --benchmark terraform` with collider patches (window, Open question 1), against the committed
-  baseline: `terrain_edit_ms` p95 <= 1 ms incl. the patches, `collider_rebuilds` 0; the headless
-  `TerrainEditBenchmark.ColliderPatches` numbers in Results.
+- S28b: the headless `TerrainEditBenchmark.ColliderPatches` (user decision 1: the acceptance; `terrain_edit_ms` p95
+  <= 1 ms incl. the patches, `collider_rebuilds` 0, numbers in Results). The windowed `game_world --benchmark
+  terraform` gains the same keys but is not run in S28.
 - `SAIGA_PHYSICS_BENCHMARK=full ./build-bench/tests/test_engine_physics_benchmark` (P14's choice recorded).
 
 ## Done when
@@ -669,8 +676,7 @@ XML skip check applies. The racing scenarios and the terraforming benchmark are 
 - All new tests pass in CI, incl. P17's two; every binary within its budget.
 - The physics scenarios pass in every variant (repeat with varying threads, save/load, host + client).
 - Racing drives on Jolt: its scenarios pass with re-recorded numbers, `--demo` screenshot reviewed (local).
-- Terraforming benchmark re-run with collider patches within §17.10 (local, or the headless numbers if Open question 1
-  says so).
+- Terraforming benchmark re-run with collider patches within §17.10 (the headless numbers, user decision 1).
 - `docs/engine_design.md` and `AGENTS.md` updated (below).
 
 ## Verification
@@ -782,19 +788,15 @@ DriverModel.cpp, RacingIds.h}` (removed: `Vehicle.h`, `Vehicle.cpp`), `data/raci
 7. **Download in CI**: the tarball's hash (GitHub archives are stable since 2023); a network failure fails the
    configure (as a submodule fetch would). Fallback: back to the git clone.
 
-## Open questions (with the chosen defaults)
+## User decisions (2026-12-08)
 
-1. **The windowed terraforming benchmark** (`game_world --benchmark terraform` needs a window; windows are opened
-   only when the user asks): run it locally once for the stage row's acceptance, or accept the headless
-   `TerrainEditBenchmark.ColliderPatches` numbers? Default: ask before running; the headless numbers are always
-   reported.
-2. **Racing behaviour changes** (P20): lap times and the feel of the car change; the scenarios are re-recorded rather
-   than tuned to the old numbers. Default: re-record.
-3. **AVX2 baseline for physics** (P2): Jolt's default ISA (x86-64-v3) for Jolt and the physics sources only. Default:
-   keep (Jolt is noticeably faster with AVX2; every target CPU has it); alternative: SSE4.2 only.
-
-4. **`SAIGA_WITH_JOLT=OFF` with the engine requested**: a warning and no engine (the repository's convention for
-   missing dependencies) or a configure error. Default: warning (CI fails through its module check).
+1. **Terraforming benchmark**: the headless `TerrainEditBenchmark.ColliderPatches` numbers are the stage row's
+   acceptance; the windowed `game_world --benchmark terraform` is not run.
+2. **Racing numbers**: the old lap time and scenario numbers do not matter; the scenarios are re-recorded.
+3. **AVX2 is the enforced minimum** (P2): Jolt and the physics sources keep Jolt's x86-64-v3 ISA flags, and the
+   engine refuses to run on a CPU without AVX2 / FMA / BMI / LZCNT / F16C (P2's runtime check) instead of dying with an
+   illegal instruction.
+4. **`SAIGA_MODULE_ENGINE=ON` with `SAIGA_WITH_JOLT=OFF` fails the configure** (`message(FATAL_ERROR ...)`, P2).
 
 ## Design-doc amendments (R-DOC-2, with the implementation)
 
