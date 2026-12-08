@@ -1,0 +1,230 @@
+/**
+ * Copyright (c) 2021 Darius Rückert
+ * Licensed under the MIT License.
+ * See LICENSE file for more information.
+ */
+
+// The physics benchmark (docs/engine_design.md §11, §17.7; S28a), non-gating: it prints its numbers. The quick form
+// runs in CI (a few repetitions); SAIGA_PHYSICS_BENCHMARK=full is the local form (a release build without asserts,
+// §17.10):
+// - the terrain collider build per chunk at 1 m and 2 m;
+// - the terrain edit with and without collider patches per brush radius (the patch cost);
+// - P14's measurement: StaticCompoundShape vs MutableCompoundShape cells of 10^4 boxes per chunk: ray and sphere query
+//   cost and the cell rebuild of a tombstone;
+// - the step of 10^3 dynamic boxes on a height field.
+
+#include "saiga/core/util/env.h"
+#include "saiga/engine/content/Generator.h"
+#include "saiga/engine/content/GeneratorList.h"
+#include "saiga/engine/content/gen/FlatGenerator.h"
+#include "saiga/engine/physics/CollisionAssets.h"
+#include "saiga/engine/physics/PhysicsWorld.h"
+#include "saiga/engine/terrain/TerrainBrush.h"
+#include "saiga/engine/world/World.h"
+
+#include "gtest/gtest.h"
+
+#include <chrono>
+#include <cstdio>
+#include <memory>
+
+#include "physics_test_setup.h"
+#include "terrain_test_hooks.h"
+
+using namespace Saiga;
+using namespace Saiga::Engine;
+using namespace PhysicsTest;
+using namespace TerrainTestHooks;
+
+namespace
+{
+bool fullBenchmark()
+{
+    const auto v = GetEnvIfSet("SAIGA_PHYSICS_BENCHMARK");
+    return v && *v == "full";
+}
+
+double nowMs()
+{
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// 10^4 boxes per chunk on a 100 x 100 grid (2.56 m), every candidate accepted; no terrain (the floor plane)
+class BoxFieldGenerator final : public Generator
+{
+   public:
+    static constexpr uint32_t kPerChunk = 10000;
+    const char* name() const override { return "bench_boxes"; }
+    uint16_t version() const override { return 1; }
+    std::vector<GeneratorSlot> slots() const override { return {{"box", TombstoneOnEdit, {"bench/box"}}}; }
+    bool hasTerrain() const override { return false; }
+    void plan(uint16_t, WorldPlan&) const override {}
+    int32_t height(uint16_t, const WorldPlan&, int64_t, int64_t) const override { return 0; }
+    bool candidate(uint16_t, const WorldPlan&, ChunkId, uint32_t, uint32_t counter, Candidate& out) const override
+    {
+        out.meshSlot = 0;
+        out.x        = int32_t(counter % 100) * 655 + 300;
+        out.z        = int32_t(counter / 100) * 655 + 300;
+        out.yaw      = uint16_t((counter * 977u) & 0xffffu);
+        out.scale    = 1024;
+        return true;
+    }
+    uint32_t candidatesPerChunk(uint32_t) const override { return kPerChunk; }
+    uint32_t keptCount(uint16_t, uint32_t, int) const override { return kPerChunk; }
+    void grassMask(uint16_t, const WorldPlan& plan, ChunkId, GrassMask& out) const override
+    {
+        zeroGrassMask(plan, out);
+    }
+};
+
+void boxFieldGenerators(GeneratorList& l)
+{
+    l.add(1, std::make_shared<BoxFieldGenerator>());
+}
+
+void boxAssets(CollisionAssetList& l, const World&)
+{
+    CollisionMeshData d;
+    CollisionPart p;
+    p.kind    = CollisionPart::Kind::Box;
+    p.extents = {512, 512, 512};
+    p.centre  = {0, 512, 0};
+    d.parts.push_back(p);
+    l.add("bench/box", d);
+}
+
+void reportCells(bool mutableCells, int rays)
+{
+    WorldSetup s                         = flatPhysicsSetup();
+    s.config.spaceTemplates[0].generator = 1;
+    s.generators                         = boxFieldGenerators;
+    s.collisionAssets                    = boxAssets;
+    s.config.physics.mutableCells        = mutableCells;
+    // Only the marker's chunk
+    s.config.physics.requiredMargin = 1;
+    s.config.physics.prefetchRadius = 1;
+    World w(s);
+    w.setStreamingSynchronous(true);
+    spawnBox(w, Vec3(128, 50, 128), Vec3(0.5, 0.5, 0.5), MotionType::Kinematic);
+    const double t0 = nowMs();
+    w.step();
+    const double buildMs = nowMs() - t0;
+    const ChunkId c      = w.chunkAt(0, 128, 128);
+    ASSERT_EQ(w.physics().cellMembers(c), BoxFieldGenerator::kPerChunk);
+    Rng rng(3);
+    int hits        = 0;
+    const double t1 = nowMs();
+    for (int i = 0; i < rays; ++i)
+    {
+        const double x = 2 + rng.uniform() * 252, z = 2 + rng.uniform() * 252;
+        RayHit hit;
+        if (w.physics().raycast(0, Vec3(x, 5, z), Vec3(x, -1, z), hit) && hit.kind == HitKind::Cell) hits++;
+    }
+    const double rayUs = (nowMs() - t1) * 1000 / rays;
+    // Overlaps against the cells: entity bodies only in the result, the cells are traversed anyway
+    const double t2 = nowMs();
+    size_t found    = 0;
+    for (int i = 0; i < rays; ++i)
+        found += w.physics().overlapSphere(0, Vec3(2 + rng.uniform() * 252, 1, 2 + rng.uniform() * 252), 2).size();
+    const double sphereUs = (nowMs() - t2) * 1000 / rays;
+    // The rebuild of one cell after a tombstone
+    const int tombstones = 20;
+    const double t3      = nowMs();
+    for (int i = 0; i < tombstones; ++i)
+    {
+        InstanceKey k;
+        k.generatorSlot = 0;
+        k.counter       = uint32_t(i * 487) % BoxFieldGenerator::kPerChunk;
+        w.tombstone(c, k);
+    }
+    const double rebuildMs = (nowMs() - t3) / tombstones;
+    std::printf(
+        "  cells %s: chunk build %.2f ms (10^4 boxes, %u cells), ray %.2f us (%d of %d hit a cell), "
+        "sphere %.2f us, cell rebuild %.3f ms\n",
+        mutableCells ? "mutable" : "static", buildMs, unsigned(w.physics().stats().cells), rayUs, hits, rays, sphereUs,
+        rebuildMs);
+    (void)found;
+}
+}  // namespace
+
+// P14's measurement: queries and rebuilds of static vs mutable compound cells (the faster for queries is the default)
+TEST(PhysicsBenchmark, CompoundCells)
+{
+    const int rays = fullBenchmark() ? 100000 : 2000;
+    for (bool m : {false, true}) reportCells(m, rays);
+}
+
+// The terrain collider build per chunk (1 m and 2 m) and the edit time with and without collider patches
+TEST(PhysicsBenchmark, TerrainColliders)
+{
+    for (int spacing : {2, 1})
+    {
+        WorldSetup s = flatPhysicsSetup();
+        s.config.spaceTemplates.clear();
+        s.config.spaceTemplates.push_back(testSpaceTemplate(16, spacing, periodic4096Hook));
+        s.generators                    = registerTestHookGenerators;
+        s.config.physics.prefetchRadius = fullBenchmark() ? 600 : 300;
+        World w(s);
+        w.setStreamingSynchronous(true);
+        const double c = 2048;
+        spawnBox(w, Vec3(c, w.terrainHeight(0, c, c) + 100, c), Vec3(0.5, 0.5, 0.5), MotionType::Kinematic);
+        const double t0 = nowMs();
+        w.step();
+        const double perChunk = (nowMs() - t0) / std::max(1u, w.physics().stats().terrainColliders);
+        std::printf("  terrain colliders %d m: %u chunks, %.3f ms per chunk build (step incl.)\n", spacing,
+                    unsigned(w.physics().stats().terrainColliders), perChunk);
+        // Edits on the chunk corner (four patches) with colliders, and the same edits in a world without them
+        World bare(s);
+        for (double radius : {4.0, 8.0, 16.0, 32.0})
+        {
+            const int edits = fullBenchmark() ? 200 : 20;
+            auto run        = [&](World& x)
+            {
+                const double t = nowMs();
+                for (int i = 0; i < edits; ++i)
+                {
+                    TerrainBrush b;
+                    b.op       = (i % 2) ? TerrainBrush::Add : TerrainBrush::Subtract;
+                    b.center   = Vec3(c + 0.37 * i, 0, c - 0.29 * i);
+                    b.radius   = radius;
+                    b.strength = 0.25;
+                    x.editTerrain(0, b);
+                }
+                return (nowMs() - t) / edits;
+            };
+            const uint64_t patches = w.physics().stats().patches;
+            const double with      = run(w);
+            const double without   = run(bare);
+            std::printf(
+                "    radius %4.0f m: edit %.3f ms with colliders, %.3f ms without: patch %.3f ms (%.1f patches "
+                "per edit, %llu rebuilds)\n",
+                radius, with, without, with - without, double(w.physics().stats().patches - patches) / edits,
+                (unsigned long long)w.physics().stats().rebuilds);
+        }
+    }
+}
+
+// The step of 10^3 dynamic boxes falling onto a height field (2 m) and resting
+TEST(PhysicsBenchmark, ThousandBoxes)
+{
+    WorldSetup s = flatPhysicsSetup();
+    s.config.spaceTemplates.clear();
+    s.config.spaceTemplates.push_back(testSpaceTemplate(16, 2, periodic4096Hook));
+    s.generators    = registerTestHookGenerators;
+    s.workerThreads = fullBenchmark() ? 4 : 2;
+    World w(s);
+    w.setStreamingSynchronous(true);
+    for (int i = 0; i < 1000; ++i)
+    {
+        const double x = 2000 + (i % 32) * 3.0, z = 2000 + (i / 32) * 3.0;
+        spawnBox(w, Vec3(x, w.terrainHeight(0, x, z) + 2 + (i % 7) * 0.3, z));
+    }
+    w.step();  // bodies and colliders
+    const int steps = fullBenchmark() ? 600 : 60;
+    const double t0 = nowMs();
+    w.step(steps);
+    const double ms = (nowMs() - t0) / steps;
+    std::printf("  1000 boxes on a height field, %d threads: %.3f ms per step (%d steps), %u active at the end\n",
+                w.workerThreads(), ms, steps, unsigned(w.physics().stats().active));
+    EXPECT_EQ(w.physics().stats().overflows, 0u);
+}

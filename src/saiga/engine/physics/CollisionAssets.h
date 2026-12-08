@@ -100,5 +100,11 @@ class SAIGA_ENGINE_API CollisionAssetList
     std::vector<std::string> duplicates;  // names added twice (validate reports the first)
 };
 
+// The collision hash (S28a P14, R-CONTENT-1): FNV-1a over the terrain colliders' parameters (terrainBitsPerSample,
+// terrainBlockSize), the setup statics with their assets and, per generator in name order and slot of the slot table's
+// prefix (slotPrefix: the slot count per generator, null: every slot), the slot's mesh names that have a collision
+// asset with the asset's integer data. Host and clients must agree on it (the handshake, protocol 4). Not saved
+SAIGA_ENGINE_API uint64_t collisionHash(const World& world, const std::vector<uint32_t>* slotPrefix = nullptr);
+
 }  // namespace Engine
 }  // namespace Saiga

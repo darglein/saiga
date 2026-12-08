@@ -88,7 +88,7 @@ void PhysicsWorld::Impl::updateCollisionSets()
     const Registry& reg = w.registry();
     auto addCentre      = [&](SpaceId s, const Vec3& p, double r)
     {
-        if (!p.allFinite() || !w.spaceHasTerrain(s)) return;
+        if (!p.allFinite() || !(w.spaceHasTerrain(s) || spaceHasCells(s))) return;
         // Positions to 1 m, the radius rounded up: conservative within a metre
         centres.insert({s, int64_t(std::floor(p.x())), int64_t(std::floor(p.z())), int64_t(std::ceil(r)) + 1});
     };

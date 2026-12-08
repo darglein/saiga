@@ -1178,6 +1178,8 @@ void World::onRecordChanged(const ChunkId& chunk)
     if (repl && isHost() && !loadInProgress) repl->regionSubscriptions().chunkChanged(chunk);
     // The chunk's generator grass mask (a placement-version change)
     terrainSys->recordChanged(chunk);
+    // S28a (P14): the chunk's compound cells (tombstones, placement versions)
+    physicsPtr->recordChanged(chunk);
     for (const auto& l : recordListeners) l.second(chunk);
 }
 

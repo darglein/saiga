@@ -6,6 +6,7 @@
 
 #include "saiga/engine/net/JoinCheck.h"
 
+#include "saiga/engine/physics/CollisionAssets.h"
 #include "saiga/engine/world/World.h"
 
 namespace Saiga
@@ -32,6 +33,7 @@ JoinRequest joinRequestOf(const World& w)
         g.storeBelow = e->retirement.storeBelow;
         r.generators.push_back(std::move(g));
     }
+    r.collisionHash = collisionHash(w);
     return r;
 }
 
@@ -105,6 +107,16 @@ std::optional<std::pair<JoinRejectReason, std::string>> checkJoinRequest(const W
                               std::to_string(hostGens[i]->retirement.storeBelow) + " on the host, below " +
                               std::to_string(r.generators[i].storeBelow) + " on this client"};
     }
+    // S28a (P14): the same build of every generator has the same collision assets; a newer client compares the host's
+    // slot prefix with the generation info's collision hash (adoptablePins)
+    bool sameBuild = true;
+    for (size_t i = 0; i < hostGens.size(); ++i)
+        sameBuild = sameBuild && r.generators[i].version == hostGens[i]->generator->version() &&
+                    r.generators[i].slots.size() == hostGens[i]->slots.size();
+    if (sameBuild && r.collisionHash != collisionHash(host))
+        return Result{
+            JoinRejectReason::CollisionMismatch,
+            "collision assets differ (the collision hash of the meshes, setup statics and terrain colliders)"};
     return std::nullopt;
 }
 
@@ -148,6 +160,13 @@ bool adoptablePins(const World& client, const GenerationInfo& host, GenerationPi
         pins.pinned[name]  = h.pinned;
         pins.current[name] = h.current;
     }
+    // S28a (P14): the collision assets over the host's slot prefix
+    std::vector<uint32_t> prefix;
+    for (const GenerationInfo::Generator& h : host.generators) prefix.push_back(uint32_t(h.slots.size()));
+    if (collisionHash(client, &prefix) != host.collisionHash)
+        return (
+            error = "collision assets differ (the collision hash of the meshes, setup statics and terrain colliders)",
+            false);
     return true;
 }
 

@@ -267,6 +267,9 @@ if (MODULE_ENGINE)
     # S28a: the physics core (Jolt runtime, lint, bodies, contacts, queries)
     saiga_test(test_engine_physics.cpp "saiga_engine")
     saiga_test(test_engine_physics_terrain.cpp "saiga_engine")
+    saiga_test(test_engine_physics_content.cpp "saiga_engine")
+    # The non-gating physics benchmark (SAIGA_PHYSICS_BENCHMARK=full: the local form)
+    saiga_test(test_engine_physics_benchmark.cpp "saiga_engine")
 
     # Compile-fail tests of the visit field rules (docs/engine_design.md §7.2): case 0 must compile, the others must
     # fail with their static_assert message. The targets are not built by default; ctest builds them one at a time.

@@ -7,6 +7,7 @@
 #include "saiga/engine/net/GenerationInfo.h"
 
 #include "saiga/engine/content/GenerationPipeline.h"
+#include "saiga/engine/physics/CollisionAssets.h"
 #include "saiga/engine/world/World.h"
 
 namespace Saiga
@@ -38,6 +39,8 @@ GenerationInfo generationInfoOf(const World& world)
     }
     m.spaceCount   = uint32_t(plans.spaces.size());
     m.combinedHash = plans.combinedHash;
+    // S28a (P14): the collision assets of the host's slot tables and setup
+    m.collisionHash = collisionHash(world);
     return m;
 }
 
@@ -61,6 +64,7 @@ void encodeGenerationInfo(const GenerationInfo& m, std::vector<uint8_t>& out)
     }
     putU32(out, m.spaceCount);
     putU64(out, m.combinedHash);
+    putU64(out, m.collisionHash);
 }
 
 bool decodeGenerationInfo(WireReader& r, GenerationInfo& out, std::string& error)
@@ -91,8 +95,9 @@ bool decodeGenerationInfo(WireReader& r, GenerationInfo& out, std::string& error
         g.farHash    = r.u64();
         g.storeBelow = r.u16();
     }
-    out.spaceCount   = r.u32();
-    out.combinedHash = r.u64();
+    out.spaceCount    = r.u32();
+    out.combinedHash  = r.u64();
+    out.collisionHash = r.u64();
     if (!r.ok) return (error = "generation info: truncated or a name above 256 bytes", false);
     return true;
 }

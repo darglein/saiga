@@ -102,9 +102,12 @@ class SAIGA_ENGINE_API PhysicsWorld
     void dropAllBodies();
     // The end of the World's construction: the residency part PartColliders of a streaming world
     void attachResidency();
-    // Tests and tools: the chunk's colliders are built / requested on the pool
+    // World::onRecordChanged (S28a P14): the chunk's cells follow its placement version and tombstones
+    void recordChanged(const ChunkId& chunk);
+    // Tests and tools: the chunk's colliders are built / requested on the pool; the sub-shapes of its cells
     bool colliderBuilt(const ChunkId& chunk) const;
     bool colliderPending(const ChunkId& chunk) const;
+    uint32_t cellMembers(const ChunkId& chunk) const;
 
    private:
     struct Impl;

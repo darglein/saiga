@@ -17,6 +17,7 @@
 #include "saiga/engine/physics/PhysicsConfig.h"
 #include "saiga/engine/physics/PhysicsTypes.h"
 #include "saiga/engine/physics/PhysicsWorld.h"
+#include "saiga/engine/physics/internal/ColliderCells.h"
 #include "saiga/engine/physics/internal/JoltIncludes.h"
 #include "saiga/engine/physics/internal/SpaceSystem.h"
 #include "saiga/engine/physics/internal/TerrainCollider.h"
@@ -36,6 +37,7 @@ namespace Engine
 class World;
 struct Collider;
 class CollisionAssetList;
+struct ChunkPlacement;
 
 namespace PhysicsDetail
 {
@@ -122,12 +124,24 @@ struct BodyEntry
     }
 };
 
-// The world colliders of a chunk (P11, P14): the terrain height field (spaces with terrain)
+// The world colliders of a chunk (P11, P14): the terrain height field (spaces with terrain) and the compound cells
 struct ChunkColliders
 {
     JPH::BodyID terrain;
     JPH::Ref<JPH::HeightFieldShape> heightField;
     int32_t ref = 0, samples = 0, spacing = 1;
+    struct Cell
+    {
+        uint32_t index = 0;
+        JPH::BodyID body;
+        std::vector<InstanceKey> keys;  // the tier-1 instances it holds
+        bool hasReSnap   = false;
+        uint32_t members = 0;
+    };
+    std::vector<Cell> cells;  // sorted by index
+    // What the cells were built with: the effective placement version and the tombstones
+    uint16_t placementVersion = 0;
+    std::vector<InstanceKey> tombstones;
 };
 
 // A chunk whose colliders are being built on the pool (P12): the request's token (a late result of a dropped or reset
@@ -146,6 +160,9 @@ struct ChunkBuild
     JPH::Ref<JPH::HeightFieldShape> heightField;
     int32_t ref = 0, samples = 0, spacing = 1;
     std::string error;
+    std::vector<CellBuild> cells;
+    uint16_t placementVersion = 0;
+    std::vector<InstanceKey> tombstones;
 };
 
 // A bounding radius of a collider around its entity (shape and offset)
@@ -236,9 +253,9 @@ struct PhysicsWorld::Impl
     // Worlds without streaming: the chunks the collision sets hold (built or pending)
     std::set<ChunkId> setChunks;
     // The chunk wants colliders: a space with terrain (S28a step 5 adds cells)
-    bool wantsColliders(const ChunkId& chunk) const;
+    bool wantsColliders(const ChunkId& chunk);
     // The chunk's colliders are built (true for a chunk that wants none)
-    bool chunkReady(const ChunkId& chunk) const;
+    bool chunkReady(const ChunkId& chunk);
     // The chunks a box around (x, z) with radius r touches, clamped to the space
     void chunksAround(SpaceId space, double x, double z, double r, std::vector<ChunkId>& out) const;
     // Synchronous build (the residency's synchronous mode, required set chunks, rebuilds): a pending request is
@@ -255,6 +272,19 @@ struct PhysicsWorld::Impl
     void rebuildTerrain(const ChunkId& chunk, ChunkColliders& c);
     void attachResidency();
     void updateCollisionSets();
+
+    // ---- compound cells (ColliderCells.cpp)
+    std::vector<int8_t> spaceCellFlags;  // per space: -1 unknown, 0 / 1 (reset with the plans)
+    // The space's generator has a non-cosmetic slot or a prefab static part whose mesh has a collision asset
+    bool spaceHasCells(SpaceId space);
+    void prepareCells(const ChunkId& chunk, PhysicsDetail::CellInputs& in);
+    std::shared_ptr<const ChunkPlacement> placementNow(const ChunkId& chunk, uint16_t version) const;
+    void addCells(const ChunkId& chunk, ChunkColliders& c, std::vector<PhysicsDetail::CellBuild>&& cells);
+    void removeCells(const ChunkId& chunk, ChunkColliders& c, const std::vector<uint32_t>& only);
+    // Synchronous (only: these cells, sorted; empty: all)
+    void rebuildCells(const ChunkId& chunk, ChunkColliders& c, const std::vector<uint32_t>& only);
+    void recordChanged(const ChunkId& chunk);
+    void reSnapCells(const ChunkId& chunk, ChunkColliders& c, const SampleRect& box);
     // Some space has terrain (the held check of bodies); a scratch list
     bool anyTerrain = false;
     std::vector<ChunkId> scratchChunks;

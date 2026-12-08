@@ -66,12 +66,12 @@ void buildTerrainPart(const ChunkBase* base, const TerrainEditStore::FrozenTerra
 }
 }  // namespace
 
-bool PhysicsWorld::Impl::wantsColliders(const ChunkId& chunk) const
+bool PhysicsWorld::Impl::wantsColliders(const ChunkId& chunk)
 {
-    return chunk.space < w.spaceCount() && w.spaceHasTerrain(chunk.space);
+    return chunk.space < w.spaceCount() && (w.spaceHasTerrain(chunk.space) || spaceHasCells(chunk.space));
 }
 
-bool PhysicsWorld::Impl::chunkReady(const ChunkId& chunk) const
+bool PhysicsWorld::Impl::chunkReady(const ChunkId& chunk)
 {
     return !wantsColliders(chunk) || chunkColliders.count(chunk) != 0;
 }
@@ -122,6 +122,17 @@ void PhysicsWorld::Impl::buildChunkNow(const ChunkId& chunk)
         w.terrainEdits().freeze(chunk, deltas);
         buildTerrainPart(base.get(), deltas, cfg, w.spaceTemplate(chunk.space).terrainEditMargin, b);
     }
+    if (spaceHasCells(chunk.space))
+    {
+        CellInputs in;
+        prepareCells(chunk, in);
+        std::shared_ptr<const ChunkPlacement> placement;
+        if (!in.slots.empty()) placement = placementNow(chunk, in.version);
+        const SpaceId s = chunk.space;
+        buildCells(in, placement.get(), [&](int64_t i, int64_t k) { return w.terrainSample(s, i, k); }, {}, b.cells);
+        b.placementVersion = in.version;
+        b.tombstones       = in.tombstones;
+    }
     applyChunkBuild(chunk, std::move(b));
 }
 
@@ -143,11 +154,37 @@ void PhysicsWorld::Impl::requestChunk(const ChunkId& chunk, int priority, std::f
     const PhysicsConfig config = cfg;
     const double margin        = w.spaceTemplate(chunk.space).terrainEditMargin;
     auto result                = std::make_shared<ChunkBuild>();
-    StreamingPool::Job job     = [source, chunk, deltas, config, margin, terrain, result](const std::atomic<bool>&)
+    // The cells' inputs (asset shapes, slots, tombstones, the static list) on the main thread
+    const bool cells = spaceHasCells(chunk.space);
+    auto inputs      = std::make_shared<CellInputs>();
+    if (cells) prepareCells(chunk, *inputs);
+    StreamingPool::Job job =
+        [source, chunk, deltas, config, margin, terrain, cells, inputs, result](const std::atomic<bool>&)
     {
-        if (!terrain) return;
-        std::shared_ptr<const ChunkBase> base = source.baseInJob(chunk);
-        buildTerrainPart(base.get(), deltas, config, margin, *result);
+        std::shared_ptr<const ChunkBase> base;
+        ChunkHeights heights;
+        if (terrain)
+        {
+            base = source.baseInJob(chunk);
+            buildTerrainPart(base.get(), deltas, config, margin, *result);
+            if (base) chunkHeights(*base, deltas, heights);
+        }
+        if (!cells) return;
+        std::shared_ptr<const ChunkPlacement> placement;
+        if (!inputs->slots.empty()) placement = source.placementInJob(chunk, inputs->version);
+        // The re-snapped instances on the snapshot's surface (the chunk's closed sample range)
+        const int64_t S  = int64_t(heights.samples) - 1;
+        const int64_t i0 = int64_t(chunk.x) * S, k0 = int64_t(chunk.z) * S;
+        auto sample = [&](int64_t i, int64_t k)
+        {
+            const int64_t x = std::min(std::max<int64_t>(i - i0, 0), S), z = std::min(std::max<int64_t>(k - k0, 0), S);
+            return heights.heights[size_t(z * heights.samples + x)];
+        };
+        std::function<int32_t(int64_t, int64_t)> fn;
+        if (heights.samples > 1) fn = sample;
+        buildCells(*inputs, placement.get(), fn, {}, result->cells);
+        result->placementVersion = inputs->version;
+        result->tombstones       = inputs->tombstones;
     };
     std::shared_ptr<bool> live           = alive;
     Impl* self                           = this;
@@ -161,10 +198,18 @@ void PhysicsWorld::Impl::requestChunk(const ChunkId& chunk, int priority, std::f
                 const PendingChunk pending = it->second;
                 self->pendingChunks.erase(it);
                 self->applyChunkBuild(chunk, std::move(*result));
-                // What changed since the request (P12): the terrain patched (or rebuilt)
+                // What changed since the request (P12): the terrain patched (or rebuilt), the cells re-snapped or
+                // rebuilt
                 auto built = self->chunkColliders.find(chunk);
-                if (built != self->chunkColliders.end() && !pending.box.empty())
-                    self->patchTerrain(chunk, built->second, pending.box);
+                if (built != self->chunkColliders.end())
+                {
+                    if (!pending.box.empty())
+                    {
+                        self->patchTerrain(chunk, built->second, pending.box);
+                        self->reSnapCells(chunk, built->second, pending.box);
+                    }
+                    if (pending.recordChanged) self->recordChanged(chunk);
+                }
             }
         }
         if (done) done();
@@ -207,7 +252,11 @@ void PhysicsWorld::Impl::applyChunkBuild(const ChunkId& chunk, ChunkBuild&& b)
             }
         }
     }
-    chunkColliders[chunk] = std::move(c);
+    c.placementVersion     = b.placementVersion;
+    c.tombstones           = std::move(b.tombstones);
+    ChunkColliders& stored = chunkColliders[chunk];
+    stored                 = std::move(c);
+    addCells(chunk, stored, std::move(b.cells));
 }
 
 void PhysicsWorld::Impl::dropChunk(const ChunkId& chunk)
@@ -223,6 +272,7 @@ void PhysicsWorld::Impl::dropChunk(const ChunkId& chunk)
             statistics.terrainColliders--;
         }
     }
+    removeCells(chunk, it->second, {});
     chunkColliders.erase(it);
 }
 
@@ -235,6 +285,8 @@ void PhysicsWorld::Impl::resetColliders()
     setChunks.clear();
     touching.clear();
     subToPair.clear();
+    // The plans may change (replaceGeneration, a load): the spaces' cell flags are evaluated again
+    spaceCellFlags.clear();
     statistics.resets++;
 }
 
@@ -260,7 +312,11 @@ void PhysicsWorld::Impl::terrainChanged(SpaceId s, const SampleRect& box)
                 continue;
             auto built = chunkColliders.find(c);
             if (built != chunkColliders.end())
+            {
                 patchTerrain(c, built->second, box);
+                // P13: the re-snapped tier-1 instances in the box (grown by one sample) move with the surface
+                reSnapCells(c, built->second, box);
+            }
             else
             {
                 auto pending = pendingChunks.find(c);
@@ -271,6 +327,9 @@ void PhysicsWorld::Impl::terrainChanged(SpaceId s, const SampleRect& box)
 
 void PhysicsWorld::Impl::attachResidency()
 {
+    // The held check of bodies (with the collision assets known now): some space has colliders
+    for (size_t i = 0; i < w.spaceCount(); ++i)
+        if (w.spaceHasTerrain(SpaceId(i)) || spaceHasCells(SpaceId(i))) anyTerrain = true;
     if (!w.streaming() || !cfg.terrainColliders) return;
     ResidencyPartInfo part;
     part.bit     = PartColliders;

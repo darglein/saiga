@@ -712,7 +712,9 @@ bool sameBases(const World& a, const World& b, const ChunkId& c)
 
 TEST(Retirement, ProtocolVersion3)
 {
-    EXPECT_EQ(kProtocolVersion, 3u);
+    // 3 since S27d; 4 since S28a (the collision hash): storeBelow stays in both
+    EXPECT_GE(kProtocolVersion, 3u);
+    EXPECT_EQ(kProtocolVersion, 4u);
     // storeBelow travels in JoinRequest and the generation info
     World h(setupOf(kConvertBuild));
     JoinRequest req = joinRequestOf(h);

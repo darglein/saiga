@@ -14,12 +14,15 @@
 
 #include "saiga/core/util/assert.h"
 #include "saiga/engine/content/ContentConvert.h"
+#include "saiga/engine/content/GeneratorList.h"
+#include "saiga/engine/core/Hash.h"
 #include "saiga/engine/core/Log.h"
 #include "saiga/engine/physics/CollisionAssets.h"
 #include "saiga/engine/physics/internal/Convert.h"
 #include "saiga/engine/physics/internal/PhysicsWorldImpl.h"
 #include "saiga/engine/world/World.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace Saiga
@@ -236,6 +239,86 @@ const JPH::Shape* PhysicsWorld::Impl::assetShape(int index)
             SAIGA_LOG("physics", "the collision asset '%s' has no valid shape: %s", a.name.c_str(), error.c_str());
     }
     return assetState[size_t(index)] == 1 ? assetShapes[size_t(index)].GetPtr() : nullptr;
+}
+
+namespace
+{
+struct CollisionHasher
+{
+    uint64_t h = kFnvOffset;
+    template <class T>
+    void pod(const T& v)
+    {
+        h = fnv1a64Bytes(&v, sizeof(T), h);
+    }
+    void str(const std::string& s)
+    {
+        pod(uint64_t(s.size()));
+        h = fnv1a64Bytes(s.data(), s.size(), h);
+    }
+    void asset(const CollisionAssetList::Asset& a)
+    {
+        str(a.name);
+        pod(uint64_t(a.data.parts.size()));
+        for (const CollisionPart& p : a.data.parts)
+        {
+            pod(uint8_t(p.kind));
+            for (int32_t v : p.centre) pod(v);
+            pod(p.yaw);
+            for (int32_t v : p.extents) pod(v);
+            pod(uint64_t(p.vertices.size()));
+            for (const auto& v : p.vertices)
+                for (int32_t c : v) pod(c);
+            pod(uint64_t(p.indices.size()));
+            for (uint32_t i : p.indices) pod(i);
+        }
+    }
+};
+}  // namespace
+
+uint64_t collisionHash(const World& world, const std::vector<uint32_t>* slotPrefix)
+{
+    const CollisionAssetList& assets = world.collisionAssets();
+    const PhysicsConfig& config      = world.worldConfig().physics;
+    CollisionHasher x;
+    x.pod(int32_t(config.terrainBitsPerSample));
+    x.pod(int32_t(config.terrainBlockSize));
+    // The setup statics with their assets
+    x.pod(uint64_t(assets.statics().size()));
+    for (const CollisionStatic& s : assets.statics())
+    {
+        x.pod(s.space);
+        x.pod(s.position.x());
+        x.pod(s.position.y());
+        x.pod(s.position.z());
+        x.pod(s.rotation.w());
+        x.pod(s.rotation.x());
+        x.pod(s.rotation.y());
+        x.pod(s.rotation.z());
+        if (const CollisionAssetList::Asset* a = assets.find(s.asset)) x.asset(*a);
+    }
+    // The slots' mesh names with an asset, per generator in name order, sorted per slot
+    const std::vector<const GeneratorList::Entry*> gens = world.generators().byName();
+    for (size_t i = 0; i < gens.size(); ++i)
+    {
+        const std::vector<GeneratorSlot>& slots = gens[i]->slots;
+        size_t n                                = slots.size();
+        if (slotPrefix) n = i < slotPrefix->size() ? std::min<size_t>(n, (*slotPrefix)[i]) : 0;
+        x.str(gens[i]->generator->name());
+        x.pod(uint64_t(n));
+        for (size_t k = 0; k < n; ++k)
+        {
+            std::vector<std::string> names;
+            for (const std::string& m : slots[k].meshes)
+                if (assets.find(m)) names.push_back(m);
+            std::sort(names.begin(), names.end());
+            names.erase(std::unique(names.begin(), names.end()), names.end());
+            x.str(slots[k].name);
+            x.pod(uint64_t(names.size()));
+            for (const std::string& m : names) x.asset(*assets.find(m));
+        }
+    }
+    return x.h;
 }
 
 }  // namespace Engine
