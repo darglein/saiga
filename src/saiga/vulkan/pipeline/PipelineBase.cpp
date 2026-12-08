@@ -11,7 +11,9 @@
 
 #include "ShaderLayout.h"
 
+#include <algorithm>
 #include <iostream>
+#include <map>
 
 namespace Saiga
 {
@@ -64,13 +66,17 @@ bool PipelineBase::updateLayouts(const ShaderPipelineBase& shaders, bool reloadi
     std::string reason;
     if (!shaders.reflection(merged, &reason))
     {
-        if (!layoutFromShaders)
+        // Only SPIR-V without names is not checked: stages that don't fit each other are an error
+        bool reflectable = true;
+        for (size_t i = 0; const ShaderModule* module = shaders.moduleAt(i); ++i)
+            reflectable = reflectable && module->reflectionValid();
+        if (!layoutFromShaders && !reflectable)
         {
             // A layout by hand for SPIR-V without names: not checked
             shaderReflection = ShaderReflection();
             return true;
         }
-        if (error) *error = "the layout can't be read from the shaders: " + reason;
+        if (error) *error = (reflectable ? "" : "the layout can't be read from the shaders: ") + reason;
         return false;
     }
 
@@ -168,7 +174,8 @@ bool PipelineBase::updateLayouts(const ShaderPipelineBase& shaders, bool reloadi
     // The names for DescriptorSet::assign(name, ...)
     for (uint32_t set = 0; set < descriptorSetLayouts.size(); ++set)
     {
-        auto& layout = descriptorSetLayouts[set];
+        auto& layout                                 = descriptorSetLayouts[set];
+        const std::map<std::string, uint32_t> before = layout.getNames();
         layout.clearNames();
         for (const auto& res : merged.resources)
         {
@@ -180,6 +187,8 @@ bool PipelineBase::updateLayouts(const ShaderPipelineBase& shaders, bool reloadi
                 if (res.isBlock()) layout.setName(res.block.blockName, index);
             }
         }
+        // Resources that swapped bindings of the same type: the same Vulkan layout, but the sets must map again
+        if (reloading && layout.is_created() && layout.getNames() != before) layout.namesChanged();
     }
     shaderReflection = std::move(merged);
     return true;
@@ -215,7 +224,8 @@ bool PipelineBase::blockSizeMatches(const std::string& name, size_t bytes, std::
 {
     const ShaderBlock* block = nullptr;
     if (const ShaderResource* res = shaderReflection.resource(name); res && res->isBlock()) block = &res->block;
-    if (!block && shaderReflection.pushConstants && shaderReflection.pushConstants->block.blockName == name)
+    if (!block && shaderReflection.pushConstants &&
+        (shaderReflection.pushConstants->block.blockName == name || shaderReflection.pushConstants->name == name))
         block = &shaderReflection.pushConstants->block;
     if (!block)
     {
@@ -241,20 +251,45 @@ void PipelineBase::checkBlockSize(const std::string& name, size_t bytes) const
 
 void PipelineBase::pushConstantBytes(vk::CommandBuffer cmd, const void* data, size_t size, size_t offset)
 {
-    vk::ShaderStageFlags stages;
-    size_t end = 0;
+    // Vulkan needs every byte pushed with exactly the stages of the ranges that contain it: one command per part of
+    // the bytes with the same stages.
+    std::vector<size_t> cuts = {offset, offset + size};
     for (const auto& r : pushConstantRanges)
+        for (size_t p : {size_t(r.offset), size_t(r.offset + r.size)})
+            if (p > offset && p < offset + size) cuts.push_back(p);
+    std::sort(cuts.begin(), cuts.end());
+    cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
+
+    auto stagesOf = [&](size_t begin, size_t end)
     {
-        if (r.offset < offset + size && offset < r.offset + r.size)
+        vk::ShaderStageFlags stages;
+        for (const auto& r : pushConstantRanges)
+            if (r.offset <= begin && end <= r.offset + r.size) stages |= r.stageFlags;
+        return stages;
+    };
+    const auto* bytes = static_cast<const uint8_t*>(data);
+    size_t begin      = offset;
+    vk::ShaderStageFlags stages;
+    for (size_t i = 0; i + 1 < cuts.size(); ++i)
+    {
+        const vk::ShaderStageFlags part = stagesOf(cuts[i], cuts[i + 1]);
+        if (!part)
         {
-            stages |= r.stageFlags;
-            end = std::max<size_t>(end, r.offset + r.size);
+            // A C++ struct may end with padding the shaders don't declare (to 16 bytes): not pushed
+            SAIGA_ASSERT(cuts[i + 1] == offset + size && cuts[i + 1] - cuts[i] < 16,
+                         "PipelineBase::pushConstant: the bytes " + std::to_string(cuts[i]) + " to " +
+                             std::to_string(cuts[i + 1]) + " are not in the push constant ranges");
+            if (stages) cmd.pushConstants(pipelineLayout, stages, begin, cuts[i] - begin, bytes + (begin - offset));
+            return;
         }
+        if (part != stages && stages)
+        {
+            cmd.pushConstants(pipelineLayout, stages, begin, cuts[i] - begin, bytes + (begin - offset));
+            begin = cuts[i];
+        }
+        stages = part;
     }
-    SAIGA_ASSERT(stages && offset + size <= end, "PipelineBase::pushConstant: the bytes " + std::to_string(offset) +
-                                                     " to " + std::to_string(offset + size) +
-                                                     " are not in the push constant ranges");
-    cmd.pushConstants(pipelineLayout, stages, offset, size, data);
+    if (stages) cmd.pushConstants(pipelineLayout, stages, begin, offset + size - begin, bytes + (begin - offset));
 }
 
 void PipelineBase::destroy()

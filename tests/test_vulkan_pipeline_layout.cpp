@@ -146,6 +146,8 @@ TEST_F(VulkanPipelineLayout, FromShaders)
     EXPECT_NE(error.find("32 bytes"), std::string::npos) << error;
     EXPECT_FALSE(pipeline.blockSizeMatches("Params", 64));
     EXPECT_TRUE(pipeline.blockSizeMatches("Push", 16));
+    // Also by the variable of the push constant block
+    EXPECT_TRUE(pipeline.blockSizeMatches("pc", 16));
     EXPECT_FALSE(pipeline.blockSizeMatches("nothing", 16, &error));
 
     // Drawn with the resources assigned by name
@@ -462,4 +464,102 @@ TEST_F(VulkanPipelineLayout, ReloadMovesBinding)
     EXPECT_EQ(Draw(pipeline, set, target), ucvec4(200, 100, 50, 255));
 
     std::filesystem::remove_all(dir);
+}
+
+// A reload that swaps two textures of the same type: the Vulkan layout stays, the set maps its resources again.
+TEST_F(VulkanPipelineLayout, ReloadSwapsBindings)
+{
+    const auto dir = std::filesystem::temp_directory_path() / "saiga_test_vulkan_pipeline_layout_swap";
+    std::filesystem::create_directories(dir);
+    const std::string twoTextures = R"(#version 450
+layout(set = 0, binding = 1) uniform sampler2D albedo;
+layout(set = 0, binding = 2) uniform sampler2D detail;
+layout(location = 0) out vec4 color;
+void main() { color = vec4(texture(albedo, vec2(0.5)).r, texture(detail, vec2(0.5)).g, 0, 1); }
+)";
+    std::ofstream(dir / "swap_test.frag") << twoTextures;
+    std::ofstream(dir / "swap_test.vert") << vertexShader;
+    SearchPathes::shader.addSearchPath(dir.string());
+
+    Vulkan::RenderTarget target;
+    target.create(base(), 4, 4);
+    Vulkan::Pipeline pipeline;
+    pipeline.init(base());
+    ASSERT_TRUE(pipeline.shaderPipeline.load(base().device, {"swap_test.vert", "swap_test.frag"}));
+    pipeline.create(target.renderingFormats(), Info());
+
+    Params params = {{0, 0, 0, 0}, {1, 1, 1, 1}};
+    Vulkan::UniformBuffer ubo;
+    ubo.init(base(), &params, sizeof(params));
+    auto red   = Texture(ucvec4(200, 0, 0, 255));
+    auto green = Texture(ucvec4(0, 100, 0, 255));
+    auto set   = pipeline.createDescriptorSet();
+    set.assign("params", &ubo);
+    set.assign("albedo", red.get());
+    set.assign("detail", green.get());
+    EXPECT_EQ(Draw(pipeline, set, target), ucvec4(200, 100, 0, 255));
+
+    std::string swapped = twoTextures;
+    swapped.replace(swapped.find("binding = 1"), 11, "binding = 9");
+    swapped.replace(swapped.find("binding = 2"), 11, "binding = 1");
+    swapped.replace(swapped.find("binding = 9"), 11, "binding = 2");
+    std::ofstream(dir / "swap_test.frag") << swapped;
+    pipeline.reload();
+    ASSERT_TRUE(pipeline.reflection().resource("albedo"));
+    EXPECT_EQ(pipeline.reflection().resource("albedo")->binding, 2u);
+    EXPECT_EQ(Draw(pipeline, set, target), ucvec4(200, 100, 0, 255));
+
+    std::filesystem::remove_all(dir);
+}
+
+// Push constants whose bytes are in the ranges of different stages: each part is pushed with its stages.
+TEST_F(VulkanPipelineLayout, PushConstantsOfDifferentStages)
+{
+    std::string fragment = R"(#version 450
+layout(set = 0, binding = 0) uniform Params { vec4 offset; vec4 tint; } params;
+layout(set = 0, binding = 1) uniform sampler2D albedo;
+layout(push_constant) uniform Push { vec4 scale; vec4 tint; } pc;
+layout(location = 0) out vec4 color;
+void main() { color = texture(albedo, vec2(0.5)) * pc.tint; }
+)";
+    Vulkan::RenderTarget target;
+    target.create(base(), 4, 4);
+    Vulkan::Pipeline pipeline;
+    pipeline.init(base());
+    // The vertex shader reads the first 16 bytes, the fragment shader 32
+    pipeline.addPushConstantRange({vk::ShaderStageFlagBits::eVertex, 0, 16});
+    pipeline.addPushConstantRange({vk::ShaderStageFlagBits::eFragment, 0, 32});
+    ASSERT_TRUE(pipeline.shaderPipeline.loadGLSLStrings(
+        base().device,
+        {{vk::ShaderStageFlagBits::eVertex, vertexShader}, {vk::ShaderStageFlagBits::eFragment, fragment}}));
+    pipeline.create(target.renderingFormats(), Info());
+
+    Params params = {{0, 0, 0, 0}, {1, 1, 1, 1}};
+    Vulkan::UniformBuffer ubo;
+    ubo.init(base(), &params, sizeof(params));
+    auto texture = Texture(ucvec4(200, 200, 200, 255));
+    auto set     = pipeline.createDescriptorSet();
+    set.assign("params", &ubo);
+    set.assign("albedo", texture.get());
+    struct
+    {
+        float scale[4] = {1, 1, 0, 1};
+        float tint[4]  = {1, 0.5f, 0, 1};
+    } push;
+    Submit(
+        [&](vk::CommandBuffer cmd)
+        {
+            target.begin(cmd, true, vec4(0, 0, 0, 0));
+            if (pipeline.bind(cmd))
+            {
+                pipeline.bindDescriptorSet(cmd, set);
+                pipeline.pushConstant(cmd, push);
+                cmd.draw(3, 1, 0, 0);
+            }
+            target.end(cmd);
+        });
+    auto data = target.colorTexture().download();
+    ucvec4 center;
+    std::memcpy(center.data(), data.data() + (2 * 4 + 2) * 4, 4);
+    EXPECT_EQ(center, ucvec4(200, 100, 0, 255));
 }

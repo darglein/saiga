@@ -47,6 +47,8 @@ class SAIGA_VULKAN_API DescriptorSet
     std::map<uint32_t, std::pair<Buffer*, TimePoint>> assigned_buffers;
     // The names of the resources assigned by name: refresh() writes them at their binding in the new layout
     std::map<uint32_t, std::string> assigned_names;
+    // The descriptor type of the binding each resource was written to: refresh() doesn't write it to another type
+    std::map<uint32_t, vk::DescriptorType> assigned_types;
     DescriptorSet() : base(nullptr), layout(nullptr), descriptorSet(nullptr) {}
     DescriptorSet(VulkanBase* _base, DescriptorSetLayout* _layout, vk::DescriptorSet _descriptorSet);
 

@@ -66,6 +66,9 @@ class SAIGA_VULKAN_API DescriptorSetLayout
      */
     void recreate(BindingMapType newBindings);
     uint64_t generation() const { return layoutGeneration; }
+    // The same layout with other names (a reload that swapped resources of the same type): the descriptor sets map
+    // their resources assigned by name again (DescriptorSet::refresh).
+    void namesChanged() { layoutGeneration++; }
 
     vk::DescriptorSet createRawDescriptorSet();
     StaticDescriptorSet createDescriptorSet();
