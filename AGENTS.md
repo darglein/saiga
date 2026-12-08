@@ -66,6 +66,12 @@ src/
                         Resources: buffer/ (vertex, index, uniform, staging, indirect), texture/ (Texture2D, 2DArray,
                         Cube, 3D with mipmaps and download; Sampler; RenderTarget for offscreen passes incl. MSAA and
                         multiple color attachments)
+                        pipeline/: PipelineBase::init(base) takes the descriptor set layouts and push constant ranges
+                        from the shaders (ShaderLayout.h, the reflection of core/rendering/ShaderReflection.h);
+                        DescriptorSet::assign(name, ...) by the resources' names, checkBlockSize, pushConstant(cmd,
+                        value). Sets given with addDescriptorSetLayout (shared sets) and layouts by hand (init(base, n))
+                        are checked against the shaders in create(). A reload that changes the layout rebuilds it and
+                        the descriptor sets (DescriptorSet::refresh)
                         memory/: VulkanMemory allocates every buffer/image with VMA (submodules/VulkanMemoryAllocator,
                         own vk::Buffer per allocation, offset 0); mark_dynamic() moves a resource into VMA pools that
                         VMA's defragmentation compacts (full_defrag(), or incremental passes in update() per frame);

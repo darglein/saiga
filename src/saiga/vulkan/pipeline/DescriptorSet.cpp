@@ -10,8 +10,85 @@
 
 namespace Saiga::Vulkan
 {
+DescriptorSet::DescriptorSet(VulkanBase* _base, DescriptorSetLayout* _layout, vk::DescriptorSet _descriptorSet)
+    : base(_base), layout(_layout), descriptorSet(_descriptorSet)
+{
+    if (layout) layoutGeneration = layout->generation();
+}
+
+uint32_t DescriptorSet::indexOf(const std::string& name) const
+{
+    SAIGA_ASSERT(layout);
+    auto index = layout->indexOf(name);
+    SAIGA_ASSERT(index, "DescriptorSet::assign: the shaders have no resource '" + name + "' in this set");
+    return *index;
+}
+
+void DescriptorSet::assign(const std::string& name, Buffer* buffer)
+{
+    assign(indexOf(name), buffer);
+}
+
+void DescriptorSet::assign(const std::string& name, Texture* texture)
+{
+    assign(indexOf(name), texture);
+}
+
+void DescriptorSet::assign(const std::string& name, Texture* texture, const Sampler& sampler)
+{
+    assign(indexOf(name), texture, sampler);
+}
+
+void DescriptorSet::refresh()
+{
+    if (!descriptorSet || !layout || layout->generation() == layoutGeneration) return;
+    auto newSet       = layout->createRawDescriptorSet();
+    const auto& binds = layout->getBindings();
+    auto exists       = [&](uint32_t index, bool image)
+    {
+        auto it = binds.find(index);
+        if (it == binds.end()) return false;
+        auto t             = it->second.descriptorType;
+        const bool isImage = t == vk::DescriptorType::eCombinedImageSampler || t == vk::DescriptorType::eSampledImage ||
+                             t == vk::DescriptorType::eStorageImage || t == vk::DescriptorType::eInputAttachment;
+        return isImage == image;
+    };
+    for (auto it = assigned_textures.begin(); it != assigned_textures.end();)
+    {
+        auto& entry = it->second;
+        if (!exists(it->first, true) || !entry.texture->memoryLocation)
+        {
+            it = assigned_textures.erase(it);
+            continue;
+        }
+        entry.time = entry.texture->memoryLocation->modifiedTime();
+        auto info  = entry.texture->getDescriptorInfo();
+        if (entry.sampler) info.sampler = entry.sampler;
+        base->device.updateDescriptorSets(layout->getWriteForBinding(it->first, newSet, info), nullptr);
+        ++it;
+    }
+    for (auto it = assigned_buffers.begin(); it != assigned_buffers.end();)
+    {
+        auto& [buffer, time] = it->second;
+        if (!exists(it->first, false) || !buffer->memoryLocation())
+        {
+            it = assigned_buffers.erase(it);
+            continue;
+        }
+        time      = buffer->memoryLocation()->modifiedTime();
+        auto info = buffer->createInfo();
+        base->device.updateDescriptorSets(layout->getWriteForBinding(it->first, newSet, info), nullptr);
+        ++it;
+    }
+    release();
+    descriptorSet    = newSet;
+    layoutGeneration = layout->generation();
+}
+
 void DescriptorSet::assign(uint32_t index, Buffer* buffer)
 {
+    // A set of a layout that changed (shader reload) is allocated again first.
+    refresh();
     SAIGA_ASSERT(descriptorSet && layout && buffer && buffer->memoryLocation());
     auto binding = layout->getBindingForIndex(index);
     auto time    = Clock::now();
@@ -25,6 +102,7 @@ void DescriptorSet::assign(uint32_t index, Buffer* buffer)
 
 void DescriptorSet::assign(uint32_t index, Texture* texture)
 {
+    refresh();
     SAIGA_ASSERT(descriptorSet && layout && texture && texture->memoryLocation);
     auto binding = layout->getBindingForIndex(index);
     auto time    = Clock::now();
@@ -38,6 +116,7 @@ void DescriptorSet::assign(uint32_t index, Texture* texture)
 
 void DescriptorSet::assign(uint32_t index, Texture* texture, const Sampler& sampler)
 {
+    refresh();
     SAIGA_ASSERT(descriptorSet && layout && texture && texture->memoryLocation);
     auto binding = layout->getBindingForIndex(index);
     auto time    = Clock::now();
@@ -72,6 +151,7 @@ DescriptorSet::DescriptorSet(DescriptorSet&& other) noexcept
     : base(other.base),
       layout(other.layout),
       descriptorSet(other.descriptorSet),
+      layoutGeneration(other.layoutGeneration),
       assigned_textures(std::move(other.assigned_textures)),
       assigned_buffers(std::move(other.assigned_buffers))
 {
@@ -91,6 +171,7 @@ DescriptorSet& DescriptorSet::operator=(DescriptorSet&& other) noexcept
         base              = other.base;
         layout            = other.layout;
         descriptorSet     = other.descriptorSet;
+        layoutGeneration  = other.layoutGeneration;
         assigned_textures = std::move(other.assigned_textures);
         assigned_buffers  = std::move(other.assigned_buffers);
 

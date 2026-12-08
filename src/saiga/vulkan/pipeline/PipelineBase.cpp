@@ -9,17 +9,231 @@
 #include "saiga/vulkan/Vertex.h"
 #include "saiga/vulkan/VulkanInitializers.hpp"
 
+#include "ShaderLayout.h"
+
+#include <iostream>
+
 namespace Saiga
 {
 namespace Vulkan
 {
 PipelineBase::PipelineBase(vk::PipelineBindPoint type) : type(type) {}
 
+void PipelineBase::init(VulkanBase& base)
+{
+    init(base, 0);
+    layoutFromShaders = true;
+}
+
 void PipelineBase::init(VulkanBase& base, uint32_t numDescriptorSetLayouts)
 {
     this->base = &base;
     device     = base.device;
     descriptorSetLayouts.resize(numDescriptorSetLayouts);
+    layoutFromShaders = false;
+    givenSets.assign(numDescriptorSetLayouts, false);
+    givenPushConstants = false;
+    shaderReflection   = ShaderReflection();
+}
+
+const DescriptorSetLayout& PipelineBase::descriptorSetLayout(uint32_t id) const
+{
+    SAIGA_ASSERT(id < descriptorSetLayouts.size(), "PipelineBase: no descriptor set " + std::to_string(id));
+    return descriptorSetLayouts[id];
+}
+
+static bool sameBindings(const DescriptorSetLayout::BindingMapType& a, const DescriptorSetLayout::BindingMapType& b)
+{
+    if (a.size() != b.size()) return false;
+    for (auto& [index, binding] : a)
+    {
+        auto it = b.find(index);
+        if (it == b.end() || it->second.binding != binding.binding ||
+            it->second.descriptorType != binding.descriptorType ||
+            it->second.descriptorCount != binding.descriptorCount || it->second.stageFlags != binding.stageFlags)
+            return false;
+    }
+    return true;
+}
+
+bool PipelineBase::updateLayouts(const ShaderPipelineBase& shaders, bool reloading, bool& changed, std::string* error)
+{
+    changed = false;
+    ShaderReflection merged;
+    std::string reason;
+    if (!shaders.reflection(merged, &reason))
+    {
+        if (!layoutFromShaders)
+        {
+            // A layout by hand for SPIR-V without names: not checked
+            shaderReflection = ShaderReflection();
+            return true;
+        }
+        if (error) *error = "the layout can't be read from the shaders: " + reason;
+        return false;
+    }
+
+    const uint32_t shaderSets = merged.setCount();
+    if (!layoutFromShaders && shaderSets > descriptorSetLayouts.size())
+    {
+        if (error)
+            *error = "the shaders use " + std::to_string(shaderSets) + " descriptor sets, the layout has " +
+                     std::to_string(descriptorSetLayouts.size());
+        return false;
+    }
+    if (reloading && shaderSets > descriptorSetLayouts.size())
+    {
+        if (error) *error = "the shaders use a new descriptor set; it needs a new pipeline (create())";
+        return false;
+    }
+
+    // Check everything before changing anything.
+    const uint32_t setCount = std::max<uint32_t>(shaderSets, uint32_t(descriptorSetLayouts.size()));
+    for (uint32_t set = 0; set < descriptorSetLayouts.size(); ++set)
+    {
+        const bool given = !layoutFromShaders || givenSets[set];
+        if (given && !checkDescriptorSetLayout(descriptorSetLayouts[set].getBindings(), merged, set, &reason))
+        {
+            if (error) *error = (layoutFromShaders ? "the given set: " : "") + reason;
+            return false;
+        }
+    }
+    if (!layoutFromShaders || givenPushConstants)
+    {
+        // Per stage: a stage may use another part of the push constants than the others.
+        for (size_t i = 0; const ShaderModule* module = shaders.moduleAt(i); ++i)
+        {
+            if (!checkPushConstantRanges(pushConstantRanges, module->reflection(), &reason))
+            {
+                if (error) *error = reason;
+                return false;
+            }
+        }
+    }
+
+    if (layoutFromShaders)
+    {
+        if (setCount > descriptorSetLayouts.size())
+        {
+            descriptorSetLayouts.resize(setCount);
+            givenSets.resize(setCount, false);
+        }
+        for (uint32_t set = 0; set < setCount; ++set)
+        {
+            if (givenSets[set]) continue;
+            auto bindings = descriptorBindings(merged, set);
+            auto& layout  = descriptorSetLayouts[set];
+            if (!layout.is_created())
+            {
+                for (auto& [index, binding] : bindings) layout.addBinding(index, binding);
+                layout.create(base);
+                changed = true;
+            }
+            else if (!sameBindings(layout.getBindings(), bindings))
+            {
+                layout.recreate(std::move(bindings));
+                changed = true;
+            }
+        }
+        if (!givenPushConstants)
+        {
+            auto ranges = shaderPushConstantRanges(merged);
+            if (ranges != pushConstantRanges)
+            {
+                pushConstantRanges = ranges;
+                changed            = true;
+            }
+        }
+    }
+
+    // The names for DescriptorSet::assign(name, ...)
+    for (uint32_t set = 0; set < descriptorSetLayouts.size(); ++set)
+    {
+        auto& layout = descriptorSetLayouts[set];
+        layout.clearNames();
+        for (const auto& res : merged.resources)
+        {
+            if (res.set != set) continue;
+            for (const auto& [index, binding] : layout.getBindings())
+            {
+                if (binding.binding != res.binding) continue;
+                layout.setName(res.name, index);
+                if (res.isBlock()) layout.setName(res.block.blockName, index);
+            }
+        }
+    }
+    shaderReflection = std::move(merged);
+    return true;
+}
+
+void PipelineBase::prepareLayouts(const ShaderPipelineBase& shaders)
+{
+    bool changed = false;
+    std::string error;
+    SAIGA_ASSERT(updateLayouts(shaders, false, changed, &error), "PipelineBase::create: " + error);
+    createPipelineLayout();
+}
+
+void PipelineBase::applyReload(const ShaderPipelineBase& shaders,
+                               const std::function<vk::Pipeline(vk::PipelineLayout)>& make)
+{
+    bool changed = false;
+    std::string error;
+    if (!updateLayouts(shaders, true, changed, &error))
+    {
+        std::cout << "Reloaded shaders don't fit the pipeline: " << error << ". Keeping the previous pipeline."
+                  << std::endl;
+        return;
+    }
+    if (changed) createPipelineLayout();
+    // The old pipeline is destroyed when the frames in flight are done with it.
+    replacePipeline(make(pipelineLayout));
+}
+
+bool PipelineBase::blockSizeMatches(const std::string& name, size_t bytes, std::string* error) const
+{
+    const ShaderBlock* block = nullptr;
+    if (const ShaderResource* res = shaderReflection.resource(name); res && res->isBlock()) block = &res->block;
+    if (!block && shaderReflection.pushConstants && shaderReflection.pushConstants->block.blockName == name)
+        block = &shaderReflection.pushConstants->block;
+    if (!block)
+    {
+        if (error) *error = "the shaders have no block '" + name + "'";
+        return false;
+    }
+    const size_t rounded = (block->size + 15) / 16 * 16;
+    if (bytes < block->size || bytes > rounded)
+    {
+        if (error)
+            *error = "the block '" + name + "' has " + std::to_string(block->size) +
+                     " bytes in the shaders, the struct " + std::to_string(bytes);
+        return false;
+    }
+    return true;
+}
+
+void PipelineBase::checkBlockSize(const std::string& name, size_t bytes) const
+{
+    std::string error;
+    SAIGA_ASSERT(blockSizeMatches(name, bytes, &error), "PipelineBase::checkBlockSize: " + error);
+}
+
+void PipelineBase::pushConstantBytes(vk::CommandBuffer cmd, const void* data, size_t size, size_t offset)
+{
+    vk::ShaderStageFlags stages;
+    size_t end = 0;
+    for (const auto& r : pushConstantRanges)
+    {
+        if (r.offset < offset + size && offset < r.offset + r.size)
+        {
+            stages |= r.stageFlags;
+            end = std::max<size_t>(end, r.offset + r.size);
+        }
+    }
+    SAIGA_ASSERT(stages && offset + size <= end, "PipelineBase::pushConstant: the bytes " + std::to_string(offset) +
+                                                     " to " + std::to_string(offset + size) +
+                                                     " are not in the push constant ranges");
+    cmd.pushConstants(pipelineLayout, stages, offset, size, data);
 }
 
 void PipelineBase::destroy()
@@ -164,6 +378,11 @@ void PipelineBase::pushConstant(vk::CommandBuffer cmd, vk::ShaderStageFlags stag
 void PipelineBase::addDescriptorSetLayout(const DescriptorSetLayout& layout, uint32_t id)
 {
     SAIGA_ASSERT(isInitialized());
+    if (layoutFromShaders && id >= descriptorSetLayouts.size())
+    {
+        descriptorSetLayouts.resize(id + 1);
+        givenSets.resize(id + 1, false);
+    }
     SAIGA_ASSERT(id >= 0 && id < descriptorSetLayouts.size());
 
     SAIGA_ASSERT(!layout.is_created(), "Creation must not be done beforehand");
@@ -171,12 +390,14 @@ void PipelineBase::addDescriptorSetLayout(const DescriptorSetLayout& layout, uin
     descriptorSetLayouts[id] = layout;
 
     descriptorSetLayouts[id].create(base);
+    givenSets[id] = true;
 }
 
 void PipelineBase::addPushConstantRange(vk::PushConstantRange pcr)
 {
     SAIGA_ASSERT(isInitialized());
     pushConstantRanges.push_back(pcr);
+    givenPushConstants = true;
 }
 
 

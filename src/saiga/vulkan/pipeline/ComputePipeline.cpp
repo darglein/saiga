@@ -20,8 +20,8 @@ ComputePipeline::ComputePipeline() : PipelineBase(vk::PipelineBindPoint::eComput
 
 void ComputePipeline::create()
 {
-    createPipelineLayout();
     SAIGA_ASSERT(shaderPipeline.valid(), "Shader compilation failed");
+    prepareLayouts(shaderPipeline);
     setPipeline(base->reusePipelines ? reuseKey() : std::string(),
                 [this](vk::PipelineLayout layout) { return createPipeline(layout); });
 }
@@ -54,14 +54,14 @@ void ComputePipeline::reload()
 {
     shaderPipeline.reload();
     if (!shaderPipeline.valid()) return;
-    replacePipeline(createPipeline(pipelineLayout));
+    applyReload(shaderPipeline, [this](vk::PipelineLayout layout) { return createPipeline(layout); });
 }
 
 bool ComputePipeline::checkShader()
 {
     if (autoReload && shaderPipeline.autoReload() && shaderPipeline.valid())
     {
-        replacePipeline(createPipeline(pipelineLayout));
+        applyReload(shaderPipeline, [this](vk::PipelineLayout layout) { return createPipeline(layout); });
     }
     return pipeline;
 }

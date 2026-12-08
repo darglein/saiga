@@ -32,6 +32,8 @@ class SAIGA_VULKAN_API DescriptorSet
     // DynamicDescriptorSet for that).
     DescriptorSetLayout* layout;
     vk::DescriptorSet descriptorSet;
+    // The generation of the layout the set was allocated with (see refresh())
+    uint64_t layoutGeneration = 0;
     struct AssignedTexture
     {
         Texture* texture = nullptr;
@@ -43,10 +45,7 @@ class SAIGA_VULKAN_API DescriptorSet
     std::map<uint32_t, AssignedTexture> assigned_textures;
     std::map<uint32_t, std::pair<Buffer*, TimePoint>> assigned_buffers;
     DescriptorSet() : base(nullptr), layout(nullptr), descriptorSet(nullptr) {}
-    DescriptorSet(VulkanBase* _base, DescriptorSetLayout* _layout, vk::DescriptorSet _descriptorSet)
-        : base(_base), layout(_layout), descriptorSet(_descriptorSet)
-    {
-    }
+    DescriptorSet(VulkanBase* _base, DescriptorSetLayout* _layout, vk::DescriptorSet _descriptorSet);
 
     // Frees the set once all frames submitted so far (including the one being recorded) have completed.
     void release();
@@ -71,6 +70,22 @@ class SAIGA_VULKAN_API DescriptorSet
     void assign(uint32_t index, Texture* texture);
     // Samples the texture with the given sampler instead of its default sampler. The sampler must outlive the set.
     void assign(uint32_t index, Texture* texture, const Sampler& sampler);
+
+    // The same by the name of the resource in the shaders (of a pipeline that reflects its shaders, see
+    // PipelineBase::init): the variable, or the block without instance name. Asserts that the set has it.
+    void assign(const std::string& name, Buffer* buffer);
+    void assign(const std::string& name, Texture* texture);
+    void assign(const std::string& name, Texture* texture, const Sampler& sampler);
+
+    /**
+     * After a shader reload changed the layout (DescriptorSetLayout::recreate): allocates the set again and writes the
+     * assigned textures and buffers into it (those whose binding still exists with the same type). The old set is
+     * freed once the frames that may use it have completed. Called by PipelineBase::bindDescriptorSet.
+     */
+    void refresh();
+
+   private:
+    uint32_t indexOf(const std::string& name) const;
 };
 class SAIGA_VULKAN_API StaticDescriptorSet final : public DescriptorSet
 {

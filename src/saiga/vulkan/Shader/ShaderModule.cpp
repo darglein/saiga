@@ -38,6 +38,9 @@ ShaderModule& ShaderModule::operator=(ShaderModule&& other) noexcept
         stage              = other.stage;
         module             = std::exchange(other.module, nullptr);
         code               = std::move(other.code);
+        reflected          = std::move(other.reflected);
+        reflectionOk       = std::exchange(other.reflectionOk, false);
+        reflectionMessage  = std::move(other.reflectionMessage);
         spirvSize          = other.spirvSize;
         spirvHashA         = other.spirvHashA;
         spirvHashB         = other.spirvHashB;
@@ -65,6 +68,9 @@ void ShaderModule::createModule(vk::Device _device, vk::ShaderStageFlagBits _sta
         // Compilation failed: leave the module invalid (see valid()) instead of creating an empty one.
         return;
     }
+    reflectionOk = reflectSPIRV(static_cast<const uint32_t*>(data), size / 4, reflected, &reflectionMessage);
+    if (reflectionOk) reflectionMessage.clear();
+
     // The module itself is created on first use (handle())
     code.assign(static_cast<const uint32_t*>(data), static_cast<const uint32_t*>(data) + size / 4);
     // FNV-1a 64 and a multiply-xorshift hash over the words
@@ -208,6 +214,9 @@ void ShaderModule::destroy()
     }
     code.clear();
     spirvSize = spirvHashA = spirvHashB = 0;
+    reflected                           = ShaderReflection();
+    reflectionOk                        = false;
+    reflectionMessage.clear();
 }
 
 bool ShaderModule::reload()
