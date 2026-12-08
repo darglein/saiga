@@ -15,8 +15,8 @@
 #include "gtest/gtest.h"
 
 #include <filesystem>
-#include <map>
 #include <iterator>
+#include <map>
 
 using namespace Saiga;
 
@@ -30,6 +30,23 @@ ShaderReflection Reflect(const std::string& source, GLSLStage stage)
     std::string error;
     EXPECT_TRUE(reflectSPIRV(spirv, reflection, &error)) << error;
     return reflection;
+}
+
+// A resource or member that must exist; if not, a failure and an empty one, so the test goes on without crashing
+const ShaderResource& Res(const ShaderReflection& r, const std::string& name)
+{
+    static const ShaderResource none;
+    const ShaderResource* res = r.resource(name);
+    if (!res) ADD_FAILURE() << "no resource " << name;
+    return res ? *res : none;
+}
+
+const ShaderBlockMember& Member(const ShaderBlock& block, const std::string& name)
+{
+    static const ShaderBlockMember none;
+    const ShaderBlockMember* m = block.member(name);
+    if (!m) ADD_FAILURE() << "no member " << name;
+    return m ? *m : none;
 }
 
 void ExpectMember(const ShaderBlock& block, const std::string& name, uint32_t offset, const std::string& type,
@@ -148,7 +165,7 @@ TEST(ShaderReflection, Resources)
 TEST(ShaderReflection, Std140)
 {
     auto r                   = Reflect(resources, GLSLStage::Fragment);
-    const ShaderBlock& block = r.resource("Params")->block;
+    const ShaderBlock& block = Res(r, "Params").block;
     EXPECT_EQ(block.blockName, "Params");
     // A block without instance name: the members by their own names
     ExpectMember(block, "a", 0, "float");
@@ -156,8 +173,8 @@ TEST(ShaderReflection, Std140)
     ExpectMember(block, "c", 28, "float");
     ExpectMember(block, "d", 32, "vec2");
     ExpectMember(block, "m", 48, "mat4");
-    EXPECT_EQ(block.member("m")->matrixStride, 16u);
-    EXPECT_FALSE(block.member("m")->rowMajor);
+    EXPECT_EQ(Member(block, "m").matrixStride, 16u);
+    EXPECT_FALSE(Member(block, "m").rowMajor);
     ExpectMember(block, "arr[0]", 112, "float", 3, 16);
     ExpectMember(block, "n", 160, "mat3");
     ExpectMember(block, "e", 208, "ivec2");
@@ -169,7 +186,7 @@ TEST(ShaderReflection, Std140)
 TEST(ShaderReflection, StructsArraysAndRowMajor)
 {
     auto r                   = Reflect(resources, GLSLStage::Fragment);
-    const ShaderBlock& block = r.resource("lightsBlock")->block;
+    const ShaderBlock& block = Res(r, "lightsBlock").block;
     // A block with instance name: the members after the name of the block (as OpenGL names them)
     ExpectMember(block, "Lights.lights[0].color", 0, "vec3");
     ExpectMember(block, "Lights.lights[0].intensity", 12, "float");
@@ -177,11 +194,11 @@ TEST(ShaderReflection, StructsArraysAndRowMajor)
     ExpectMember(block, "Lights.lights[1].intensity", 28, "float");
 
     ExpectMember(block, "Lights.r", 32, "mat2x3");
-    const ShaderBlockMember* rowMajor = block.member("Lights.r");
-    EXPECT_TRUE(rowMajor->rowMajor);
-    EXPECT_EQ(rowMajor->matrixStride, 16u);
+    const ShaderBlockMember& rowMajor = Member(block, "Lights.r");
+    EXPECT_TRUE(rowMajor.rowMajor);
+    EXPECT_EQ(rowMajor.matrixStride, 16u);
     // 3 rows of 2 components
-    EXPECT_EQ(rowMajor->byteSize(), 2 * 16u + 8u);
+    EXPECT_EQ(rowMajor.byteSize(), 2 * 16u + 8u);
 
     // An array of arrays: one entry per element of the outer array
     ExpectMember(block, "Lights.grid[0][0]", 80, "vec4", 3, 16);
@@ -194,10 +211,15 @@ TEST(ShaderReflection, StructsArraysAndRowMajor)
 TEST(ShaderReflection, Std430AndRuntimeArray)
 {
     auto r                   = Reflect(resources, GLSLStage::Fragment);
-    const ShaderBlock& block = r.resource("data")->block;
+    const ShaderBlock& block = Res(r, "data").block;
     ExpectMember(block, "Data.count", 0, "uint");
     ExpectMember(block, "Data.v", 16, "vec3");
     ExpectMember(block, "Data.values[0]", 28, "float", 0, 4);
+    // The top-level array of a storage block member (OpenGL's TOP_LEVEL_ARRAY_SIZE and STRIDE)
+    EXPECT_EQ(Member(block, "Data.values[0]").topLevelArraySize, 0u);
+    EXPECT_EQ(Member(block, "Data.values[0]").topLevelArrayStride, 4u);
+    EXPECT_EQ(Member(block, "Data.count").topLevelArraySize, 1u);
+    EXPECT_EQ(Member(block, "Data.v").path, "v");
     // Without an element of the runtime array
     EXPECT_EQ(block.size, 28u);
 }
@@ -227,10 +249,10 @@ void main() { outBuffer.y = textureLod(textures[1], vec2(0), 0) + blocks[1].x; }
                      GLSLStage::Compute);
     EXPECT_EQ(r.stages, glslStageBit(GLSLStage::Compute));
     // The default of the specialization constant
-    EXPECT_EQ(r.resource("textures")->arraySize, 5u);
-    EXPECT_EQ(r.resource("blocks")->arraySize, 2u);
+    EXPECT_EQ(Res(r, "textures").arraySize, 5u);
+    EXPECT_EQ(Res(r, "blocks").arraySize, 2u);
     EXPECT_EQ(r.resource("Block"), r.resource("blocks"));
-    EXPECT_EQ(r.resource("outBuffer")->kind, ShaderResourceKind::StorageBlock);
+    EXPECT_EQ(Res(r, "outBuffer").kind, ShaderResourceKind::StorageBlock);
 }
 
 TEST(ShaderReflection, MergeStages)
@@ -258,12 +280,12 @@ void main() { color = texture(albedo, vec2(0)) * texture(heightMap, vec2(0)) * p
     const GLSLStageFlags both = glslStageBit(GLSLStage::Vertex) | glslStageBit(GLSLStage::Fragment);
     EXPECT_EQ(merged.stages, both);
     ASSERT_EQ(merged.resources.size(), 3u);
-    EXPECT_EQ(merged.resource("camera")->stages, both);
-    EXPECT_EQ(merged.resource("heightMap")->stages, both);
-    EXPECT_EQ(merged.resource("albedo")->stages, glslStageBit(GLSLStage::Fragment));
+    EXPECT_EQ(Res(merged, "camera").stages, both);
+    EXPECT_EQ(Res(merged, "heightMap").stages, both);
+    EXPECT_EQ(Res(merged, "albedo").stages, glslStageBit(GLSLStage::Fragment));
 
     // The union of the members, the larger size
-    const ShaderBlock& camera = merged.resource("camera")->block;
+    const ShaderBlock& camera = Res(merged, "camera").block;
     EXPECT_EQ(camera.members.size(), 3u);
     ExpectMember(camera, "Camera.position", 128, "vec4");
     EXPECT_EQ(camera.size, 144u);
@@ -307,6 +329,16 @@ void main() { color = material.tint * material.scale; }
     EXPECT_FALSE(mergeShaderReflections(
         {Reflect(fragment2, GLSLStage::Fragment), Reflect(fragment3, GLSLStage::Fragment)}, merged, &error));
     EXPECT_NE(error.find("Material.tint"), std::string::npos) << error;
+
+    // The same, one stage without instance name: the members are matched by their path in the block
+    const std::string fragment4 = R"(#version 450
+layout(set = 0, binding = 0) uniform Material { float scale; vec4 tint; };
+layout(location = 0) out vec4 color;
+void main() { color = tint * scale; }
+)";
+    EXPECT_FALSE(mergeShaderReflections(
+        {Reflect(fragment2, GLSLStage::Fragment), Reflect(fragment4, GLSLStage::Fragment)}, merged, &error));
+    EXPECT_NE(error.find("tint"), std::string::npos) << error;
 }
 
 TEST(ShaderReflection, InvalidSPIRV)
@@ -380,4 +412,90 @@ TEST(ShaderReflection, SaigaVulkanShaders)
     }
     EXPECT_GE(reflected, 60);
     EXPECT_GT(resources, 100);
+}
+
+TEST(ShaderReflection, NarrowIntegers)
+{
+    auto r                   = Reflect(R"(#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_8bit_storage : require
+layout(local_size_x = 1) in;
+layout(std430, set = 0, binding = 0) buffer Small { int16_t a; u16vec2 b; uint8_t c; } small;
+void main() { small.a = int16_t(1); }
+)",
+                                       GLSLStage::Compute);
+    const ShaderBlock& block = Res(r, "small").block;
+    ExpectMember(block, "Small.a", 0, "int16_t");
+    ExpectMember(block, "Small.b", 4, "u16vec2");
+    ExpectMember(block, "Small.c", 8, "uint8_t");
+    EXPECT_EQ(block.size, 9u);
+}
+
+namespace
+{
+// The instructions of the SPIR-V: (word index, op)
+std::vector<std::pair<size_t, uint32_t>> Instructions(const std::vector<uint32_t>& spirv)
+{
+    std::vector<std::pair<size_t, uint32_t>> result;
+    for (size_t i = 5; i < spirv.size(); i += spirv[i] >> 16) result.push_back({i, spirv[i] & 0xffff});
+    return result;
+}
+}  // namespace
+
+// Invalid SPIR-V fails with an error instead of crashing, hanging or allocating without bound.
+TEST(ShaderReflection, MalformedSPIRV)
+{
+    const auto spirv = GLSL::createFromString(resources, GLSLStage::Fragment);
+    ASSERT_FALSE(spirv.empty());
+    ShaderReflection r;
+    std::string error;
+
+    // A member name with a huge index is ignored (no allocation for it)
+    {
+        auto code = spirv;
+        // OpMemberName %struct 0xffffffff "x"
+        const uint32_t structId = [&]
+        {
+            for (auto [i, op] : Instructions(spirv))
+                if (op == 6) return spirv[i + 1];
+            return 0u;
+        }();
+        ASSERT_NE(structId, 0u);
+        code.insert(code.begin() + 5, {(4u << 16) | 6u, structId, 0xffffffffu, uint32_t('x')});
+        EXPECT_TRUE(reflectSPIRV(code, r, &error)) << error;
+    }
+
+    // An entry point without its name
+    {
+        auto code = spirv;
+        for (auto [i, op] : Instructions(spirv))
+        {
+            if (op != 15) continue;
+            const uint32_t count = code[i] >> 16;
+            code[i]              = (3u << 16) | 15u;
+            for (uint32_t k = 3; k < count; ++k) code[i + k] = (1u << 16);  // OpNop
+        }
+        EXPECT_FALSE(reflectSPIRV(code, r, &error));
+        EXPECT_NE(error.find("entry point"), std::string::npos) << error;
+    }
+
+    // An array whose element is the array itself
+    {
+        auto code = spirv;
+        for (auto [i, op] : Instructions(spirv))
+            if (op == 28) code[i + 2] = code[i + 1];
+        EXPECT_FALSE(reflectSPIRV(code, r, &error));
+        EXPECT_NE(error.find("cyclic"), std::string::npos) << error;
+    }
+
+    // A struct that contains itself
+    {
+        auto code = spirv;
+        for (auto [i, op] : Instructions(spirv))
+            if (op == 30 && (code[i] >> 16) > 2) code[i + 2] = code[i + 1];
+        EXPECT_FALSE(reflectSPIRV(code, r, &error));
+        EXPECT_NE(error.find("cyclic"), std::string::npos) << error;
+    }
 }

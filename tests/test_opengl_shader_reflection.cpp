@@ -11,7 +11,8 @@
 // for both backends.
 //
 // Needs an EGL display; skipped without. To test on Mesa's software renderer, as CI does:
-//   __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json ctest -R test_opengl_shader_reflection
+//   export __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json LIBGL_ALWAYS_SOFTWARE=1
+//   ctest -R test_opengl_shader_reflection
 
 #include "saiga/core/rendering/GLSLCompiler.h"
 #include "saiga/core/rendering/ShaderReflection.h"
@@ -148,6 +149,10 @@ Compared Compare(GLuint program, const ShaderReflection& reflection, const std::
                                                               {GL_BLOCK_INDEX, GL_OFFSET, GL_TYPE, GL_ARRAY_SIZE, GL_ARRAY_STRIDE,
                                                                GL_MATRIX_STRIDE, GL_IS_ROW_MAJOR});
             if (v[0] < 0) continue;  // not in a block
+            std::vector<GLint> topLevel = {1, 0};
+            if (storage)
+                topLevel = ResourceProperties(program, variableInterface, i,
+                                              {GL_TOP_LEVEL_ARRAY_SIZE, GL_TOP_LEVEL_ARRAY_STRIDE});
             const ShaderResource* res = blocks.at(v[0]);
             if (!res) continue;
             const ShaderBlockMember* member = res->block.member(memberName);
@@ -170,6 +175,8 @@ Compared Compare(GLuint program, const ShaderReflection& reflection, const std::
                 EXPECT_EQ(member->matrixStride, uint32_t(v[5])) << where;
                 EXPECT_EQ(member->rowMajor, v[6] != 0) << where;
             }
+            EXPECT_EQ(member->topLevelArraySize, uint32_t(topLevel[0])) << where;
+            EXPECT_EQ(member->topLevelArrayStride, uint32_t(topLevel[1])) << where;
             compared.members++;
         }
         // All members of an active block are active (std140, std430, shared): none is only in the SPIR-V.

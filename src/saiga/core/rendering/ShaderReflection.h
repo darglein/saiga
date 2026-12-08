@@ -57,6 +57,11 @@ enum class ShaderScalarType
     UInt64,
     // In SPIR-V a bool in a block is an uint (OpenGL reports it as bool).
     Bool,
+    // 8 and 16 bit integers (storage blocks with the 8 and 16 bit storage features)
+    Int8,
+    UInt8,
+    Int16,
+    UInt16,
 };
 
 // The type of a block member that is not a struct: a scalar, vector (rows > 1) or matrix (columns > 1).
@@ -96,6 +101,12 @@ struct SAIGA_CORE_API ShaderBlockMember
     // Matrices: the bytes between the columns (rows if rowMajor)
     uint32_t matrixStride = 0;
     bool rowMajor         = false;
+    // The member's name in the block, without the name of the block: the same in all stages
+    std::string path;
+    // Storage blocks: the array of the top-level member that contains this one (OpenGL's TOP_LEVEL_ARRAY_SIZE and
+    // TOP_LEVEL_ARRAY_STRIDE): 1 and 0 if that member is not an array, size 0 for a runtime sized array
+    uint32_t topLevelArraySize   = 1;
+    uint32_t topLevelArrayStride = 0;
 
     // The bytes the member covers: all elements, from offset on
     uint32_t byteSize() const;

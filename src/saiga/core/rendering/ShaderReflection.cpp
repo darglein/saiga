@@ -95,10 +95,11 @@ struct SpvMemberDecorations
 struct SpvModule
 {
     std::unordered_map<uint32_t, std::string> names;
-    std::unordered_map<uint32_t, std::vector<std::string>> memberNames;
+    // Per struct and member index; sparse, as the index is checked against the struct only when it is used
+    std::unordered_map<uint32_t, std::map<uint32_t, std::string>> memberNames;
     std::unordered_map<uint32_t, SpvType> types;
     std::unordered_map<uint32_t, uint64_t> constants;
-    std::unordered_map<uint32_t, std::vector<SpvMemberDecorations>> memberDecorations;
+    std::unordered_map<uint32_t, std::map<uint32_t, SpvMemberDecorations>> memberDecorations;
     std::unordered_map<uint32_t, uint32_t> bindings, sets, arrayStrides;
     std::unordered_map<uint32_t, bool> block, bufferBlock;
     // The id, pointer type and storage class of each global variable, in the order of the module
@@ -141,20 +142,15 @@ bool parse(const uint32_t* code, size_t words, SpvModule& m, std::string* error)
                 if (need(3)) m.names[w[1]] = literalString(w + 2, count - 2);
                 break;
             case SpvOp::MemberName:
-                if (need(4))
-                {
-                    auto& list = m.memberNames[w[1]];
-                    if (list.size() <= w[2]) list.resize(w[2] + 1);
-                    list[w[2]] = literalString(w + 3, count - 3);
-                }
+                if (need(4)) m.memberNames[w[1]][w[2]] = literalString(w + 3, count - 3);
                 break;
             case SpvOp::EntryPoint:
-                if (need(3))
-                {
-                    if (m.hasEntryPoint) return fail(error, "SPIR-V with several entry points is not supported");
-                    m.hasEntryPoint  = true;
-                    m.executionModel = w[1];
-                }
+                // The execution model, the function and its name (a string ending with a 0 within the instruction)
+                if (!need(4) || strnlen(reinterpret_cast<const char*>(w + 3), (count - 3) * 4) == (count - 3) * 4)
+                    return fail(error, "invalid SPIR-V (an entry point without name)");
+                if (m.hasEntryPoint) return fail(error, "SPIR-V with several entry points is not supported");
+                m.hasEntryPoint  = true;
+                m.executionModel = w[1];
                 break;
             case SpvOp::Decorate:
                 if (need(3))
@@ -170,9 +166,7 @@ bool parse(const uint32_t* code, size_t words, SpvModule& m, std::string* error)
             case SpvOp::MemberDecorate:
                 if (need(4))
                 {
-                    auto& list = m.memberDecorations[w[1]];
-                    if (list.size() <= w[2]) list.resize(w[2] + 1);
-                    auto& d                   = list[w[2]];
+                    auto& d                   = m.memberDecorations[w[1]][w[2]];
                     const uint32_t decoration = w[3];
                     if (decoration == SpvDecoration::Offset && need(5))
                     {
@@ -309,15 +303,17 @@ struct Reflector
     std::string memberName(uint32_t structId, size_t member) const
     {
         auto it = m.memberNames.find(structId);
-        if (it == m.memberNames.end() || member >= it->second.size()) return {};
-        return it->second[member];
+        if (it == m.memberNames.end()) return {};
+        auto name = it->second.find(uint32_t(member));
+        return name == it->second.end() ? std::string() : name->second;
     }
 
     SpvMemberDecorations memberDecorations(uint32_t structId, size_t member) const
     {
         auto it = m.memberDecorations.find(structId);
-        if (it == m.memberDecorations.end() || member >= it->second.size()) return {};
-        return it->second[member];
+        if (it == m.memberDecorations.end()) return {};
+        auto d = it->second.find(uint32_t(member));
+        return d == it->second.end() ? SpvMemberDecorations() : d->second;
     }
 
     // The length of an array type, 0 for a runtime array, nullopt on error
@@ -367,6 +363,10 @@ struct Reflector
             case SpvOp::TypeInt:
                 if (s->width == 64)
                     result.scalar = s->signedness ? ShaderScalarType::Int64 : ShaderScalarType::UInt64;
+                else if (s->width == 16)
+                    result.scalar = s->signedness ? ShaderScalarType::Int16 : ShaderScalarType::UInt16;
+                else if (s->width == 8)
+                    result.scalar = s->signedness ? ShaderScalarType::Int8 : ShaderScalarType::UInt8;
                 else
                     result.scalar = s->signedness ? ShaderScalarType::Int : ShaderScalarType::UInt;
                 return true;
@@ -384,8 +384,27 @@ struct Reflector
     {
         const SpvType* s = type(structId);
         if (!s) return false;
+        // A struct that contains itself (only in invalid SPIR-V) would never end.
+        if (std::find(activeStructs.begin(), activeStructs.end(), structId) != activeStructs.end())
+        {
+            error = "SPIR-V: a cyclic type";
+            return false;
+        }
+        activeStructs.push_back(structId);
+        const bool ok = flattenMembers(*s, structId, offset, prefix, out, end, storageTopLevel);
+        activeStructs.pop_back();
+        return ok;
+    }
+
+    std::vector<uint32_t> activeStructs;
+
+    bool flattenMembers(const SpvType& structType, uint32_t structId, uint32_t offset, const std::string& prefix,
+                        std::vector<ShaderBlockMember>& out, uint32_t& end, bool storageTopLevel)
+    {
+        const SpvType* s = &structType;
         for (size_t i = 0; i < s->members.size(); ++i)
         {
+            const size_t first           = out.size();
             const std::string memberName = this->memberName(structId, i);
             const SpvMemberDecorations d = memberDecorations(structId, i);
             if (memberName.empty())
@@ -404,8 +423,15 @@ struct Reflector
             uint32_t typeId  = s->members[i];
             const SpvType* t = type(typeId);
             if (!t) return false;
+            size_t steps = 0;
             while (t->op == SpvOp::TypeArray || t->op == SpvOp::TypeRuntimeArray)
             {
+                // A valid module has fewer arrays in a row than types.
+                if (++steps > m.types.size())
+                {
+                    error = "SPIR-V: a cyclic type";
+                    return false;
+                }
                 auto length = arrayLength(*t);
                 if (!length) return false;
                 lengths.push_back(*length);
@@ -417,6 +443,16 @@ struct Reflector
             const uint32_t memberOffset = offset + d.offset;
             const std::string name      = prefix + memberName;
             const bool isStruct         = t->op == SpvOp::TypeStruct;
+            // The array of the top-level member of a storage block (OpenGL's TOP_LEVEL_ARRAY_SIZE and STRIDE)
+            auto markTopLevel = [&]()
+            {
+                if (!storageTopLevel) return;
+                for (size_t k = first; k < out.size(); ++k)
+                {
+                    out[k].topLevelArraySize   = lengths.empty() ? 1 : lengths[0];
+                    out[k].topLevelArrayStride = lengths.empty() ? 0 : strides[0];
+                }
+            };
             // Listed with the first element of the outermost dimension only; the others still count for the end.
             uint32_t skippedElements     = 0;
             std::vector<uint32_t> listed = lengths;
@@ -450,6 +486,7 @@ struct Reflector
                 else
                     end += skippedElements * (strides.empty() ? 0 : strides[0]);
                 end = std::max(end, endBefore);
+                markTopLevel();
                 continue;
             }
 
@@ -465,6 +502,7 @@ struct Reflector
                 member.offset = memberOffset;
                 out.push_back(member);
                 end = std::max(endBefore, member.offset + member.byteSize());
+                markTopLevel();
                 continue;
             }
             // The innermost dimension is the array of the entry, the outer ones are listed per element.
@@ -488,6 +526,7 @@ struct Reflector
             // A runtime array (also of arrays) counts with no element.
             if (lengths[0] == 0) end = memberOffset;
             end = std::max(endBefore, end + skippedElements * strides[0]);
+            markTopLevel();
         }
         return true;
     }
@@ -530,8 +569,15 @@ struct Reflector
             const SpvType* t = type(typeId);
             if (!t) return false;
             uint32_t arraySize = 1;
+            size_t steps       = 0;
             while (t->op == SpvOp::TypeArray || t->op == SpvOp::TypeRuntimeArray)
             {
+                // A valid module has fewer arrays in a row than types.
+                if (++steps > m.types.size())
+                {
+                    error = "SPIR-V: a cyclic type";
+                    return false;
+                }
                 auto length = arrayLength(*t);
                 if (!length) return false;
                 arraySize *= *length;
@@ -558,6 +604,7 @@ struct Reflector
                 const bool buffer       = !pushConstant && (storage == SpvStorage::StorageBuffer ||
                                                       m.bufferBlock.count(typeId) || !m.block.count(typeId));
                 if (!flatten(typeId, 0, prefix, res.block.members, res.block.size, buffer)) return false;
+                for (auto& member : res.block.members) member.path = member.name.substr(prefix.size());
 
                 if (pushConstant)
                 {
@@ -630,7 +677,10 @@ bool mergeBlock(ShaderBlock& a, const ShaderBlock& b, const std::string& what, s
 {
     for (const auto& member : b.members)
     {
-        const ShaderBlockMember* existing = a.member(member.name);
+        // By the path in the block: the stages may declare the block with and without an instance name.
+        const ShaderBlockMember* existing = nullptr;
+        for (const auto& m : a.members)
+            if (m.path == member.path) existing = &m;
         if (!existing)
         {
             a.members.push_back(member);
@@ -713,6 +763,22 @@ std::string ShaderType::glslName() const
             scalarName = "bool";
             prefix     = "b";
             break;
+        case ShaderScalarType::Int8:
+            scalarName = "int8_t";
+            prefix     = "i8";
+            break;
+        case ShaderScalarType::UInt8:
+            scalarName = "uint8_t";
+            prefix     = "u8";
+            break;
+        case ShaderScalarType::Int16:
+            scalarName = "int16_t";
+            prefix     = "i16";
+            break;
+        case ShaderScalarType::UInt16:
+            scalarName = "uint16_t";
+            prefix     = "u16";
+            break;
     }
     if (columns > 1)
     {
@@ -729,7 +795,10 @@ uint32_t ShaderBlockMember::byteSize() const
     if (type.scalar == ShaderScalarType::Double || type.scalar == ShaderScalarType::Int64 ||
         type.scalar == ShaderScalarType::UInt64)
         scalarSize = 8;
-    if (type.scalar == ShaderScalarType::Half) scalarSize = 2;
+    if (type.scalar == ShaderScalarType::Half || type.scalar == ShaderScalarType::Int16 ||
+        type.scalar == ShaderScalarType::UInt16)
+        scalarSize = 2;
+    if (type.scalar == ShaderScalarType::Int8 || type.scalar == ShaderScalarType::UInt8) scalarSize = 1;
 
     uint32_t elementSize;
     if (type.columns > 1)
