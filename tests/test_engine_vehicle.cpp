@@ -26,6 +26,8 @@ using namespace PhysicsTest;
 
 namespace
 {
+// MSVC defines M_PI only with _USE_MATH_DEFINES (review round 3)
+constexpr double kPi = 3.14159265358979323846;
 const Vec3 kStart(100, kVehicleDropHeight, 100);
 
 // The speed along the vehicle's forward axis (-z of its rotation)
@@ -134,7 +136,7 @@ TEST(Vehicle, StateWrittenBack)
         EXPECT_TRUE(wheel.contact) << i;
         EXPECT_GT(wheel.angularVelocity, 1) << i;  // rolling forward
         EXPECT_GE(wheel.rotationAngle, 0) << i;
-        EXPECT_LE(wheel.rotationAngle, 2 * M_PI + 1e-6) << i;
+        EXPECT_LE(wheel.rotationAngle, 2 * kPi + 1e-6) << i;
         if (i < 2)
             EXPECT_LT(wheel.steerAngle, -0.1) << i;  // steered right (Jolt's steer angle is positive to the left)
         else
@@ -252,4 +254,29 @@ TEST(Vehicle, DisabledWhileFrozen)
     w.step(2);
     EXPECT_TRUE(w.physics().vehicleEnabled(car));
     EXPECT_GT(forwardSpeed(w, car), 0.8 * v0);
+}
+
+// Regression (review round 3): settings that Jolt asserts on (it aborts with SAIGA_ASSERTS) are data errors: no driven
+// wheel and a steer angle above pi / 2 give no vehicle (one log line); an engine with maxRpm <= 4000 (below Jolt's
+// automatic shift-up rpm) gets shift points inside its range and drives
+TEST(Vehicle, JoltAssertsAreDataErrors)
+{
+    World w(flatPhysicsSetup());
+    WheeledVehicle noDriven = testVehicle();
+    for (VehicleWheel& wheel : noDriven.wheels) wheel.driven = false;
+    WheeledVehicle wideSteer          = testVehicle();
+    wideSteer.wheels[0].maxSteerAngle = 2.0;
+    WheeledVehicle lowRpm             = testVehicle();
+    lowRpm.minRpm                     = 800;
+    lowRpm.maxRpm                     = 3000;
+    const Entity a                    = spawnVehicle(w, kStart, noDriven);
+    const Entity b                    = spawnVehicle(w, Vec3(120, kVehicleDropHeight, 100), wideSteer);
+    const Entity c                    = spawnVehicle(w, Vec3(140, kVehicleDropHeight, 100), lowRpm);
+    w.step(30);
+    EXPECT_FALSE(w.physics().hasVehicle(a));
+    EXPECT_FALSE(w.physics().hasVehicle(b));
+    ASSERT_TRUE(w.physics().hasVehicle(c));
+    setInput(w, c, 1);
+    w.step(120);
+    EXPECT_GT(forwardSpeed(w, c), 1.0);
 }

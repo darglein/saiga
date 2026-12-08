@@ -1083,8 +1083,11 @@ without colliders median 0.215 ms, p95 0.43 ms; `collider_patches` 2398 (4.0 per
    on the track (spawn, respawn: `Collider` and `WheeledVehicle` are removed and added, `RigidBody` rewritten).
 8. **New racing scenario `stands_on_track`** (four wheels down, at rest, at its height above the asphalt, a ray below
    the car hits the setup static), as the check that the track's collision mesh matches the drawn one.
-9. **Schema and goldens**: the `WheeledVehicle` registration commit regenerates `schema.json` and re-saves the S27d
-   goldens (`save_s27d.bin`, `save_dir_s27d`; the schema is part of a save), as S28a did.
+9. **Schema**: the `WheeledVehicle` registration commit regenerates `schema.json`; the S27d goldens are not rewritten
+   (S28a deviation 12, local review round 3).
+10. **Local review round 3**: settings Jolt asserts on are data errors (no driven wheel, `maxSteerAngle` above pi / 2:
+    no vehicle and a log line; `maxRpm <= 4000`: the automatic gearbox shifts at 75 % / 35 % of the rpm range instead
+    of Jolt's fixed 4000 / 2000, `Vehicle.JoltAssertsAreDataErrors`); `M_PI` replaced in the vehicle test (MSVC).
 
 **Not verified**: the windowed terraforming benchmark (not run by decision), MSVC (no Windows machine; CI checks it),
 whether game_world's `TerraformBenchmark` assertion "no hook reads in the measured frames" still holds with the

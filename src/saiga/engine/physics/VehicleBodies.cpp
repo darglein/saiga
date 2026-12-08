@@ -68,16 +68,24 @@ bool validVehicle(const WheeledVehicle& v, std::string& error)
                         std::isfinite(w.suspensionMaxLength) && w.suspensionMaxLength >= w.suspensionMinLength &&
                         std::isfinite(w.suspensionFrequency) && w.suspensionFrequency > 0 &&
                         finiteNonNegative(w.suspensionDamping) && finiteNonNegative(w.maxSteerAngle) &&
-                        w.maxSteerAngle < 3.1416 && finiteNonNegative(w.maxBrakeTorque) &&
+                        w.maxSteerAngle <= 1.5707963 && finiteNonNegative(w.maxBrakeTorque) &&
                         finiteNonNegative(w.maxHandBrakeTorque) && std::isfinite(w.angularVelocity) &&
                         std::isfinite(w.rotationAngle) && std::isfinite(w.steerAngle);
         if (!ok)
         {
             error = "wheel " + std::to_string(i) +
                     ": finite values, radius and width > 0, 0 <= suspensionMinLength <= suspensionMaxLength, "
-                    "suspensionFrequency > 0, damping, torques and maxSteerAngle >= 0 (maxSteerAngle < pi)";
+                    "suspensionFrequency > 0, damping, torques and maxSteerAngle >= 0 (maxSteerAngle <= pi / 2)";
             return false;
         }
+    }
+    // Jolt asserts (aborts) on a vehicle without a driven wheel (the torque split sums to 0): a data error here
+    bool anyDriven = false;
+    for (const VehicleWheel& w : v.wheels) anyDriven = anyDriven || w.driven;
+    if (!anyDriven)
+    {
+        error = "at least one driven wheel";
+        return false;
     }
     bool gearsOk = !v.gearRatios.empty() && v.gearRatios.size() <= 16;
     for (double g : v.gearRatios) gearsOk = gearsOk && std::isfinite(g) && g > 0;
@@ -166,6 +174,14 @@ void PhysicsWorld::Impl::createVehicle(BodyEntry& b, const WheeledVehicle& v)
     controller->mTransmission.mGearRatios.clear();
     for (double g : v.gearRatios) controller->mTransmission.mGearRatios.push_back(float(g));
     controller->mTransmission.mReverseGearRatios = {float(v.reverseGearRatio)};
+    // The automatic gearbox shifts at Jolt's 4000 / 2000 rpm; Jolt asserts shiftUp < maxRpm, so an engine with a lower
+    // maxRpm shifts at 75 % / 35 % of its range (review round 3: maxRpm <= 4000 aborted)
+    if (!(controller->mTransmission.mShiftUpRPM < controller->mEngine.mMaxRPM))
+    {
+        const float range                       = float(v.maxRpm - v.minRpm);
+        controller->mTransmission.mShiftUpRPM   = float(v.minRpm) + 0.75f * range;
+        controller->mTransmission.mShiftDownRPM = float(v.minRpm) + 0.35f * range;
+    }
     // One differential per driven pair (2k, 2k + 1) = (left, right); a driven wheel without its pair alone
     for (size_t i = 0; i < v.wheels.size(); i += 2)
     {
