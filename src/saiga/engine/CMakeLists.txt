@@ -2,6 +2,11 @@ set(MODULE_NAME "saiga_engine")
 
 FILE(GLOB_RECURSE ENGINE_SRC "*.cpp")
 FILE(GLOB_RECURSE ENGINE_HEADER "*.h")
+# The physics sources (S28 P3): their own object library, the only translation units that see Jolt. physics/CpuCheck.cpp
+# stays in the main sources (compiled without AVX: it checks the CPU before Jolt's static initializers run)
+FILE(GLOB ENGINE_PHYSICS_SRC "physics/*.cpp")
+list(REMOVE_ITEM ENGINE_PHYSICS_SRC "${CMAKE_CURRENT_SOURCE_DIR}/physics/CpuCheck.cpp")
+list(REMOVE_ITEM ENGINE_SRC ${ENGINE_PHYSICS_SRC})
 
 SET(SAIGA_ALL_FILES
     ${ENGINE_SRC}
@@ -33,6 +38,27 @@ target_include_directories(
     "$<BUILD_INTERFACE:${ENGINE_INCLUDES}>"
     )
 
+# The physics object library (S28 P3): Jolt's definitions, its (system) include directory and its ISA flags reach only
+# these sources; every other engine source keeps the default codegen (no AVX2, no FMA contraction: the exact double
+# conversions of R-CONTENT-1). saiga_engine_EXPORTS: CMake defines it only for the shared target's own sources, and
+# without it SAIGA_ENGINE_API would be dllimport here. -ffp-contract=off: the inline and template functions of saiga
+# headers these sources emit must not be FMA-contracted copies the linker could pick for the whole library (MSVC's
+# /fp:precise does not contract).
+add_library(saiga_engine_physics OBJECT ${ENGINE_PHYSICS_SRC})
+set_target_properties(saiga_engine_physics PROPERTIES POSITION_INDEPENDENT_CODE ON FOLDER lib)
+if(SAIGA_BUILD_SHARED)
+    target_compile_definitions(saiga_engine_physics PRIVATE SAIGA_DLL_EXPORTS saiga_engine_EXPORTS)
+endif()
+target_compile_options(saiga_engine_physics PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${SAIGA_PRIVATE_CXX_FLAGS}>")
+if (NOT MSVC)
+    target_compile_options(saiga_engine_physics PRIVATE -ffp-contract=off)
+endif ()
+target_include_directories(saiga_engine_physics PRIVATE ${PROJECT_SOURCE_DIR}/src/ ${ENGINE_INCLUDES})
+target_link_libraries(saiga_engine_physics PRIVATE Jolt ${ENGINE_TARGETS} ${ENGINE_LIBS})
+# Linking the object library adds its objects; its PRIVATE Jolt reaches saiga_engine as $<LINK_ONLY:Jolt> (the archive
+# and -pthread, none of Jolt's compile options or definitions)
+target_link_libraries(${MODULE_NAME} PRIVATE saiga_engine_physics)
+
 install(
     TARGETS ${MODULE_NAME}
     EXPORT ${LIB_EXPORT}
@@ -40,3 +66,9 @@ install(
     LIBRARY DESTINATION ${INSTALL_SHARED}
     ARCHIVE DESTINATION ${INSTALL_LIB}
     )
+# A static saiga_engine needs the physics objects and Jolt in its export set (the archive only: no installed header
+# includes Jolt)
+if (NOT SAIGA_BUILD_SHARED)
+    install(TARGETS saiga_engine_physics Jolt EXPORT ${LIB_EXPORT} ARCHIVE DESTINATION ${INSTALL_LIB}
+            OBJECTS DESTINATION ${INSTALL_LIB}/saiga_engine_physics)
+endif ()
