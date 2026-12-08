@@ -13,6 +13,7 @@
 #include "saiga/vulkan/texture/Texture.h"
 
 #include <map>
+#include <string>
 #include <utility>
 
 namespace Saiga::Vulkan
@@ -44,6 +45,8 @@ class SAIGA_VULKAN_API DescriptorSet
     // The assigned textures and buffers with the time they were written (see BaseMemoryLocation::modified_time).
     std::map<uint32_t, AssignedTexture> assigned_textures;
     std::map<uint32_t, std::pair<Buffer*, TimePoint>> assigned_buffers;
+    // The names of the resources assigned by name: refresh() writes them at their binding in the new layout
+    std::map<uint32_t, std::string> assigned_names;
     DescriptorSet() : base(nullptr), layout(nullptr), descriptorSet(nullptr) {}
     DescriptorSet(VulkanBase* _base, DescriptorSetLayout* _layout, vk::DescriptorSet _descriptorSet);
 

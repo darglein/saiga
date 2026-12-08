@@ -8,6 +8,8 @@
 
 #include "DescriptorSetLayout.h"
 
+#include <optional>
+
 namespace Saiga::Vulkan
 {
 DescriptorSet::DescriptorSet(VulkanBase* _base, DescriptorSetLayout* _layout, vk::DescriptorSet _descriptorSet)
@@ -26,22 +28,61 @@ uint32_t DescriptorSet::indexOf(const std::string& name) const
 
 void DescriptorSet::assign(const std::string& name, Buffer* buffer)
 {
-    assign(indexOf(name), buffer);
+    refresh();
+    const uint32_t index = indexOf(name);
+    assign(index, buffer);
+    assigned_names[index] = name;
 }
 
 void DescriptorSet::assign(const std::string& name, Texture* texture)
 {
-    assign(indexOf(name), texture);
+    refresh();
+    const uint32_t index = indexOf(name);
+    assign(index, texture);
+    assigned_names[index] = name;
 }
 
 void DescriptorSet::assign(const std::string& name, Texture* texture, const Sampler& sampler)
 {
-    assign(indexOf(name), texture, sampler);
+    refresh();
+    const uint32_t index = indexOf(name);
+    assign(index, texture, sampler);
+    assigned_names[index] = name;
 }
 
 void DescriptorSet::refresh()
 {
     if (!descriptorSet || !layout || layout->generation() == layoutGeneration) return;
+
+    // A resource assigned by name goes to the binding of that name in the new layout (it may have moved).
+    auto newIndex = [&](uint32_t index) -> std::optional<uint32_t>
+    {
+        auto name = assigned_names.find(index);
+        return name == assigned_names.end() ? std::optional<uint32_t>(index) : layout->indexOf(name->second);
+    };
+    std::map<uint32_t, AssignedTexture> textures;
+    std::map<uint32_t, std::pair<Buffer*, TimePoint>> buffers;
+    std::map<uint32_t, std::string> names;
+    for (auto& [index, entry] : assigned_textures)
+    {
+        if (auto to = newIndex(index))
+        {
+            textures[*to] = entry;
+            if (assigned_names.count(index)) names[*to] = assigned_names[index];
+        }
+    }
+    for (auto& [index, entry] : assigned_buffers)
+    {
+        if (auto to = newIndex(index))
+        {
+            buffers[*to] = entry;
+            if (assigned_names.count(index)) names[*to] = assigned_names[index];
+        }
+    }
+    assigned_textures = std::move(textures);
+    assigned_buffers  = std::move(buffers);
+    assigned_names    = std::move(names);
+
     auto newSet       = layout->createRawDescriptorSet();
     const auto& binds = layout->getBindings();
     auto exists       = [&](uint32_t index, bool image)
@@ -58,6 +99,7 @@ void DescriptorSet::refresh()
         auto& entry = it->second;
         if (!exists(it->first, true) || !entry.texture->memoryLocation)
         {
+            assigned_names.erase(it->first);
             it = assigned_textures.erase(it);
             continue;
         }
@@ -72,6 +114,7 @@ void DescriptorSet::refresh()
         auto& [buffer, time] = it->second;
         if (!exists(it->first, false) || !buffer->memoryLocation())
         {
+            assigned_names.erase(it->first);
             it = assigned_buffers.erase(it);
             continue;
         }
@@ -97,6 +140,7 @@ void DescriptorSet::assign(uint32_t index, Buffer* buffer)
         {vk::WriteDescriptorSet{descriptorSet, binding.binding, 0, 1, binding.descriptorType, nullptr, &info, nullptr}},
         nullptr);
     assigned_buffers[index] = std::make_pair(buffer, time);
+    assigned_names.erase(index);
     assigned_textures.erase(index);
 }
 
@@ -111,6 +155,7 @@ void DescriptorSet::assign(uint32_t index, Texture* texture)
         {vk::WriteDescriptorSet{descriptorSet, binding.binding, 0, 1, binding.descriptorType, &info, nullptr, nullptr}},
         nullptr);
     assigned_textures[index] = AssignedTexture{texture, nullptr, time};
+    assigned_names.erase(index);
     assigned_buffers.erase(index);
 }
 
@@ -125,6 +170,7 @@ void DescriptorSet::assign(uint32_t index, Texture* texture, const Sampler& samp
         {vk::WriteDescriptorSet{descriptorSet, binding.binding, 0, 1, binding.descriptorType, &info, nullptr, nullptr}},
         nullptr);
     assigned_textures[index] = AssignedTexture{texture, sampler, time};
+    assigned_names.erase(index);
     assigned_buffers.erase(index);
 }
 
@@ -153,13 +199,15 @@ DescriptorSet::DescriptorSet(DescriptorSet&& other) noexcept
       descriptorSet(other.descriptorSet),
       layoutGeneration(other.layoutGeneration),
       assigned_textures(std::move(other.assigned_textures)),
-      assigned_buffers(std::move(other.assigned_buffers))
+      assigned_buffers(std::move(other.assigned_buffers)),
+      assigned_names(std::move(other.assigned_names))
 {
     other.base          = nullptr;
     other.layout        = nullptr;
     other.descriptorSet = nullptr;
     other.assigned_textures.clear();
     other.assigned_buffers.clear();
+    other.assigned_names.clear();
 }
 
 DescriptorSet& DescriptorSet::operator=(DescriptorSet&& other) noexcept
@@ -174,12 +222,14 @@ DescriptorSet& DescriptorSet::operator=(DescriptorSet&& other) noexcept
         layoutGeneration  = other.layoutGeneration;
         assigned_textures = std::move(other.assigned_textures);
         assigned_buffers  = std::move(other.assigned_buffers);
+        assigned_names    = std::move(other.assigned_names);
 
         other.base          = nullptr;
         other.layout        = nullptr;
         other.descriptorSet = nullptr;
         other.assigned_textures.clear();
         other.assigned_buffers.clear();
+        other.assigned_names.clear();
     }
 
     return *this;

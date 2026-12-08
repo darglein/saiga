@@ -426,3 +426,40 @@ TEST_F(VulkanPipelineLayout, ReloadKeepsLayoutOfRawSets)
 
     std::filesystem::remove_all(dir);
 }
+
+// A reload that moves a resource to another binding: the set writes what was assigned by name at the new binding.
+TEST_F(VulkanPipelineLayout, ReloadMovesBinding)
+{
+    const auto dir = std::filesystem::temp_directory_path() / "saiga_test_vulkan_pipeline_layout_move";
+    std::filesystem::create_directories(dir);
+    std::ofstream(dir / "move_test.frag") << fragmentShader;
+    std::ofstream(dir / "move_test.vert") << vertexShader;
+    SearchPathes::shader.addSearchPath(dir.string());
+
+    Vulkan::RenderTarget target;
+    target.create(base(), 4, 4);
+    Vulkan::Pipeline pipeline;
+    pipeline.init(base());
+    ASSERT_TRUE(pipeline.shaderPipeline.load(base().device, {"move_test.vert", "move_test.frag"}));
+    pipeline.create(target.renderingFormats(), Info());
+
+    Params params = {{0, 0, 0, 0}, {1, 1, 1, 1}};
+    Vulkan::UniformBuffer ubo;
+    ubo.init(base(), &params, sizeof(params));
+    auto albedo = Texture(ucvec4(200, 100, 50, 255));
+    auto set    = pipeline.createDescriptorSet();
+    set.assign("params", &ubo);
+    set.assign("albedo", albedo.get());
+    EXPECT_EQ(Draw(pipeline, set, target), ucvec4(200, 100, 50, 255));
+
+    // The texture moves from binding 1 to 3
+    std::string moved = fragmentShader;
+    moved.replace(moved.find("binding = 1"), std::string("binding = 1").size(), "binding = 3");
+    std::ofstream(dir / "move_test.frag") << moved;
+    pipeline.reload();
+    ASSERT_TRUE(pipeline.reflection().resource("albedo"));
+    EXPECT_EQ(pipeline.reflection().resource("albedo")->binding, 3u);
+    EXPECT_EQ(Draw(pipeline, set, target), ucvec4(200, 100, 50, 255));
+
+    std::filesystem::remove_all(dir);
+}
