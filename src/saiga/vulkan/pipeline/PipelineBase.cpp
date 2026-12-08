@@ -9,17 +9,287 @@
 #include "saiga/vulkan/Vertex.h"
 #include "saiga/vulkan/VulkanInitializers.hpp"
 
+#include "ShaderLayout.h"
+
+#include <algorithm>
+#include <iostream>
+#include <map>
+
 namespace Saiga
 {
 namespace Vulkan
 {
 PipelineBase::PipelineBase(vk::PipelineBindPoint type) : type(type) {}
 
+void PipelineBase::init(VulkanBase& base)
+{
+    init(base, 0);
+    layoutFromShaders = true;
+}
+
 void PipelineBase::init(VulkanBase& base, uint32_t numDescriptorSetLayouts)
 {
     this->base = &base;
     device     = base.device;
     descriptorSetLayouts.resize(numDescriptorSetLayouts);
+    layoutFromShaders = false;
+    givenSets.assign(numDescriptorSetLayouts, false);
+    rawSets.assign(numDescriptorSetLayouts, false);
+    givenPushConstants = false;
+    shaderReflection   = ShaderReflection();
+}
+
+const DescriptorSetLayout& PipelineBase::descriptorSetLayout(uint32_t id) const
+{
+    SAIGA_ASSERT(id < descriptorSetLayouts.size(), "PipelineBase: no descriptor set " + std::to_string(id));
+    return descriptorSetLayouts[id];
+}
+
+static bool sameBindings(const DescriptorSetLayout::BindingMapType& a, const DescriptorSetLayout::BindingMapType& b)
+{
+    if (a.size() != b.size()) return false;
+    for (auto& [index, binding] : a)
+    {
+        auto it = b.find(index);
+        if (it == b.end() || it->second.binding != binding.binding ||
+            it->second.descriptorType != binding.descriptorType ||
+            it->second.descriptorCount != binding.descriptorCount || it->second.stageFlags != binding.stageFlags)
+            return false;
+    }
+    return true;
+}
+
+bool PipelineBase::updateLayouts(const ShaderPipelineBase& shaders, bool reloading, bool& changed, std::string* error)
+{
+    changed = false;
+    ShaderReflection merged;
+    std::string reason;
+    if (!shaders.reflection(merged, &reason))
+    {
+        // Only SPIR-V without names is not checked: stages that don't fit each other are an error
+        bool reflectable = true;
+        for (size_t i = 0; const ShaderModule* module = shaders.moduleAt(i); ++i)
+            reflectable = reflectable && module->reflectionValid();
+        if (!layoutFromShaders && !reflectable)
+        {
+            // A layout by hand for SPIR-V without names: not checked
+            shaderReflection = ShaderReflection();
+            return true;
+        }
+        if (error) *error = (reflectable ? "" : "the layout can't be read from the shaders: ") + reason;
+        return false;
+    }
+
+    const uint32_t shaderSets = merged.setCount();
+    if (!layoutFromShaders && shaderSets > descriptorSetLayouts.size())
+    {
+        if (error)
+            *error = "the shaders use " + std::to_string(shaderSets) + " descriptor sets, the layout has " +
+                     std::to_string(descriptorSetLayouts.size());
+        return false;
+    }
+    if (reloading && shaderSets > descriptorSetLayouts.size())
+    {
+        if (error) *error = "the shaders use a new descriptor set; it needs a new pipeline (create())";
+        return false;
+    }
+
+    // Check everything before changing anything.
+    const uint32_t setCount = std::max<uint32_t>(shaderSets, uint32_t(descriptorSetLayouts.size()));
+    for (uint32_t set = 0; set < descriptorSetLayouts.size(); ++set)
+    {
+        const bool given = !layoutFromShaders || givenSets[set];
+        if (given && !checkDescriptorSetLayout(descriptorSetLayouts[set].getBindings(), merged, set, &reason))
+        {
+            if (error) *error = (layoutFromShaders ? "the given set: " : "") + reason;
+            return false;
+        }
+    }
+    if (!layoutFromShaders || givenPushConstants)
+    {
+        // Per stage: a stage may use another part of the push constants than the others.
+        for (size_t i = 0; const ShaderModule* module = shaders.moduleAt(i); ++i)
+        {
+            if (!checkPushConstantRanges(pushConstantRanges, module->reflection(), &reason))
+            {
+                if (error) *error = reason;
+                return false;
+            }
+        }
+    }
+
+    // A raw descriptor set (createRawDescriptorSet) can't be allocated again with the new layout like a DescriptorSet
+    // (DescriptorSet::refresh): its set keeps the layout.
+    if (layoutFromShaders && reloading)
+    {
+        for (uint32_t set = 0; set < descriptorSetLayouts.size(); ++set)
+        {
+            if (givenSets[set] || !rawSets[set] || !descriptorSetLayouts[set].is_created()) continue;
+            if (!sameBindings(descriptorSetLayouts[set].getBindings(), descriptorBindings(merged, set)))
+            {
+                if (error)
+                    *error = "the layout of set " + std::to_string(set) +
+                             " changes, but it has raw descriptor sets, which can't follow";
+                return false;
+            }
+        }
+    }
+
+    if (layoutFromShaders)
+    {
+        if (setCount > descriptorSetLayouts.size())
+        {
+            descriptorSetLayouts.resize(setCount);
+            givenSets.resize(setCount, false);
+            rawSets.resize(setCount, false);
+        }
+        for (uint32_t set = 0; set < setCount; ++set)
+        {
+            if (givenSets[set]) continue;
+            auto bindings = descriptorBindings(merged, set);
+            auto& layout  = descriptorSetLayouts[set];
+            if (!layout.is_created())
+            {
+                for (auto& [index, binding] : bindings) layout.addBinding(index, binding);
+                layout.create(base);
+                changed = true;
+            }
+            else if (!sameBindings(layout.getBindings(), bindings))
+            {
+                layout.recreate(std::move(bindings));
+                changed = true;
+            }
+        }
+        if (!givenPushConstants)
+        {
+            auto ranges = shaderPushConstantRanges(merged);
+            if (ranges != pushConstantRanges)
+            {
+                pushConstantRanges = ranges;
+                changed            = true;
+            }
+        }
+    }
+
+    // The names for DescriptorSet::assign(name, ...)
+    for (uint32_t set = 0; set < descriptorSetLayouts.size(); ++set)
+    {
+        auto& layout                                 = descriptorSetLayouts[set];
+        const std::map<std::string, uint32_t> before = layout.getNames();
+        layout.clearNames();
+        for (const auto& res : merged.resources)
+        {
+            if (res.set != set) continue;
+            for (const auto& [index, binding] : layout.getBindings())
+            {
+                if (binding.binding != res.binding) continue;
+                layout.setName(res.name, index);
+                if (res.isBlock()) layout.setName(res.block.blockName, index);
+            }
+        }
+        // Resources that swapped bindings of the same type: the same Vulkan layout, but the sets must map again
+        if (reloading && layout.is_created() && layout.getNames() != before) layout.namesChanged();
+    }
+    shaderReflection = std::move(merged);
+    return true;
+}
+
+void PipelineBase::prepareLayouts(const ShaderPipelineBase& shaders)
+{
+    bool changed = false;
+    std::string error;
+    // Not inside the assertion: SAIGA_ASSERT doesn't evaluate its expression without SAIGA_ASSERTS.
+    const bool fits = updateLayouts(shaders, false, changed, &error);
+    SAIGA_ASSERT(fits, "PipelineBase::create: " + error);
+    createPipelineLayout();
+}
+
+void PipelineBase::applyReload(const ShaderPipelineBase& shaders,
+                               const std::function<vk::Pipeline(vk::PipelineLayout)>& make)
+{
+    bool changed = false;
+    std::string error;
+    if (!updateLayouts(shaders, true, changed, &error))
+    {
+        std::cout << "Reloaded shaders don't fit the pipeline: " << error << ". Keeping the previous pipeline."
+                  << std::endl;
+        return;
+    }
+    if (changed) createPipelineLayout();
+    // The old pipeline is destroyed when the frames in flight are done with it.
+    replacePipeline(make(pipelineLayout));
+}
+
+bool PipelineBase::blockSizeMatches(const std::string& name, size_t bytes, std::string* error) const
+{
+    const ShaderBlock* block = nullptr;
+    if (const ShaderResource* res = shaderReflection.resource(name); res && res->isBlock()) block = &res->block;
+    if (!block && shaderReflection.pushConstants &&
+        (shaderReflection.pushConstants->block.blockName == name || shaderReflection.pushConstants->name == name))
+        block = &shaderReflection.pushConstants->block;
+    if (!block)
+    {
+        if (error) *error = "the shaders have no block '" + name + "'";
+        return false;
+    }
+    const size_t rounded = (block->size + 15) / 16 * 16;
+    if (bytes < block->size || bytes > rounded)
+    {
+        if (error)
+            *error = "the block '" + name + "' has " + std::to_string(block->size) +
+                     " bytes in the shaders, the struct " + std::to_string(bytes);
+        return false;
+    }
+    return true;
+}
+
+void PipelineBase::checkBlockSize(const std::string& name, size_t bytes) const
+{
+    std::string error;
+    SAIGA_ASSERT(blockSizeMatches(name, bytes, &error), "PipelineBase::checkBlockSize: " + error);
+}
+
+void PipelineBase::pushConstantBytes(vk::CommandBuffer cmd, const void* data, size_t size, size_t offset)
+{
+    // Vulkan needs every byte pushed with exactly the stages of the ranges that contain it: one command per part of
+    // the bytes with the same stages.
+    std::vector<size_t> cuts = {offset, offset + size};
+    for (const auto& r : pushConstantRanges)
+        for (size_t p : {size_t(r.offset), size_t(r.offset + r.size)})
+            if (p > offset && p < offset + size) cuts.push_back(p);
+    std::sort(cuts.begin(), cuts.end());
+    cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
+
+    auto stagesOf = [&](size_t begin, size_t end)
+    {
+        vk::ShaderStageFlags stages;
+        for (const auto& r : pushConstantRanges)
+            if (r.offset <= begin && end <= r.offset + r.size) stages |= r.stageFlags;
+        return stages;
+    };
+    const auto* bytes = static_cast<const uint8_t*>(data);
+    size_t begin      = offset;
+    vk::ShaderStageFlags stages;
+    for (size_t i = 0; i + 1 < cuts.size(); ++i)
+    {
+        const vk::ShaderStageFlags part = stagesOf(cuts[i], cuts[i + 1]);
+        if (!part)
+        {
+            // A C++ struct may end with padding the shaders don't declare (to 16 bytes): not pushed
+            SAIGA_ASSERT(cuts[i + 1] == offset + size && cuts[i + 1] - cuts[i] < 16,
+                         "PipelineBase::pushConstant: the bytes " + std::to_string(cuts[i]) + " to " +
+                             std::to_string(cuts[i + 1]) + " are not in the push constant ranges");
+            if (stages) cmd.pushConstants(pipelineLayout, stages, begin, cuts[i] - begin, bytes + (begin - offset));
+            return;
+        }
+        if (part != stages && stages)
+        {
+            cmd.pushConstants(pipelineLayout, stages, begin, cuts[i] - begin, bytes + (begin - offset));
+            begin = cuts[i];
+        }
+        stages = part;
+    }
+    if (stages) cmd.pushConstants(pipelineLayout, stages, begin, offset + size - begin, bytes + (begin - offset));
 }
 
 void PipelineBase::destroy()
@@ -123,6 +393,7 @@ vk::DescriptorSet PipelineBase::createRawDescriptorSet(uint32_t id)
 {
     SAIGA_ASSERT(isInitialized());
     SAIGA_ASSERT(id >= 0 && id < descriptorSetLayouts.size());
+    rawSets[id] = true;
     return descriptorSetLayouts[id].createRawDescriptorSet();
 }
 
@@ -164,6 +435,12 @@ void PipelineBase::pushConstant(vk::CommandBuffer cmd, vk::ShaderStageFlags stag
 void PipelineBase::addDescriptorSetLayout(const DescriptorSetLayout& layout, uint32_t id)
 {
     SAIGA_ASSERT(isInitialized());
+    if (layoutFromShaders && id >= descriptorSetLayouts.size())
+    {
+        descriptorSetLayouts.resize(id + 1);
+        givenSets.resize(id + 1, false);
+        rawSets.resize(id + 1, false);
+    }
     SAIGA_ASSERT(id >= 0 && id < descriptorSetLayouts.size());
 
     SAIGA_ASSERT(!layout.is_created(), "Creation must not be done beforehand");
@@ -171,12 +448,14 @@ void PipelineBase::addDescriptorSetLayout(const DescriptorSetLayout& layout, uin
     descriptorSetLayouts[id] = layout;
 
     descriptorSetLayouts[id].create(base);
+    givenSets[id] = true;
 }
 
 void PipelineBase::addPushConstantRange(vk::PushConstantRange pcr)
 {
     SAIGA_ASSERT(isInitialized());
     pushConstantRanges.push_back(pcr);
+    givenPushConstants = true;
 }
 
 

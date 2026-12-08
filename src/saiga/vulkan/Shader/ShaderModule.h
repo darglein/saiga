@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include "saiga/core/rendering/ShaderReflection.h"
 #include "saiga/vulkan/svulkan.h"
 
 #include <chrono>
@@ -107,6 +108,15 @@ class SAIGA_VULKAN_API ShaderModule
     bool valid();
 
     /**
+     * What the module declares (descriptors, blocks, push constants), read from its SPIR-V when it is loaded or
+     * reloaded. reflectionValid() is false if the SPIR-V could not be reflected (e.g. stripped of its names, see
+     * reflectionError()); pipelines whose layout comes from their shaders need it.
+     */
+    const ShaderReflection& reflection() const { return reflected; }
+    bool reflectionValid() const { return reflectionOk; }
+    const std::string& reflectionError() const { return reflectionMessage; }
+
+    /**
      * Checks if the file (or one of its includes) was changed and reloads it.
      * The file times are checked at most every autoReloadInterval (0.5 s), so this is cheap enough to call on every
      * bind. Returns true if it was reloaded successfully.
@@ -125,6 +135,9 @@ class SAIGA_VULKAN_API ShaderModule
     bool singleFile = false;
     // The SPIR-V until the module is created (handle())
     std::vector<uint32_t> code;
+    ShaderReflection reflected;
+    bool reflectionOk = false;
+    std::string reflectionMessage;
     // The file followed by all included files and their last write times.
     std::vector<std::string> dependencies;
     std::vector<std::filesystem::file_time_type> lastWrites;

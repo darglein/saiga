@@ -25,8 +25,8 @@ void Pipeline::create(const RenderingFormats& _formats, PipelineInfo _pipelineIn
     formats      = _formats;
     pipelineInfo = _pipelineInfo;
 
-    createPipelineLayout();
     SAIGA_ASSERT(shaderPipeline.valid(), "Shader compilation failed");
+    prepareLayouts(shaderPipeline);
     setPipeline(base->reusePipelines ? reuseKey() : std::string(),
                 [this](vk::PipelineLayout layout) { return createPipeline(layout); });
 }
@@ -201,15 +201,14 @@ void Pipeline::reload()
 {
     shaderPipeline.reload();
     if (!shaderPipeline.valid()) return;
-    replacePipeline(createPipeline(pipelineLayout));
+    applyReload(shaderPipeline, [this](vk::PipelineLayout layout) { return createPipeline(layout); });
 }
 
 bool Pipeline::checkShader()
 {
     if (autoReload && shaderPipeline.autoReload() && shaderPipeline.valid())
     {
-        // The old pipeline is destroyed when the frames in flight are done with it.
-        replacePipeline(createPipeline(pipelineLayout));
+        applyReload(shaderPipeline, [this](vk::PipelineLayout layout) { return createPipeline(layout); });
     }
     return pipeline;
 }

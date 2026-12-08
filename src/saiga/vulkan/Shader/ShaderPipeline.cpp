@@ -160,6 +160,22 @@ bool ShaderPipelineBase::valid()
 
 
 
+bool ShaderPipelineBase::reflection(ShaderReflection& merged, std::string* error) const
+{
+    std::vector<ShaderReflection> stages;
+    for (auto& s : modules)
+    {
+        if (!s.reflectionValid())
+        {
+            if (error) *error = "a shader module could not be reflected: " + s.reflectionError();
+            merged = ShaderReflection();
+            return false;
+        }
+        stages.push_back(s.reflection());
+    }
+    return mergeShaderReflections(stages, merged, error);
+}
+
 void ShaderPipelineBase::createPipelineInfo(bool createModules)
 {
     pipelineInfo.clear();

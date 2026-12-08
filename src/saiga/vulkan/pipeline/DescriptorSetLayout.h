@@ -9,7 +9,9 @@
 
 #include <exception>
 #include <map>
+#include <optional>
 #include <set>
+#include <string>
 namespace Saiga::Vulkan
 {
 struct VulkanBase;
@@ -31,6 +33,9 @@ class SAIGA_VULKAN_API DescriptorSetLayout
     VulkanBase* base = nullptr;
     BindingMapType bindings;
     vk::DescriptorSetLayout layout = nullptr;
+    // The names of the shaders' resources: the index of their binding
+    std::map<std::string, uint32_t> names;
+    uint64_t layoutGeneration = 0;
 
    public:
     void destroy();
@@ -42,6 +47,28 @@ class SAIGA_VULKAN_API DescriptorSetLayout
 
     inline bool is_created() const { return static_cast<bool>(layout); }
     const BindingMapType& getBindings() const { return bindings; }
+
+    // The resources of the shaders by name (filled by the pipelines that reflect their shaders, see
+    // PipelineBase::init), for DescriptorSet::assign(name, ...).
+    void setName(const std::string& name, uint32_t index) { names[name] = index; }
+    void clearNames() { names.clear(); }
+    std::optional<uint32_t> indexOf(const std::string& name) const
+    {
+        auto it = names.find(name);
+        return it == names.end() ? std::nullopt : std::optional<uint32_t>(it->second);
+    }
+    const std::map<std::string, uint32_t>& getNames() const { return names; }
+
+    /**
+     * Replaces the bindings of a created layout (a shader reload that changed them). The old layout is destroyed once
+     * the frames in flight are done with it; generation() changes, so the descriptor sets of the layout are created
+     * again when they are bound next (see DescriptorSet::refresh).
+     */
+    void recreate(BindingMapType newBindings);
+    uint64_t generation() const { return layoutGeneration; }
+    // The same layout with other names (a reload that swapped resources of the same type): the descriptor sets map
+    // their resources assigned by name again (DescriptorSet::refresh).
+    void namesChanged() { layoutGeneration++; }
 
     vk::DescriptorSet createRawDescriptorSet();
     StaticDescriptorSet createDescriptorSet();

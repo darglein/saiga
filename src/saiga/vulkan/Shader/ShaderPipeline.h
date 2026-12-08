@@ -58,6 +58,10 @@ class SAIGA_VULKAN_API ShaderPipelineBase
      */
     bool valid();
 
+    // The reflection of all stages (see mergeShaderReflections). False (and the reason in error) if a module could not
+    // be reflected or two stages declare a binding differently.
+    bool reflection(ShaderReflection& merged, std::string* error = nullptr) const;
+
     // The i-th loaded module (null if none; the order of the pipeline's stages): its SPIR-V size and hashes key the
     // pipeline reuse
     const ShaderModule* moduleAt(size_t i) const { return i < modules.size() ? &modules[i] : nullptr; }

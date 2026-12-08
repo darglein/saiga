@@ -77,6 +77,18 @@ DynamicDescriptorSet DescriptorSetLayout::createDynamicDescriptorSet()
 
 
 
+void DescriptorSetLayout::recreate(BindingMapType newBindings)
+{
+    SAIGA_ASSERT(layout && base, "DescriptorSetLayout::recreate: the layout was not created");
+    auto dev = base->device;
+    auto old = layout;
+    base->deferDelete([dev, old]() { dev.destroy(old); });
+    layout   = nullptr;
+    bindings = std::move(newBindings);
+    create(base);
+    layoutGeneration++;
+}
+
 void DescriptorSetLayout::create(VulkanBase* _base)
 {
     SAIGA_ASSERT(!layout, "DescriptorSetLayout::create: the layout was already created");
