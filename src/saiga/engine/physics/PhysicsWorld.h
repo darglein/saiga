@@ -85,6 +85,9 @@ class SAIGA_ENGINE_API PhysicsWorld
     bool bodyActive(Entity e) const;
     // The Jolt system of the space exists
     bool spaceCreated(SpaceId space) const;
+    // S28b: the entity's body has a vehicle constraint; it is enabled (the body is dynamic: not frozen or held)
+    bool hasVehicle(Entity e) const;
+    bool vehicleEnabled(Entity e) const;
 
     // ---- engine-internal
 

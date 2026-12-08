@@ -19,6 +19,7 @@
 #include "saiga/engine/components/Parent.h"
 #include "saiga/engine/components/RigidBody.h"
 #include "saiga/engine/components/Transform.h"
+#include "saiga/engine/components/WheeledVehicle.h"
 #include "saiga/engine/net/NetOwner.h"
 #include "saiga/engine/physics/internal/Convert.h"
 #include "saiga/engine/physics/internal/PhysicsWorldImpl.h"
@@ -130,18 +131,20 @@ void PhysicsWorld::Impl::consumeLog()
                                   if (!r.added)
                                   {
                                       // A destroyed or unloaded entity, a removed Collider or RigidBody: the body goes
-                                      // at once; a removed Parent or NetOwner changes the motion type: recreated
+                                      // at once; a removed Parent or NetOwner changes the motion type, a removed
+                                      // WheeledVehicle the body (S28b): recreated
                                       if (c == Transform::id || c == Collider::id || c == RigidBody::id)
                                       {
                                           auto it = bodies.find(r.entity.index);
                                           if (it != bodies.end() && it->second.entity == r.entity)
                                               removeBody(r.entity.index);
                                       }
-                                      else if (c == Parent::id || c == NetOwner::id)
+                                      else if (c == Parent::id || c == NetOwner::id || c == WheeledVehicle::id)
                                           markForCreation(r.entity);
                                       return;
                                   }
-                                  if (c == Collider::id || c == RigidBody::id || c == Parent::id || c == NetOwner::id)
+                                  if (c == Collider::id || c == RigidBody::id || c == Parent::id || c == NetOwner::id ||
+                                      c == WheeledVehicle::id)
                                       markForCreation(r.entity);
                               });
 }
@@ -274,6 +277,9 @@ void PhysicsWorld::Impl::createBody(Entity e)
     const bool dynamic              = rb.type == MotionType::Dynamic && !b.forcedKinematic;
     JPH::RefConst<JPH::Shape> shape = colliderShape(e, dynamic, b.triangleMesh);
     if (!shape) return;
+    // S28b: a wheeled vehicle's body carries its centre of mass offset
+    const WheeledVehicle* vehicle = vehicleOf(e, b);
+    if (vehicle) shape = vehicleShape(*vehicle, shape);
     const Pose pose = b.child ? worldPose(reg, e) : Pose{t.position(), t.rotation(), t.scale()};
     if (!finite(pose.position))
     {
@@ -336,8 +342,10 @@ void PhysicsWorld::Impl::createBody(Entity e)
     b.angularDamping  = rb.angularDamping;
     b.gravityFactor   = rb.gravityFactor;
     b.continuous      = rb.continuous;
-    bodies[e.index]   = b;
+    BodyEntry& entry  = bodies[e.index];
+    entry             = b;
     statistics.bodies = uint32_t(bodies.size());
+    if (vehicle) createVehicle(entry, *vehicle);
 }
 
 bool PhysicsWorld::Impl::heldOnColliders(const BodyEntry& b, const Vec3& position)
@@ -354,6 +362,7 @@ void PhysicsWorld::Impl::removeBody(uint32_t index)
     auto it = bodies.find(index);
     if (it == bodies.end()) return;
     eraseContactsOf(index);
+    removeVehicle(index);
     if (SpaceSystem* s = space(it->second.space))
     {
         JPH::BodyInterface& bi = s->system->GetBodyInterfaceNoLock();

@@ -21,6 +21,7 @@
 #include "saiga/engine/physics/internal/JoltIncludes.h"
 #include "saiga/engine/physics/internal/SpaceSystem.h"
 #include "saiga/engine/physics/internal/TerrainCollider.h"
+#include "saiga/engine/physics/internal/VehicleBodies.h"
 #include "saiga/engine/terrain/SampleRect.h"
 #include "saiga/engine/world/Events.h"
 
@@ -240,6 +241,20 @@ struct PhysicsWorld::Impl
     void updateChildren();
     void setMotion(BodyEntry& b, MotionType t);
     void logOnce(Entity e, const std::string& message);
+
+    // ---- wheeled vehicles (VehicleBodies.cpp, S28b P19)
+    std::map<uint32_t, PhysicsDetail::VehicleEntry> vehicles;  // by entity index
+    // The entity's WheeledVehicle can be created on a body of this type (host, dynamic root); null: none (logged)
+    const WheeledVehicle* vehicleOf(Entity e, const BodyEntry& b);
+    // The body's shape with the vehicle's centre of mass offset
+    JPH::RefConst<JPH::Shape> vehicleShape(const WheeledVehicle& v, JPH::RefConst<JPH::Shape> shape);
+    // The constraint on the new body, its state restored from the component
+    void createVehicle(BodyEntry& b, const WheeledVehicle& v);
+    void removeVehicle(uint32_t index);
+    // Before the update: the input and the enabled state (a frozen, held or not dynamic body: disabled)
+    void syncVehicles();
+    // After the update: the state of vehicles whose body was active before or after it
+    void writeVehicles();
 
     // ---- contacts (PhysicsSystem.cpp)
     std::map<PairKey, PairState> touching;

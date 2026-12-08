@@ -14,6 +14,7 @@
 
 #include "saiga/engine/components/Collider.h"
 #include "saiga/engine/components/RigidBody.h"
+#include "saiga/engine/components/WheeledVehicle.h"
 #include "saiga/engine/gameplay/Behaviour.h"
 #include "saiga/engine/gameplay/GameObject.h"
 #include "saiga/engine/physics/PhysicsWorld.h"
@@ -187,6 +188,38 @@ inline Entity spawnToucher(World& w, const Vec3& position, const Vec3& half = Ve
 {
     return w.spawn<Toucher>(position, boxCollider(half), rigidBody(type));
 }
+
+// S28b: the engine test vehicle (a 1200 kg car, 1.8 x 0.8 x 4 m box, front wheels steered, rear wheels driven with
+// the hand brake; forward is -z): its WheeledVehicle
+inline WheeledVehicle testVehicle()
+{
+    WheeledVehicle v;
+    for (int i = 0; i < 4; ++i)
+    {
+        VehicleWheel w;
+        const bool front     = i < 2;
+        w.position           = Vec3(i % 2 ? 0.8 : -0.8, -0.3, front ? -1.3 : 1.3);
+        w.radius             = 0.35;
+        w.width              = 0.25;
+        w.maxSteerAngle      = front ? 0.5 : 0.0;
+        w.maxHandBrakeTorque = front ? 0.0 : 4000.0;
+        w.driven             = !front;
+        v.wheels.push_back(w);
+    }
+    v.centerOfMassOffset = Vec3(0, -0.3, 0);
+    return v;
+}
+
+// A test vehicle standing (wheels at full droop above the floor) at position, heading along -z
+inline Entity spawnVehicle(World& w, const Vec3& position, const WheeledVehicle& v = testVehicle())
+{
+    const Entity e = spawnBox(w, position, Vec3(0.9, 0.4, 2.0), MotionType::Dynamic, 1200);
+    w.add<WheeledVehicle>(e, v);
+    return e;
+}
+
+// The height of a test vehicle's body origin above the floor with the wheels at full droop
+constexpr double kVehicleDropHeight = 0.3 + 0.4 + 0.35;
 
 inline const Vec3& positionOf(const World& w, Entity e)
 {
