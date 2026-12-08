@@ -7,7 +7,6 @@
 #include "saiga/vulkan/scene/LightingDebug.h"
 
 #include "saiga/core/util/assert.h"
-#include "saiga/vulkan/pipeline/DescriptorSetLayout.h"
 
 #include <algorithm>
 #include <chrono>
@@ -97,18 +96,10 @@ void LightingDebug::createResources(vk::CommandBuffer cmd)
 {
     if (resourcesCreated) return;
     resourcesCreated = true;
-    DescriptorSetLayout layout;
-    const auto c = vk::ShaderStageFlagBits::eCompute;
-    layout.addBinding(0, vk::DescriptorSetLayoutBinding(0, vk::DescriptorType::eCombinedImageSampler, 1, c));
-    layout.addBinding(1, vk::DescriptorSetLayoutBinding(1, vk::DescriptorType::eStorageImage, 1, c));
-    layout.addBinding(2, vk::DescriptorSetLayoutBinding(2, vk::DescriptorType::eStorageBuffer, 1, c));
-    layout.addBinding(3, vk::DescriptorSetLayoutBinding(3, vk::DescriptorType::eStorageBuffer, 1, c));
-    layout.addBinding(4, vk::DescriptorSetLayoutBinding(4, vk::DescriptorType::eCombinedImageSampler, 1, c));
-    pipeline.init(*base, 1);
-    pipeline.addDescriptorSetLayout(layout);
-    pipeline.addPushConstantRange({c, 0, sizeof(PreviewPush)});
+    pipeline.init(*base);
     pipeline.shaderPipeline.loadCompute(base->device, "vulkan/scene/lighting/debug_preview.comp");
     pipeline.create();
+    pipeline.checkBlockSize("Push", sizeof(PreviewPush));
     SamplerParameters sp;
     sp.setFilter(vk::Filter::eNearest);
     sp.setAddressMode(vk::SamplerAddressMode::eClampToEdge);
@@ -408,11 +399,15 @@ uint32_t LightingDebug::recordPreviews(vk::CommandBuffer cmd, uint32_t frameInde
         vk::DescriptorBufferInfo part(handle(partials), 0, VK_WHOLE_SIZE);
         vk::DescriptorBufferInfo stats(handle(i.gpuStats[frameIndex]), 0, kStatsBytes);
         std::array<vk::WriteDescriptorSet, 5> writes = {
-            vk::WriteDescriptorSet(set, 0, 0, 1, vk::DescriptorType::eCombinedImageSampler, &src),
-            vk::WriteDescriptorSet(set, 1, 0, 1, vk::DescriptorType::eStorageImage, &dst),
-            vk::WriteDescriptorSet(set, 2, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &part),
-            vk::WriteDescriptorSet(set, 3, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &stats),
-            vk::WriteDescriptorSet(set, 4, 0, 1, vk::DescriptorType::eCombinedImageSampler, &srcArray)};
+            vk::WriteDescriptorSet(set, pipeline.bindingOf("source"), 0, 1, vk::DescriptorType::eCombinedImageSampler,
+                                   &src),
+            vk::WriteDescriptorSet(set, pipeline.bindingOf("preview"), 0, 1, vk::DescriptorType::eStorageImage, &dst),
+            vk::WriteDescriptorSet(set, pipeline.bindingOf("Partials"), 0, 1, vk::DescriptorType::eStorageBuffer,
+                                   nullptr, &part),
+            vk::WriteDescriptorSet(set, pipeline.bindingOf("Statistics"), 0, 1, vk::DescriptorType::eStorageBuffer,
+                                   nullptr, &stats),
+            vk::WriteDescriptorSet(set, pipeline.bindingOf("sourceArray"), 0, 1,
+                                   vk::DescriptorType::eCombinedImageSampler, &srcArray)};
         base->device.updateDescriptorSets(writes, nullptr);
 
         // Without a pipeline (its shader did not compile; only without SAIGA_ASSERTS, ComputePipeline::create asserts
@@ -459,7 +454,7 @@ uint32_t LightingDebug::recordPreviews(vk::CommandBuffer cmd, uint32_t frameInde
         auto pass       = [&](uint32_t p, uint32_t x, uint32_t y)
         {
             push.pass = p;
-            pipeline.pushConstant(cmd, vk::ShaderStageFlagBits::eCompute, sizeof(push), &push);
+            pipeline.pushConstant(cmd, push);
             cmd.dispatch(x, y, 1);
             memoryBarrier(cmd, Stage::eComputeShader, Access::eShaderStorageWrite | Access::eShaderStorageRead,
                           Stage::eComputeShader, Access::eShaderStorageRead | Access::eShaderStorageWrite);

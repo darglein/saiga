@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <map>
 
 namespace Saiga::Vulkan
 {
@@ -161,33 +162,59 @@ bool checkPushConstantRanges(const std::vector<vk::PushConstantRange>& ranges, c
 
 DescriptorSetLayout sharedDescriptorSetLayout(const std::string& file, uint32_t set, vk::ShaderStageFlags stages)
 {
-    // The stage of the file by its ending (a declaration file is usually a compute shader)
-    vk::ShaderStageFlagBits stage = vk::ShaderStageFlagBits::eCompute;
-    const std::pair<const char*, vk::ShaderStageFlagBits> endings[] = {{".vert", vk::ShaderStageFlagBits::eVertex},
-                                                                       {".frag", vk::ShaderStageFlagBits::eFragment},
-                                                                       {".geom", vk::ShaderStageFlagBits::eGeometry}};
-    for (auto& [ending, s] : endings)
-        if (file.size() >= std::strlen(ending) && file.compare(file.size() - std::strlen(ending), std::string::npos, ending) == 0)
-            stage = s;
-    auto spirv = GLSLANG::loadGLSL(file, stage);
-    SAIGA_ASSERT(!spirv.empty(), "sharedDescriptorSetLayout: " + file + " does not compile");
-    ShaderReflection reflection;
-    std::string error;
-    SAIGA_ASSERT(reflectSPIRV(spirv, reflection, &error), "sharedDescriptorSetLayout: " + file + ": " + error);
+    return sharedDescriptorSetLayout({{file, stages}}, set);
+}
 
+DescriptorSetLayout sharedDescriptorSetLayout(const std::vector<std::pair<std::string, vk::ShaderStageFlags>>& files,
+                                              uint32_t set)
+{
+    DescriptorSetLayout::BindingMapType bindings;
+    std::map<std::string, uint32_t> names;
+    for (const auto& [file, stages] : files)
+    {
+        // The stage of the file by its ending (a declaration file is usually a compute shader)
+        vk::ShaderStageFlagBits stage                                   = vk::ShaderStageFlagBits::eCompute;
+        const std::pair<const char*, vk::ShaderStageFlagBits> endings[] = {
+            {".vert", vk::ShaderStageFlagBits::eVertex},
+            {".frag", vk::ShaderStageFlagBits::eFragment},
+            {".geom", vk::ShaderStageFlagBits::eGeometry}};
+        for (auto& [ending, s] : endings)
+        {
+            const size_t n = std::strlen(ending);
+            if (file.size() >= n && file.compare(file.size() - n, std::string::npos, ending) == 0) stage = s;
+        }
+        auto spirv = GLSLANG::loadGLSL(file, stage);
+        SAIGA_ASSERT(!spirv.empty(), "sharedDescriptorSetLayout: " + file + " does not compile");
+        ShaderReflection reflection;
+        std::string error;
+        SAIGA_ASSERT(reflectSPIRV(spirv, reflection, &error), "sharedDescriptorSetLayout: " + file + ": " + error);
+
+        for (auto& [binding, b] : descriptorBindings(reflection, set))
+        {
+            auto it = bindings.find(binding);
+            if (it == bindings.end())
+            {
+                auto withStages       = b;
+                withStages.stageFlags = stages;
+                bindings[binding]     = withStages;
+                continue;
+            }
+            SAIGA_ASSERT(
+                it->second.descriptorType == b.descriptorType && it->second.descriptorCount == b.descriptorCount,
+                "sharedDescriptorSetLayout: " + file + " declares binding " + std::to_string(binding) + " of set " +
+                    std::to_string(set) + " differently than the files before");
+            it->second.stageFlags |= stages;
+        }
+        for (const auto& res : reflection.resources)
+        {
+            if (res.set != set) continue;
+            names[res.name] = res.binding;
+            if (res.isBlock()) names[res.block.blockName] = res.binding;
+        }
+    }
     DescriptorSetLayout layout;
-    for (auto& [binding, b] : descriptorBindings(reflection, set))
-    {
-        auto withStages       = b;
-        withStages.stageFlags = stages;
-        layout.addBinding(binding, withStages);
-    }
-    for (const auto& res : reflection.resources)
-    {
-        if (res.set != set) continue;
-        layout.setName(res.name, res.binding);
-        if (res.isBlock()) layout.setName(res.block.blockName, res.binding);
-    }
+    for (auto& [binding, b] : bindings) layout.addBinding(binding, b);
+    for (auto& [name, binding] : names) layout.setName(name, binding);
     return layout;
 }
 

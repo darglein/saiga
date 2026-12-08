@@ -6,7 +6,6 @@
 
 #include "saiga/vulkan/scene/HorizonShadows.h"
 
-#include "saiga/vulkan/pipeline/DescriptorSetLayout.h"
 #include "saiga/vulkan/scene/SceneLighting.h"
 #include "saiga/vulkan/scene/SceneLightingSet.h"
 #include "saiga/vulkan/scene/TerrainAtlas.h"
@@ -91,29 +90,16 @@ void HorizonShadows::createPipelines()
 {
     if (pipelinesCreated) return;
     pipelinesCreated = true;
-    const auto c     = vk::ShaderStageFlagBits::eCompute;
-    {
-        DescriptorSetLayout l;
-        l.addBinding(0, vk::DescriptorSetLayoutBinding(0, vk::DescriptorType::eStorageBuffer, 1, c));
-        l.addBinding(1, vk::DescriptorSetLayoutBinding(1, vk::DescriptorType::eStorageBuffer, 1, c));
-        chainPipeline.init(*base, 1);
-        chainPipeline.addDescriptorSetLayout(l);
-        chainPipeline.addPushConstantRange({c, 0, sizeof(ChainPush)});
-        chainPipeline.shaderPipeline.loadCompute(base->device, "vulkan/scene/lighting/horizon_maxmip.comp");
-        chainPipeline.create();
-        for (auto& set : chainSets) set = chainPipeline.createRawDescriptorSet();
-    }
-    {
-        DescriptorSetLayout l;
-        l.addBinding(0, vk::DescriptorSetLayoutBinding(0, vk::DescriptorType::eStorageBuffer, 1, c));
-        l.addBinding(1, vk::DescriptorSetLayoutBinding(1, vk::DescriptorType::eStorageImage, 1, c));
-        mapPipeline.init(*base, 1);
-        mapPipeline.addDescriptorSetLayout(l);
-        mapPipeline.addPushConstantRange({c, 0, sizeof(MapPush)});
-        mapPipeline.shaderPipeline.loadCompute(base->device, "vulkan/scene/lighting/horizon_map.comp");
-        mapPipeline.create();
-        for (auto& set : mapSets) set = mapPipeline.createRawDescriptorSet();
-    }
+    chainPipeline.init(*base);
+    chainPipeline.shaderPipeline.loadCompute(base->device, "vulkan/scene/lighting/horizon_maxmip.comp");
+    chainPipeline.create();
+    chainPipeline.checkBlockSize("Push", sizeof(ChainPush));
+    for (auto& set : chainSets) set = chainPipeline.createRawDescriptorSet();
+    mapPipeline.init(*base);
+    mapPipeline.shaderPipeline.loadCompute(base->device, "vulkan/scene/lighting/horizon_map.comp");
+    mapPipeline.create();
+    mapPipeline.checkBlockSize("Push", sizeof(MapPush));
+    for (auto& set : mapSets) set = mapPipeline.createRawDescriptorSet();
 }
 
 void HorizonShadows::destroy()
@@ -210,8 +196,10 @@ void HorizonShadows::buildChain(vk::CommandBuffer cmd, const TerrainAtlas& atlas
         vk::DescriptorBufferInfo(handle(a.pyramidBuffer()), 0, VK_WHOLE_SIZE),
         vk::DescriptorBufferInfo(handle(chain), 0, VK_WHOLE_SIZE)};
     std::array<vk::WriteDescriptorSet, 2> writes = {
-        vk::WriteDescriptorSet(chainSet, 0, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &infos[0]),
-        vk::WriteDescriptorSet(chainSet, 1, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &infos[1])};
+        vk::WriteDescriptorSet(chainSet, chainPipeline.bindingOf("Pyramid"), 0, 1, vk::DescriptorType::eStorageBuffer,
+                               nullptr, &infos[0]),
+        vk::WriteDescriptorSet(chainSet, chainPipeline.bindingOf("Chain"), 0, 1, vk::DescriptorType::eStorageBuffer,
+                               nullptr, &infos[1])};
     base->device.updateDescriptorSets(writes, nullptr);
     // The pyramid's uploads (transfer) and the previous frame's march (compute) before the writes
     memoryBarrier(cmd, Stage::eAllTransfer | Stage::eComputeShader, Access::eTransferWrite | Access::eShaderStorageRead,
@@ -223,7 +211,7 @@ void HorizonShadows::buildChain(vk::CommandBuffer cmd, const TerrainAtlas& atlas
         ChainPush push{
             samples,         int32_t(l),   l > 0 ? levelOffsets[l - 1] : 0, l > 0 ? levelSizes[l - 1] : samples,
             levelOffsets[l], levelSizes[l]};
-        chainPipeline.pushConstant(cmd, vk::ShaderStageFlagBits::eCompute, sizeof(push), &push);
+        chainPipeline.pushConstant(cmd, push);
         cmd.dispatch(uint32_t(levelSizes[l] + 15) / 16, uint32_t(levelSizes[l] + 15) / 16, 1);
         memoryBarrier(cmd, Stage::eComputeShader, Access::eShaderStorageWrite, Stage::eComputeShader,
                       Access::eShaderStorageRead | Access::eShaderStorageWrite);
@@ -281,8 +269,10 @@ void HorizonShadows::recordRows(vk::CommandBuffer cmd, const MapTransform& t, in
     std::array<vk::DescriptorBufferInfo, 1> infos = {vk::DescriptorBufferInfo(handle(chain), 0, VK_WHOLE_SIZE)};
     vk::DescriptorImageInfo image(nullptr, maps->view(), vk::ImageLayout::eGeneral);
     std::array<vk::WriteDescriptorSet, 2> writes = {
-        vk::WriteDescriptorSet(mapSet, 0, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &infos[0]),
-        vk::WriteDescriptorSet(mapSet, 1, 0, 1, vk::DescriptorType::eStorageImage, &image)};
+        vk::WriteDescriptorSet(mapSet, mapPipeline.bindingOf("Chain"), 0, 1, vk::DescriptorType::eStorageBuffer,
+                               nullptr, &infos[0]),
+        vk::WriteDescriptorSet(mapSet, mapPipeline.bindingOf("horizon"), 0, 1, vk::DescriptorType::eStorageImage,
+                               &image)};
     base->device.updateDescriptorSets(writes, nullptr);
     if (!mapPipeline.bind(cmd)) return;
     mapPipeline.bindRawDescriptorSet(cmd, mapSet);
@@ -308,7 +298,7 @@ void HorizonShadows::recordRows(vk::CommandBuffer cmd, const MapTransform& t, in
     push.levels         = int32_t(levelSizes.size());
     push.spaceSize      = float(atlas.layout().sizeChunks) * 256.0f;
     for (size_t l = 0; l < levelOffsets.size() && l < size_t(kMaxLevels); ++l) push.offsets[l] = levelOffsets[l];
-    mapPipeline.pushConstant(cmd, vk::ShaderStageFlagBits::eCompute, sizeof(push), &push);
+    mapPipeline.pushConstant(cmd, push);
     cmd.dispatch(uint32_t(t.resolution + 63) / 64, uint32_t(rows), 1);
 }
 

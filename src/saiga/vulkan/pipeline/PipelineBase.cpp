@@ -176,7 +176,8 @@ bool PipelineBase::updateLayouts(const ShaderPipelineBase& shaders, bool reloadi
     {
         auto& layout                                 = descriptorSetLayouts[set];
         const std::map<std::string, uint32_t> before = layout.getNames();
-        layout.clearNames();
+        // A given set keeps the names it came with (e.g. of all shaders that use a shared set)
+        if (layoutFromShaders && !givenSets[set]) layout.clearNames();
         for (const auto& res : merged.resources)
         {
             if (res.set != set) continue;

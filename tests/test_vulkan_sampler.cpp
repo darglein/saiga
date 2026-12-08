@@ -30,9 +30,9 @@ class VulkanSampler : public VulkanTest
         display.init(base(), renderer->renderingFormats());
         auto set = display.createDescriptorSet();
         if (sampler)
-            set.assign(0, &texture, *sampler);
+            set.assign("colorTexture", &texture, *sampler);
         else
-            set.assign(0, &texture);
+            set.assign("colorTexture", &texture);
 
         app.onRender = [&](vk::CommandBuffer cmd)
         {

@@ -6,6 +6,8 @@
 
 #include "saiga/vulkan/scene/SceneLightingSet.h"
 
+#include "saiga/vulkan/pipeline/ShaderLayout.h"
+
 #include <cstring>
 #include <vector>
 
@@ -24,43 +26,26 @@ vk::Buffer handle(Buffer& b)
     return b.memoryLocation()->data;
 }
 
-enum class Kind
+// The binding of a resource of the set by its name in the shaders
+uint32_t bindingOf(const DescriptorSetLayout& layout, const char* name)
 {
-    Uniform,
-    Storage,
-    Sampler
-};
-Kind bindingKind(uint32_t b)
-{
-    if (b == 0) return Kind::Uniform;
-    if (b == 2 || b == 10 || b == 11 || b == 12 || b == 14) return Kind::Storage;
-    return Kind::Sampler;
+    auto b = layout.indexOf(name);
+    SAIGA_ASSERT(b, std::string("SceneLightingSet: the lighting shaders have no ") + name);
+    return *b;
 }
 }  // namespace
 
 DescriptorSetLayout SceneLightingSet::layout()
 {
-    DescriptorSetLayout l;
-    const auto stages =
-        vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute;
-    for (uint32_t b = 0; b < kBindingCount; ++b)
-    {
-        const Kind k               = bindingKind(b);
-        const vk::DescriptorType t = k == Kind::Uniform   ? vk::DescriptorType::eUniformBuffer
-                                     : k == Kind::Storage ? vk::DescriptorType::eStorageBuffer
-                                                          : vk::DescriptorType::eCombinedImageSampler;
-        l.addBinding(b, vk::DescriptorSetLayoutBinding(b, t, 1, stages));
-    }
-    return l;
+    return sharedDescriptorSetLayout(
+        "vulkan/scene/lighting/lighting_set.frag", 1,
+        vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute);
 }
 
 DescriptorSetLayout SceneLightingSet::shadowLayout()
 {
-    DescriptorSetLayout l;
-    const auto stages = vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment;
-    l.addBinding(0, vk::DescriptorSetLayoutBinding(0, vk::DescriptorType::eUniformBuffer, 1, stages));
-    l.addBinding(1, vk::DescriptorSetLayoutBinding(1, vk::DescriptorType::eCombinedImageSampler, 1, stages));
-    return l;
+    return sharedDescriptorSetLayout("vulkan/scene/lighting/lighting_shadow_set.comp", 1,
+                                     vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment);
 }
 
 void SceneLightingSet::init(VulkanBase& b)
@@ -197,46 +182,60 @@ void SceneLightingSet::write(uint32_t frameIndex, const SceneLighting& block, co
     const vk::DescriptorImageInfo cube  = dummyCube.getDescriptorInfo();
     const vk::DescriptorImageInfo depth = dummyDepth.getDescriptorInfo(compareSampler);
     const vk::DescriptorBufferInfo storage(handle(dummyStorage), 0, VK_WHOLE_SIZE);
-    for (uint32_t b = 0; b < kBindingCount; ++b)
+    const DescriptorSetLayout& L = ownLayout;
+    const uint32_t blockBinding = bindingOf(L, "SceneLightingBlock"), foliage = bindingOf(L, "foliage"),
+                   ambient = bindingOf(L, "AmbientShBuffer"), clouds = bindingOf(L, "cloudCoverage"),
+                   environment = bindingOf(L, "environmentCube"), brdf = bindingOf(L, "brdfLut"),
+                   transmittance = bindingOf(L, "transmittanceLut"), skyView = bindingOf(L, "skyViewLut"),
+                   cascades = bindingOf(L, "cascadeMap"), horizon = bindingOf(L, "horizonMaps"),
+                   lights = bindingOf(L, "LocalLightBuffer"), clusters = bindingOf(L, "ClusterTable"),
+                   indices = bindingOf(L, "ClusterIndices"), atlas = bindingOf(L, "shadowAtlas"),
+                   tiles = bindingOf(L, "AtlasTiles");
+    for (const auto& [b, binding] : L.getBindings())
     {
-        switch (bindingKind(b))
+        SAIGA_ASSERT(b < kBindingCount);
+        switch (binding.descriptorType)
         {
-            case Kind::Uniform:
+            case vk::DescriptorType::eUniformBuffer:
                 buffers[b] = vk::DescriptorBufferInfo(handle(f.buffer), 0, sizeof(SceneLighting));
                 writes.emplace_back(f.set, b, 0, 1, vk::DescriptorType::eUniformBuffer, nullptr, &buffers[b]);
                 break;
-            case Kind::Storage:
-                buffers[b] =
-                    b == 2 && in.ambient.sh ? vk::DescriptorBufferInfo(in.ambient.sh, 0, in.ambient.shBytes) : storage;
+            case vk::DescriptorType::eStorageBuffer:
+                buffers[b] = b == ambient && in.ambient.sh
+                                 ? vk::DescriptorBufferInfo(in.ambient.sh, 0, in.ambient.shBytes)
+                                 : storage;
                 // S36b: the lights, the clusters and the atlas's tile table
-                if (b == 10 && in.lights) buffers[b] = *in.lights;
-                if (b == 11 && in.clusterCounts) buffers[b] = *in.clusterCounts;
-                if (b == 12 && in.clusterIndices) buffers[b] = *in.clusterIndices;
-                if (b == 14 && in.atlasTiles) buffers[b] = *in.atlasTiles;
+                if (b == lights && in.lights) buffers[b] = *in.lights;
+                if (b == clusters && in.clusterCounts) buffers[b] = *in.clusterCounts;
+                if (b == indices && in.clusterIndices) buffers[b] = *in.clusterIndices;
+                if (b == tiles && in.atlasTiles) buffers[b] = *in.atlasTiles;
                 writes.emplace_back(f.set, b, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &buffers[b]);
                 break;
-            case Kind::Sampler:
+            case vk::DescriptorType::eCombinedImageSampler:
             {
                 vk::DescriptorImageInfo info = tex2D;
-                if (b == 1) info = in.foliage ? *in.foliage : array;
-                if (b == 3 && in.cloudCoverage) info = *in.cloudCoverage;
-                if (b == 4) info = in.ambient.environment.imageView ? in.ambient.environment : cube;
-                if (b == 5 && in.brdfLut) info = *in.brdfLut;
-                if (b == 6 && in.transmittanceLut) info = *in.transmittanceLut;
-                if (b == 7 && in.skyViewLut) info = *in.skyViewLut;
-                if (b == 8) info = depth;
-                if (b == 13) info = in.atlas ? *in.atlas : dummyDepth16.getDescriptorInfo(atlasCompareSampler);
-                if (b == 8 && in.cascades) info = *in.cascades;
-                if (b == 9) info = in.horizon ? *in.horizon : array;
+                if (b == foliage) info = in.foliage ? *in.foliage : array;
+                if (b == clouds && in.cloudCoverage) info = *in.cloudCoverage;
+                if (b == environment) info = in.ambient.environment.imageView ? in.ambient.environment : cube;
+                if (b == brdf && in.brdfLut) info = *in.brdfLut;
+                if (b == transmittance && in.transmittanceLut) info = *in.transmittanceLut;
+                if (b == skyView && in.skyViewLut) info = *in.skyViewLut;
+                if (b == cascades) info = in.cascades ? *in.cascades : depth;
+                if (b == atlas) info = in.atlas ? *in.atlas : dummyDepth16.getDescriptorInfo(atlasCompareSampler);
+                if (b == horizon) info = in.horizon ? *in.horizon : array;
                 images[b] = info;
                 writes.emplace_back(f.set, b, 0, 1, vk::DescriptorType::eCombinedImageSampler, &images[b]);
                 break;
             }
+            default:
+                SAIGA_ASSERT(0, "SceneLightingSet: a binding of an unexpected type");
         }
     }
     // The shadow set: the block and the foliage texture
-    writes.emplace_back(f.shadowSet, 0, 0, 1, vk::DescriptorType::eUniformBuffer, nullptr, &buffers[0]);
-    writes.emplace_back(f.shadowSet, 1, 0, 1, vk::DescriptorType::eCombinedImageSampler, &images[1]);
+    writes.emplace_back(f.shadowSet, bindingOf(ownShadowLayout, "SceneLightingBlock"), 0, 1,
+                        vk::DescriptorType::eUniformBuffer, nullptr, &buffers[blockBinding]);
+    writes.emplace_back(f.shadowSet, bindingOf(ownShadowLayout, "foliage"), 0, 1,
+                        vk::DescriptorType::eCombinedImageSampler, &images[foliage]);
     base->device.updateDescriptorSets(writes, nullptr);
 }
 

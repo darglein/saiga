@@ -70,18 +70,13 @@ Compute::Compute()
         base.mainQueue.commandPool.freeCommandBuffer(cmd);
     }
 
-    patternPipeline.init(base, 1);
-    patternPipeline.addDescriptorSetLayout(
-        {{0, {0, vk::DescriptorType::eStorageImage, 1, vk::ShaderStageFlagBits::eCompute}}});
-    patternPipeline.addPushConstantRange({vk::ShaderStageFlagBits::eCompute, 0, sizeof(float)});
+    patternPipeline.init(base);
     patternPipeline.shaderPipeline.loadCompute(base.device, "vulkan/compute_pattern.comp");
     patternPipeline.create();
+    patternPipeline.checkBlockSize("PushConstants", sizeof(float));
 
-    patternSet     = patternPipeline.createDescriptorSet();
-    auto imageInfo = storageImage.getDescriptorInfo();
-    base.device.updateDescriptorSets(
-        vk::WriteDescriptorSet(patternSet, 0, 0, 1, vk::DescriptorType::eStorageImage, &imageInfo, nullptr, nullptr),
-        nullptr);
+    patternSet = patternPipeline.createDescriptorSet();
+    patternSet.assign("outputImage", &storageImage);
 
     textureDisplay.init(base, renderer->renderingFormats());
     displaySet = textureDisplay.createAndUpdateDescriptorSet(storageImage);
@@ -107,10 +102,7 @@ void Compute::bufferTest(Vulkan::VulkanBase& base)
     }
 
     Vulkan::ComputePipeline pipeline;
-    pipeline.init(base, 1);
-    pipeline.addDescriptorSetLayout(
-        {{0, {0, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eCompute}},
-         {1, {1, vk::DescriptorType::eStorageImage, 1, vk::ShaderStageFlagBits::eCompute}}});
+    pipeline.init(base);
     pipeline.shaderPipeline.loadCompute(base.device, "vulkan/test.comp");
     pipeline.create();
 
@@ -123,8 +115,10 @@ void Compute::bufferTest(Vulkan::VulkanBase& base)
     imageInfo.imageLayout = vk::ImageLayout::eGeneral;
     base.device.updateDescriptorSets(
         {
-            vk::WriteDescriptorSet(set, 0, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &bufferInfo, nullptr),
-            vk::WriteDescriptorSet(set, 1, 0, 1, vk::DescriptorType::eStorageImage, &imageInfo, nullptr, nullptr),
+            vk::WriteDescriptorSet(set, pipeline.bindingOf("counterBuffer"), 0, 1, vk::DescriptorType::eStorageBuffer,
+                                   nullptr, &bufferInfo, nullptr),
+            vk::WriteDescriptorSet(set, pipeline.bindingOf("storageTexture"), 0, 1, vk::DescriptorType::eStorageImage,
+                                   &imageInfo, nullptr, nullptr),
         },
         nullptr);
 
@@ -169,7 +163,7 @@ void Compute::transfer(vk::CommandBuffer cmd)
     if (patternPipeline.bind(cmd))
     {
         patternPipeline.bindDescriptorSet(cmd, patternSet);
-        patternPipeline.pushConstant(cmd, vk::ShaderStageFlagBits::eCompute, sizeof(float), &time);
+        patternPipeline.pushConstant(cmd, time);
         cmd.dispatch((imageSize + 15) / 16, (imageSize + 15) / 16, 1);
     }
 

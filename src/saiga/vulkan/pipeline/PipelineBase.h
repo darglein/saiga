@@ -91,7 +91,8 @@ class SAIGA_VULKAN_API PipelineBase
 
     void pushConstant(vk::CommandBuffer cmd, vk::ShaderStageFlags stage, size_t size, const void* data,
                       size_t offset = 0);
-    // With the stages of the ranges that contain the bytes (all stages that declare them)
+    // With the stages of the ranges that contain the bytes (all stages that declare them). Bytes past the ranges, at
+    // most the padding of a struct to 16 bytes, are not pushed.
     void pushConstantBytes(vk::CommandBuffer cmd, const void* data, size_t size, size_t offset = 0);
     template <typename T>
     void pushConstant(vk::CommandBuffer cmd, const T& value, size_t offset = 0)

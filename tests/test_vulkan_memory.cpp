@@ -226,7 +226,7 @@ TEST_F(VulkanMemory, MovedTextureIsRendered)
     Vulkan::TextureDisplay display;
     display.init(base(), renderer->renderingFormats());
     auto set = display.createDynamicDescriptorSet();
-    set.assign(0, &texture);
+    set.assign("colorTexture", &texture);
     app.onRender = [&](vk::CommandBuffer cmd)
     {
         if (display.bind(cmd)) display.renderTexture(cmd, set, vec2(8, 4), vec2(16, 16));
@@ -267,16 +267,13 @@ TEST_F(VulkanMemory, MovedBufferInDescriptorSet)
     Submit([&](vk::CommandBuffer cmd) { texture.transitionImageLayout(cmd, vk::ImageLayout::eGeneral); });
 
     Vulkan::ComputePipeline pipeline;
-    pipeline.init(base(), 1);
-    pipeline.addDescriptorSetLayout(
-        {{0, {0, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eCompute}},
-         {1, {1, vk::DescriptorType::eStorageImage, 1, vk::ShaderStageFlagBits::eCompute}}});
+    pipeline.init(base());
     ASSERT_TRUE(pipeline.shaderPipeline.loadCompute(base().device, "vulkan/test.comp"));
     pipeline.create();
 
     auto set = pipeline.createDynamicDescriptorSet();
-    set.assign(0, b.buffer.get());
-    set.assign(1, &texture);
+    set.assign("counterBuffer", b.buffer.get());
+    set.assign("storageTexture", &texture);
 
     filler.buffer.reset();
     base().flushDeferredDeletes();

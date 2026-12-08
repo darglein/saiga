@@ -50,5 +50,11 @@ SAIGA_VULKAN_API bool checkPushConstantRanges(const std::vector<vk::PushConstant
  */
 SAIGA_VULKAN_API DescriptorSetLayout sharedDescriptorSetLayout(const std::string& file, uint32_t set,
                                                                vk::ShaderStageFlags stages);
+/**
+ * The same from several files (e.g. the shaders that use the set): the union of their resources in `set`, each with
+ * the stages of the files that declare it. Asserts if two files declare a binding with another type or count.
+ */
+SAIGA_VULKAN_API DescriptorSetLayout
+sharedDescriptorSetLayout(const std::vector<std::pair<std::string, vk::ShaderStageFlags>>& files, uint32_t set);
 
 }  // namespace Saiga::Vulkan

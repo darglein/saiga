@@ -197,13 +197,7 @@ class GLSLBothBackends : public VulkanTest
         const uint32_t textureBinding = vulkanBinding(GLSLResource::Texture, 0);
         const uint32_t paramsBinding  = vulkanBinding(GLSLResource::UniformBlock, 0);
         Vulkan::Pipeline pipeline;
-        pipeline.init(base(), 1);
-        pipeline.addDescriptorSetLayout(
-            {{textureBinding,
-              {textureBinding, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment}},
-             {paramsBinding,
-              {paramsBinding, vk::DescriptorType::eUniformBuffer, 1, vk::ShaderStageFlagBits::eFragment}}});
-        pipeline.addPushConstantRange({vk::ShaderStageFlagBits::eVertex, 0, sizeof(vec4)});
+        pipeline.init(base());
         EXPECT_TRUE(pipeline.shaderPipeline.loadGLSLFile(base().device, file));
         Vulkan::PipelineInfo info;
         info.inputAssemblyState.topology        = vk::PrimitiveTopology::eTriangleStrip;
@@ -211,10 +205,14 @@ class GLSLBothBackends : public VulkanTest
         info.depthStencilState.depthTestEnable  = VK_FALSE;
         info.depthStencilState.depthWriteEnable = VK_FALSE;
         pipeline.create(target.renderingFormats(), info);
+        // The OpenGL bindings moved to their Vulkan ranges, the draw block a push constant block
+        EXPECT_EQ(pipeline.bindingOf("tex"), textureBinding);
+        EXPECT_EQ(pipeline.bindingOf("params"), paramsBinding);
+        pipeline.checkBlockSize("Draw", sizeof(vec4));
 
         auto set = pipeline.createDescriptorSet();
-        set.assign(textureBinding, &texture, sampler);
-        set.assign(paramsBinding, &params);
+        set.assign("tex", &texture, sampler);
+        set.assign("params", &params);
 
         bool bound = false;
         Submit(
@@ -225,7 +223,7 @@ class GLSLBothBackends : public VulkanTest
                 if (bound)
                 {
                     pipeline.bindDescriptorSet(cmd, set);
-                    pipeline.pushConstant(cmd, vk::ShaderStageFlagBits::eVertex, sizeof(vec4), offset.data());
+                    pipeline.pushConstant(cmd, offset);
                     cmd.draw(4, 1, 0, 0);
                 }
                 target.end(cmd);

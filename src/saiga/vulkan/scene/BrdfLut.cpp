@@ -9,7 +9,6 @@
 #include "saiga/core/util/assert.h"
 #include "saiga/vulkan/buffer/StagingBuffer.h"
 #include "saiga/vulkan/pipeline/ComputePipeline.h"
-#include "saiga/vulkan/pipeline/DescriptorSetLayout.h"
 #include "saiga/vulkan/scene/LightingDebug.h"
 
 #include <algorithm>
@@ -101,18 +100,15 @@ void BrdfLut::compute(VulkanBase& base)
     texture.create(base, kSize, kSize, vk::Format::eR16G16Sfloat,
                    vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eStorage);
     ComputePipeline pipeline;
-    pipeline.init(base, 1);
-    DescriptorSetLayout layout;
-    layout.addBinding(
-        0, vk::DescriptorSetLayoutBinding(0, vk::DescriptorType::eStorageImage, 1, vk::ShaderStageFlagBits::eCompute));
-    pipeline.addDescriptorSetLayout(layout);
-    pipeline.addPushConstantRange({vk::ShaderStageFlagBits::eCompute, 0, sizeof(LutPush)});
+    pipeline.init(base);
     pipeline.shaderPipeline.loadCompute(base.device, "vulkan/scene/lighting/brdf_lut.comp");
     pipeline.create();
+    pipeline.checkBlockSize("Push", sizeof(LutPush));
     vk::DescriptorSet set = pipeline.createRawDescriptorSet();
     vk::DescriptorImageInfo image(nullptr, texture.view(), vk::ImageLayout::eGeneral);
-    base.device.updateDescriptorSets(vk::WriteDescriptorSet(set, 0, 0, 1, vk::DescriptorType::eStorageImage, &image),
-                                     nullptr);
+    base.device.updateDescriptorSets(
+        vk::WriteDescriptorSet(set, pipeline.bindingOf("lut"), 0, 1, vk::DescriptorType::eStorageImage, &image),
+        nullptr);
 
     auto& q               = base.mainQueue;
     vk::CommandBuffer cmd = q.commandPool.createAndBeginOneTimeBuffer();
@@ -121,7 +117,7 @@ void BrdfLut::compute(VulkanBase& base)
     {
         LutPush push{kSize, kSamples};
         pipeline.bindRawDescriptorSet(cmd, set);
-        pipeline.pushConstant(cmd, vk::ShaderStageFlagBits::eCompute, sizeof(push), &push);
+        pipeline.pushConstant(cmd, push);
         cmd.dispatch((kSize + 7) / 8, (kSize + 7) / 8, 1);
     }
     texture.transitionImageLayout(cmd, vk::ImageLayout::eShaderReadOnlyOptimal);

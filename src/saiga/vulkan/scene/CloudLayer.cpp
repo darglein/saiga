@@ -6,7 +6,6 @@
 
 #include "saiga/vulkan/scene/CloudLayer.h"
 
-#include "saiga/vulkan/pipeline/DescriptorSetLayout.h"
 #include "saiga/vulkan/scene/SceneLightingSet.h"
 
 #include <algorithm>
@@ -59,6 +58,17 @@ vk::Buffer handle(const Buffer& b)
     return b.memoryLocation()->data;
 }
 
+// The noise pass's set: the noise words, the coverage it samples and the preview it writes
+void writeNoiseSet(vk::Device device, ComputePipeline& p, vk::DescriptorSet set, const vk::DescriptorBufferInfo& buf,
+                   const vk::DescriptorImageInfo& src, const vk::DescriptorImageInfo& dst)
+{
+    std::array<vk::WriteDescriptorSet, 3> writes = {
+        vk::WriteDescriptorSet(set, p.bindingOf("NoiseOut"), 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &buf),
+        vk::WriteDescriptorSet(set, p.bindingOf("coverage"), 0, 1, vk::DescriptorType::eCombinedImageSampler, &src),
+        vk::WriteDescriptorSet(set, p.bindingOf("previewOut"), 0, 1, vk::DescriptorType::eStorageImage, &dst)};
+    device.updateDescriptorSets(writes, nullptr);
+}
+
 float smoothstep(float a, float b, float x)
 {
     const float t = std::clamp((x - a) / (b - a), 0.0f, 1.0f);
@@ -90,16 +100,10 @@ void CloudLayer::init(VulkanBase& b, const RenderingFormats& formats, uint32_t s
                        vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferSrc,
                        vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
 
-    const auto c = vk::ShaderStageFlagBits::eCompute;
-    DescriptorSetLayout l;
-    l.addBinding(0, vk::DescriptorSetLayoutBinding(0, vk::DescriptorType::eStorageBuffer, 1, c));
-    l.addBinding(1, vk::DescriptorSetLayoutBinding(1, vk::DescriptorType::eCombinedImageSampler, 1, c));
-    l.addBinding(2, vk::DescriptorSetLayoutBinding(2, vk::DescriptorType::eStorageImage, 1, c));
-    noisePipeline.init(b, 1);
-    noisePipeline.addDescriptorSetLayout(l);
-    noisePipeline.addPushConstantRange({c, 0, sizeof(NoisePush)});
+    noisePipeline.init(b);
     noisePipeline.shaderPipeline.loadCompute(b.device, "vulkan/scene/lighting/cloud_noise.comp");
     noisePipeline.create();
+    noisePipeline.checkBlockSize("Push", sizeof(NoisePush));
     for (auto& s : noiseSets) s = noisePipeline.createRawDescriptorSet();
     {
         // The generation's set: the buffer, and 1x1 dummies for the preview bindings (statically used by the shader)
@@ -119,14 +123,10 @@ void CloudLayer::init(VulkanBase& b, const RenderingFormats& formats, uint32_t s
         vk::DescriptorBufferInfo buf(handle(noise), 0, VK_WHOLE_SIZE);
         vk::DescriptorImageInfo src(linearRepeat, dummySampled.view(), vk::ImageLayout::eShaderReadOnlyOptimal);
         vk::DescriptorImageInfo dst(nullptr, dummyStorage.view(), vk::ImageLayout::eGeneral);
-        std::array<vk::WriteDescriptorSet, 3> writes = {
-            vk::WriteDescriptorSet(noiseSets[0], 0, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &buf),
-            vk::WriteDescriptorSet(noiseSets[0], 1, 0, 1, vk::DescriptorType::eCombinedImageSampler, &src),
-            vk::WriteDescriptorSet(noiseSets[0], 2, 0, 1, vk::DescriptorType::eStorageImage, &dst)};
-        b.device.updateDescriptorSets(writes, nullptr);
+        writeNoiseSet(b.device, noisePipeline, noiseSets[0], buf, src, dst);
     }
 
-    // The layer: set 0 unused (an empty layout), set 1 the lighting set; premultiplied alpha, depth test (reversed-Z),
+    // The layer: set 1 the lighting set (set 0 unused, an empty layout); premultiplied alpha, depth test (reversed-Z),
     // no depth write, both faces
     PipelineInfo info;
     info.rasterizationState.cullMode              = vk::CullModeFlagBits::eNone;
@@ -138,14 +138,12 @@ void CloudLayer::init(VulkanBase& b, const RenderingFormats& formats, uint32_t s
     info.blendAttachmentState.dstColorBlendFactor = vk::BlendFactor::eOneMinusSrcAlpha;
     info.blendAttachmentState.srcAlphaBlendFactor = vk::BlendFactor::eOne;
     info.blendAttachmentState.dstAlphaBlendFactor = vk::BlendFactor::eOneMinusSrcAlpha;
-    layerPipeline.init(b, 2);
-    layerPipeline.addDescriptorSetLayout(DescriptorSetLayout(), 0);
+    layerPipeline.init(b);
     layerPipeline.addDescriptorSetLayout(SceneLightingSet::layout(), 1);
-    layerPipeline.addPushConstantRange(
-        {vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, 0, sizeof(LayerPush)});
     layerPipeline.shaderPipeline.load(
         b.device, {"vulkan/scene/lighting/cloud_layer.vert", "vulkan/scene/lighting/cloud_layer.frag"});
     layerPipeline.create(formats, info);
+    layerPipeline.checkBlockSize("Push", sizeof(LayerPush));
 
     // The first texture at once (blocking): sampled from the first frame
     auto& q               = b.mainQueue;
@@ -216,7 +214,7 @@ void CloudLayer::generate(vk::CommandBuffer cmd, uint32_t seed, bool fromCache)
         if (testBlob)
             for (int i = 0; i < 3; ++i) push.blob[i] = (*testBlob)(i);
         noisePipeline.bindRawDescriptorSet(cmd, noiseSets[0]);
-        noisePipeline.pushConstant(cmd, vk::ShaderStageFlagBits::eCompute, sizeof(push), &push);
+        noisePipeline.pushConstant(cmd, push);
         cmd.dispatch(kSize / 4 / 8, kSize / 8, 1);
     }
     vk::MemoryBarrier2 after(Stage::eComputeShader, Access::eShaderStorageWrite, Stage::eAllTransfer | Stage::eHost,
@@ -300,8 +298,7 @@ void CloudLayer::draw(vk::CommandBuffer cmd, vk::DescriptorSet lightingSet, cons
     if (!layerPipeline.bind(cmd)) return;
     LayerPush push{viewProj, vec4(preExposure, float(kRings), float(kSegments), 0)};
     layerPipeline.bindRawDescriptorSet(cmd, lightingSet, 1);
-    layerPipeline.pushConstant(cmd, vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, sizeof(push),
-                               &push);
+    layerPipeline.pushConstant(cmd, push);
     cmd.draw(uint32_t(kRings * kSegments * 6), 1, 0, 0);
 }
 
@@ -318,11 +315,7 @@ Texture2D* CloudLayer::recordDebug(vk::CommandBuffer cmd, uint32_t frameIndex, i
     vk::DescriptorBufferInfo buf(handle(noise), 0, VK_WHOLE_SIZE);
     vk::DescriptorImageInfo src = coverageInfo();
     vk::DescriptorImageInfo dst(nullptr, t.view(), vk::ImageLayout::eGeneral);
-    std::array<vk::WriteDescriptorSet, 3> writes = {
-        vk::WriteDescriptorSet(set, 0, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &buf),
-        vk::WriteDescriptorSet(set, 1, 0, 1, vk::DescriptorType::eCombinedImageSampler, &src),
-        vk::WriteDescriptorSet(set, 2, 0, 1, vk::DescriptorType::eStorageImage, &dst)};
-    base->device.updateDescriptorSets(writes, nullptr);
+    writeNoiseSet(base->device, noisePipeline, set, buf, src, dst);
     t.transitionImageLayout(cmd, vk::ImageLayout::eGeneral);
     if (noisePipeline.bind(cmd))
     {
@@ -338,7 +331,7 @@ Texture2D* CloudLayer::recordDebug(vk::CommandBuffer cmd, uint32_t frameIndex, i
         for (int i = 0; i < 3; ++i) push.light[i] = in.light(i);
         push.light[3] = in.shadowLight ? 1.0f : 0.0f;
         noisePipeline.bindRawDescriptorSet(cmd, set);
-        noisePipeline.pushConstant(cmd, vk::ShaderStageFlagBits::eCompute, sizeof(push), &push);
+        noisePipeline.pushConstant(cmd, push);
         cmd.dispatch(n / 8, n / 8, 1);
     }
     t.transitionImageLayout(cmd, vk::ImageLayout::eShaderReadOnlyOptimal);

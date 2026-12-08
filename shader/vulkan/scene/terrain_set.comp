@@ -1,0 +1,15 @@
+#version 450
+/**
+ * Copyright (c) 2021 Darius Rückert
+ * Licensed under the MIT License.
+ * See LICENSE file for more information.
+ */
+#extension GL_GOOGLE_include_directive : require
+
+// Only declares set 0 of the terrain passes (without the probe buffer), for TerrainPass::setLayout().
+
+#include "terrain_common.glsl"
+#include "terrain_heights.glsl"
+
+layout(local_size_x = 1) in;
+void main() {}

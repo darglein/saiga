@@ -249,15 +249,12 @@ class SceneFrameRenderer : public VulkanRenderer
         info.depthStencilState.depthWriteEnable = VK_FALSE;
         auto create = [&](Pipeline& pipeline, const char* fragment, uint32_t pushSize, vk::Format format)
         {
-            DescriptorSetLayout layout(
-                {{0, {0, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment}}});
-            pipeline.init(base(), 1);
-            pipeline.addDescriptorSetLayout(layout);
-            pipeline.addPushConstantRange({vk::ShaderStageFlagBits::eFragment, 0, pushSize});
+            pipeline.init(base());
             pipeline.shaderPipeline.load(base().device, {"vulkan/scene/fullscreen.vert", fragment});
             RenderingFormats formats;
             formats.color = {format};
             pipeline.create(formats, info);
+            pipeline.checkBlockSize("Push", pushSize);
         };
         if (samples != vk::SampleCountFlagBits::e1)
         {
@@ -320,15 +317,16 @@ class SceneFrameRenderer : public VulkanRenderer
         hdrResolved.create(base(), w, h, hdrFormat,
                            vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eSampled);
         // The sets are read in eShaderReadOnlyOptimal (the frame's barriers), not in the tracked layout of now
-        auto write = [&](StaticDescriptorSet& set, Texture2D& texture)
+        auto write = [&](Pipeline& pipeline, StaticDescriptorSet& set, Texture2D& texture)
         {
             vk::DescriptorImageInfo info(vk::Sampler(sampler), texture.view(), vk::ImageLayout::eShaderReadOnlyOptimal);
-            base().device.updateDescriptorSets(vk::WriteDescriptorSet(vk::DescriptorSet(set), 0, 0, 1,
-                                                                      vk::DescriptorType::eCombinedImageSampler, &info),
-                                               nullptr);
+            base().device.updateDescriptorSets(
+                vk::WriteDescriptorSet(vk::DescriptorSet(set), pipeline.bindingOf("hdr"), 0, 1,
+                                       vk::DescriptorType::eCombinedImageSampler, &info),
+                nullptr);
         };
-        if (msaa) write(resolveSet, hdrMsaa);
-        write(postSet, hdrResolved);
+        if (msaa) write(resolvePipeline, resolveSet, hdrMsaa);
+        write(postPipeline, postSet, hdrResolved);
         probeHeld.destroy();
     }
 
@@ -349,9 +347,10 @@ class SceneFrameRenderer : public VulkanRenderer
                              vk::ImageUsageFlagBits::eSampled);
             vk::DescriptorImageInfo info(vk::Sampler(sampler), probeHeld.view(),
                                          vk::ImageLayout::eShaderReadOnlyOptimal);
-            base().device.updateDescriptorSets(vk::WriteDescriptorSet(vk::DescriptorSet(probeHeldSet), 0, 0, 1,
-                                                                      vk::DescriptorType::eCombinedImageSampler, &info),
-                                               nullptr);
+            base().device.updateDescriptorSets(
+                vk::WriteDescriptorSet(vk::DescriptorSet(probeHeldSet), postPipeline.bindingOf("hdr"), 0, 1,
+                                       vk::DescriptorType::eCombinedImageSampler, &info),
+                nullptr);
         }
         vk::ImageMemoryBarrier2 toDst(Stage::eFragmentShader, {}, Stage::eAllTransfer, Access::eTransferWrite,
                                       vk::ImageLayout::eUndefined, vk::ImageLayout::eTransferDstOptimal,
@@ -1054,7 +1053,7 @@ void SceneFrameRenderer::render(const FrameInfo& frame)
         {
             ResolvePush push{int32_t(samples), scale};
             resolvePipeline.bindDescriptorSet(cmd, resolveSet);
-            resolvePipeline.pushConstant(cmd, vk::ShaderStageFlagBits::eFragment, sizeof(push), &push);
+            resolvePipeline.pushConstant(cmd, push);
             cmd.draw(3, 1, 0, 0);
         }
         cmd.endRendering();
@@ -1226,7 +1225,7 @@ void SceneFrameRenderer::render(const FrameInfo& frame)
             PostPush push{held ? probe->postScale : scale, (held ? probe->postLinear : linear) ? 1 : 0,
                           isSrgbFormat(getColorFormat()) ? 1 : 0};
             postPipeline.bindDescriptorSet(cmd, held ? probeHeldSet : postSet);
-            postPipeline.pushConstant(cmd, vk::ShaderStageFlagBits::eFragment, sizeof(push), &push);
+            postPipeline.pushConstant(cmd, push);
             cmd.draw(3, 1, 0, 0);
         }
         timings.leaveSection("post", cmd);
