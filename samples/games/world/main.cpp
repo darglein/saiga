@@ -241,6 +241,8 @@ void initWorld(EngineApp& app)
             app.setCompleteViewEachFrame(false);
             app.setFixedFrameTime(w.dt());
             g.terraform = std::make_unique<Game::TerraformBenchmark>(w);
+            // S28b: the marker bodies (the collision sets build the corners' colliders before the measured frames)
+            g.terraform->placeMarkers(w);
         }
         else
         {

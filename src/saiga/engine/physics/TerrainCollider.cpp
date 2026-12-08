@@ -105,21 +105,20 @@ void PhysicsWorld::Impl::patchTerrain(const ChunkId& chunk, ChunkColliders& c, c
         return;
     }
     const float lo = c.heightField->GetMinHeightValue(), hi = c.heightField->GetMaxHeightValue();
+    // The ring around the changed samples keeps its values (read back from the shape: Jolt re-quantizes them anyway);
+    // only the changed samples are read exactly (S28b: the hook reads of a headless world dominated the patch)
     std::vector<float> values(size_t(sx * sz));
-    for (int64_t z = az0; z < az1; ++z)
-        for (int64_t x = ax0; x < ax1; ++x)
+    c.heightField->GetHeights(JPH::uint(ax0), JPH::uint(az0), JPH::uint(sx), JPH::uint(sz), values.data(), sx);
+    for (int64_t z = z0; z <= z1; ++z)
+        for (int64_t x = x0; x <= x1; ++x)
         {
-            float v = JPH::HeightFieldShapeConstants::cNoCollisionValue;
-            if (x <= S && z <= S)
+            const int32_t h = w.terrainSample(chunk.space, i0 + x, k0 + z);
+            const float v   = float(double(int64_t(h) - c.ref) * kHeightUnit);
+            // The edit margin is exhausted: the shape's range is fixed at its creation
+            if (v < lo || v > hi)
             {
-                const int32_t h = w.terrainSample(chunk.space, i0 + x, k0 + z);
-                v               = float(double(int64_t(h) - c.ref) * kHeightUnit);
-                // The edit margin is exhausted: the shape's range is fixed at its creation
-                if (v < lo || v > hi)
-                {
-                    rebuildTerrain(chunk, c);
-                    return;
-                }
+                rebuildTerrain(chunk, c);
+                return;
             }
             values[size_t((z - az0) * sx + (x - ax0))] = v;
         }
@@ -138,6 +137,7 @@ void PhysicsWorld::Impl::patchTerrain(const ChunkId& chunk, ChunkColliders& c, c
                                float(double(std::min<int64_t>(az1, S)) * sp + origin.GetZ())));
     bi.ActivateBodiesInAABox(world, {}, {});
     statistics.patches++;
+    statistics.patchSamples += uint64_t(sx * sz);
 }
 
 void PhysicsWorld::Impl::rebuildTerrain(const ChunkId& chunk, ChunkColliders& c)

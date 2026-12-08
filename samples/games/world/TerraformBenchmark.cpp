@@ -6,7 +6,10 @@
 
 #include "games/world/TerraformBenchmark.h"
 
+#include "saiga/engine/components/Collider.h"
+#include "saiga/engine/components/RigidBody.h"
 #include "saiga/engine/net/Replication.h"
+#include "saiga/engine/physics/PhysicsWorld.h"
 #include "saiga/engine/terrain/TerrainEditStore.h"
 #include "saiga/engine/terrain/TerrainMessages.h"
 #include "saiga/engine/terrain/TerrainStore.h"
@@ -60,8 +63,36 @@ void TerraformBenchmark::fail(const std::string& what)
     if (errors.size() < 20) errors.push_back(what);
 }
 
+void TerraformBenchmark::placeMarkers(World& world)
+{
+    for (int c = 0; c < 4; ++c)
+    {
+        const Entity e = world.createIn(0);
+        world.get<Transform>(e).teleport(corner(c) + Vec3(0, targets[size_t(c)] + 40, 0), Quat::Identity());
+        Collider col;
+        col.halfExtents = Vec3(0.5, 0.5, 0.5);
+        world.add<Collider>(e, col);
+        RigidBody rb;
+        rb.type = MotionType::Kinematic;
+        world.add<RigidBody>(e, rb);
+    }
+}
+
 void TerraformBenchmark::begin(const World& world)
 {
+    physicsStart = world.physics().stats();
+    // S28b: the colliders of the 3 x 3 chunks around every corner are built
+    for (int c = 0; c < 4; ++c)
+        for (int dz = -1; dz <= 0; ++dz)
+            for (int dx = -1; dx <= 0; ++dx)
+            {
+                ChunkId chunk;
+                chunk.x = int32_t(std::floor(corner(c).x() / chunkSize)) + dx;
+                chunk.z = int32_t(std::floor(corner(c).z() / chunkSize)) + dz;
+                if (!world.physics().colliderBuilt(chunk))
+                    fail("the collider of chunk (" + std::to_string(chunk.x) + ", " + std::to_string(chunk.z) +
+                         ") is not built at the first measured frame");
+            }
     hookStart  = world.terrain().baseHookSamples();
     masksStart = world.terrain().stats().maskRecomputes;
     for (int z = 14; z <= 16; ++z)
@@ -143,6 +174,12 @@ void TerraformBenchmark::end(const World& world)
     storeBytes = world.terrainEdits().memoryBytes();
     if (hookEnd != hookStart) fail(std::to_string(hookEnd - hookStart) + " base samples read from the height hook");
     if (chunks < 1200) fail("chunks_edited " + std::to_string(chunks) + " < 1200");
+    const PhysicsStats& p = world.physics().stats();
+    colliderPatches       = p.patches - physicsStart.patches;
+    colliderRebuilds      = p.rebuilds - physicsStart.rebuilds;
+    colliderSamples       = p.patchSamples - physicsStart.patchSamples;
+    if (colliderRebuilds != 0) fail(std::to_string(colliderRebuilds) + " collider rebuilds (patches only)");
+    if (colliderPatches < uint64_t(edits)) fail("fewer collider patches than edits");
 }
 
 void TerraformBenchmark::addResult(json11::Json::object& r) const
@@ -168,6 +205,10 @@ void TerraformBenchmark::addResult(json11::Json::object& r) const
     r["upload_bytes"]          = stat(uploads);
     r["mask_recomputes"]       = double(masksEnd - masksStart);
     r["edit_store_bytes"]      = double(storeBytes);
+    // S28b: the collider patches inside terrain_edit_ms
+    r["collider_patches"]       = double(colliderPatches);
+    r["collider_rebuilds"]      = double(colliderRebuilds);
+    r["collider_patch_samples"] = double(colliderSamples);
     json11::Json::array f;
     for (const std::string& e : errors) f.push_back(e);
     r["terraform_errors"] = f;
@@ -192,6 +233,8 @@ std::string TerraformBenchmark::summary() const
     o << "  terrain_visual_ms median / p95 " << ms(visualMs) << " (budget p95 <= 1 ms), patched samples " << ms(patched)
       << ", upload bytes " << ms(uploads) << ", hook samples " << (hookEnd - hookStart) << ", mask recomputes "
       << (masksEnd - masksStart) << ", edit store " << storeBytes << " bytes\n";
+    o << "  collider patches " << colliderPatches << ", rebuilds " << colliderRebuilds << ", patch samples "
+      << colliderSamples << " (inside terrain_edit_ms)\n";
     for (const std::string& e : errors) o << "  Benchmark error: " << e << "\n";
     return o.str();
 }

@@ -93,7 +93,8 @@ class SAIGA_VULKAN_API WorldBenchmark
      *   above the ground below the camera, looking at the center (on the ground);
      * - forest: 2 m above max(terrain, water level), from center - 300 m to center + 300 m along x, looking along +x;
      * - terraform (S22): static, eye (e, g + 300, e - 28) looking at (e, g, e), e = the centre - 128, g = the ground
-     *   at (e, e).
+     *   at (e, e). The game adds its keys (TerraformBenchmark: terrain_edit_ms, ...; S28b: collider_patches,
+     *   collider_rebuilds, collider_patch_samples: the collider patches are inside terrain_edit_ms).
      */
     // S20: the same paths over a ground callback (terrain or water, whichever is higher) around the centre of the
     // prototype's 8 km area (kPrototypeAreaCentre; S36: the area at the 32 km space's centre, before in its corner)
