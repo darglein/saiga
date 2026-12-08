@@ -121,7 +121,8 @@ void vehicleVisualSystem(World& w, double dt)
             for (size_t i = 0; i < 4 && i < v.wheels.size(); ++i)
             {
                 const VehicleWheel& wheel = v.wheels[i];
-                s.compression[i]          = std::max(0.0, wheel.suspensionMaxLength - wheel.suspensionLength);
+                s.wheelCenter[i]          = wheel.position - Vec3(0, wheel.suspensionLength, 0);
+                s.wheelRadius             = wheel.radius;
                 s.contact[i]              = wheel.contact;
                 s.spin[i] += wheel.angularVelocity * dt;
             }

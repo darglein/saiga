@@ -53,7 +53,7 @@ void RacingRender::init(EngineApp& _app)
         [](const World& w, Entity e)
         {
             const VehicleState& s = w.read<VehicleState>(e);
-            return Wheels{s.compression, s.spin, s.steerAngle};
+            return Wheels{s.wheelCenter, s.spin, s.steerAngle};
         });
 }
 
@@ -162,11 +162,12 @@ void RacingRender::beforeRender(double alpha)
                 camera.update(body.position, forwardOf(body.rotation), frameDt);
                 cameraSpace = body.space;
             }
-            const Wheels& a            = c->previous();
-            const Wheels& b            = c->current();
-            const VehicleParameters& p = w.data(state.model);
-            // Registered on first use: reload_data may change the radius after renderAssets ran
-            const Engine::MeshId mesh = wheelMesh(w, p.wheelRadius);
+            const Wheels& a = c->previous();
+            const Wheels& b = c->current();
+            // The radius applied to the physics (the model's until the first physics step); registered on first use:
+            // reload_data may change the radius after renderAssets ran
+            const double radius       = state.wheelRadius > 0 ? state.wheelRadius : w.data(state.model).wheelRadius;
+            const Engine::MeshId mesh = wheelMesh(w, radius);
             if (!mesh) return;
             std::vector<Engine::MeshId> meshes(4, mesh);
             std::vector<Engine::WorldPose> poses(4, body);
@@ -174,11 +175,8 @@ void RacingRender::beforeRender(double alpha)
             for (int i = 0; i < 4; ++i)
             {
                 // Wheels at the suspension's current length, front wheels steered, spinning
-                const double compression = a.compression[i] + (b.compression[i] - a.compression[i]) * alpha;
-                const double spin        = a.spin[i] + (b.spin[i] - a.spin[i]) * alpha;
-                // The wheel's centre at the suspension's length below its mount (Jolt's wheel position)
-                const double length = p.suspensionMaxLength - compression;
-                const Vec3 center   = p.wheelMounts[i] - Vec3(0, length, 0);
+                const Vec3 center = a.center[i] + (b.center[i] - a.center[i]) * alpha;
+                const double spin = a.spin[i] + (b.spin[i] - a.spin[i]) * alpha;
                 const Quat local  = (i < 2 ? yawRotation(-steer) : Quat::Identity()) * axisAngle(Vec3(1, 0, 0), -spin);
                 poses[i].position = body.position + body.rotation * (center * body.scale);
                 poses[i].rotation = (body.rotation * local).normalized();

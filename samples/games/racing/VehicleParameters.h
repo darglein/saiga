@@ -87,7 +87,8 @@ struct VehicleParameters
     // Checked when the data file is read (load and reload_data); the engine checks the vehicle settings again
     bool validate(std::string& error) const
     {
-        bool gears = !gearRatios.empty();
+        // At most 16 ratios: the engine's limit (validVehicle; CodeRabbit: 17 passed here and gave no vehicle)
+        bool gears = !gearRatios.empty() && gearRatios.size() <= 16;
         for (double g : gearRatios) gears = gears && g > 0;
         if (!(mass > 0 && halfWidth > 0 && halfLength > 0 && bodyBottom + bodyTop > 0 && wheelRadius > 0 &&
               wheelWidth > 0 && suspensionMinLength >= 0 && suspensionMaxLength >= suspensionMinLength &&

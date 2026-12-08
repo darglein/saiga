@@ -74,14 +74,18 @@ struct VehicleState
     static constexpr Engine::ComponentId id = Engine::ComponentId(RacingComponent::VehicleState);
     static constexpr uint32_t version       = 2;  // S28b: on Jolt (v1: the transitional model's state)
     Engine::DataRef<VehicleParameters> model{"default"};
-    Vec3 velocity                     = Vec3::Zero();
-    Vec3 angularVelocity              = Vec3::Zero();
-    std::array<double, 4> compression = {};  // suspensionMaxLength - the suspension's length (m)
-    std::array<bool, 4> contact       = {};
-    std::array<double, 4> spin        = {};  // the wheels' accumulated rotation (rad, rolling forward positive)
-    double steerAngle                 = 0;   // the front wheels' steering (rad, positive: right)
-    double upsideDown                 = 0;   // seconds on the roof
-    Vec3 previousPosition             = Vec3::Zero();  // before the step's physics (the lap timer's gate crossing)
+    Vec3 velocity        = Vec3::Zero();
+    Vec3 angularVelocity = Vec3::Zero();
+    // The wheels as applied to the physics (CodeRabbit: a reload_data without a respawn changes the model, not the
+    // car's WheeledVehicle, so the drawn wheels follow these, not the model): their centres in the car's frame (the
+    // mount at the suspension's length below it) and their radius
+    std::array<Vec3, 4> wheelCenter = {Vec3::Zero(), Vec3::Zero(), Vec3::Zero(), Vec3::Zero()};
+    double wheelRadius              = 0;
+    std::array<bool, 4> contact     = {};
+    std::array<double, 4> spin      = {};            // the wheels' accumulated rotation (rad, rolling forward positive)
+    double steerAngle               = 0;             // the front wheels' steering (rad, positive: right)
+    double upsideDown               = 0;             // seconds on the roof
+    Vec3 previousPosition           = Vec3::Zero();  // before the step's physics (the lap timer's gate crossing)
 
     template <class V>
     void visit(V& v)
@@ -89,7 +93,8 @@ struct VehicleState
         v("model", model);
         v("velocity", velocity);
         v("angularVelocity", angularVelocity);
-        v("compression", compression);
+        v("wheelCenter", wheelCenter);
+        v("wheelRadius", wheelRadius);
         v("contact", contact);
         v("spin", spin);
         v("steerAngle", steerAngle);

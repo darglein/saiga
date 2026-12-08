@@ -46,6 +46,17 @@ bool finiteNonNegative(double v)
     return std::isfinite(v) && v >= 0;
 }
 
+// Jolt gets the settings as float: a value must stay finite (and positive) after the narrowing (CodeRabbit: a radius
+// of 1e-46 passed the double check, became 0.0f and Jolt's assert aborted)
+bool floatFinite(double v)
+{
+    return std::isfinite(float(v));
+}
+bool floatPositive(double v)
+{
+    return floatFinite(v) && float(v) > 0;
+}
+
 // The vehicle's local axes (body frame): forward -z, up +y
 const JPH::Vec3 kForward(0, 0, -1);
 const JPH::Vec3 kUp(0, 1, 0);
@@ -102,6 +113,22 @@ bool validVehicle(const WheeledVehicle& v, std::string& error)
         error =
             "maxEngineTorque >= 0, 0 <= minRpm < maxRpm, differentialRatio > 0, antiRollStiffness >= 0, "
             "maxPitchRollAngle > 0, finite values";
+        return false;
+    }
+    bool narrowOk = floatPositive(v.maxRpm - v.minRpm) && floatFinite(v.maxEngineTorque) && floatFinite(v.maxRpm) &&
+                    floatPositive(v.differentialRatio) && floatFinite(v.antiRollStiffness) &&
+                    floatPositive(v.maxPitchRollAngle) && floatFinite(v.reverseGearRatio) &&
+                    float(v.reverseGearRatio) < 0;
+    for (double g : v.gearRatios) narrowOk = narrowOk && floatPositive(g);
+    for (const VehicleWheel& w : v.wheels)
+        narrowOk = narrowOk && floatPositive(w.radius) && floatPositive(w.width) &&
+                   floatPositive(w.suspensionFrequency) && floatFinite(w.suspensionMaxLength) &&
+                   floatFinite(w.suspensionDamping) && floatFinite(w.maxBrakeTorque) &&
+                   floatFinite(w.maxHandBrakeTorque) && floatFinite(w.position.x()) && floatFinite(w.position.y()) &&
+                   floatFinite(w.position.z());
+    if (!narrowOk)
+    {
+        error = "values that stay finite (and positive where required) as float";
         return false;
     }
     return true;
@@ -175,8 +202,10 @@ void PhysicsWorld::Impl::createVehicle(BodyEntry& b, const WheeledVehicle& v)
     for (double g : v.gearRatios) controller->mTransmission.mGearRatios.push_back(float(g));
     controller->mTransmission.mReverseGearRatios = {float(v.reverseGearRatio)};
     // The automatic gearbox shifts at Jolt's 4000 / 2000 rpm; Jolt asserts shiftUp < maxRpm, so an engine with a lower
-    // maxRpm shifts at 75 % / 35 % of its range (review round 3: maxRpm <= 4000 aborted)
-    if (!(controller->mTransmission.mShiftUpRPM < controller->mEngine.mMaxRPM))
+    // maxRpm shifts at 75 % / 35 % of its range (review round 3: maxRpm <= 4000 aborted); so does an engine whose
+    // minRpm is at or above the down-shift rpm (CodeRabbit: Jolt clamps the rpm to minRpm, it never shifted down)
+    if (!(controller->mTransmission.mShiftUpRPM < controller->mEngine.mMaxRPM) ||
+        !(controller->mTransmission.mShiftDownRPM > controller->mEngine.mMinRPM))
     {
         const float range                       = float(v.maxRpm - v.minRpm);
         controller->mTransmission.mShiftUpRPM   = float(v.minRpm) + 0.75f * range;

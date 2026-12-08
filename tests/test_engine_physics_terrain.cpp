@@ -225,9 +225,14 @@ TEST(PhysicsTerrain, EditBeyondMarginRebuilds)
 
 // 600 corner edits of the terraforming benchmark's schedule (its eight brushes orbiting one corner, at 2 m): Jolt's
 // re-quantization of the ring around each patch does not drift at 16 bits (P11; 8 bits drifted to 18 cm)
-TEST(PhysicsTerrain, RepeatedEditsDoNotDrift)
+namespace
 {
-    World w(hookSetup(periodic4096Hook));
+// 600 edits of the terraforming benchmark's schedule around (2048, 2048); the worst collider error after them
+double driftAfterEdits(int bitsPerSample, uint64_t& rebuilds, uint64_t& patches)
+{
+    WorldSetup setup                          = hookSetup(periodic4096Hook);
+    setup.config.physics.terrainBitsPerSample = bitsPerSample;
+    World w(setup);
     w.setStreamingSynchronous(true);
     const double c = 2048;
     marker(w, c, c);
@@ -252,9 +257,31 @@ TEST(PhysicsTerrain, RepeatedEditsDoNotDrift)
         w.editTerrain(0, brush(s.op, c + orbit * std::cos(angle), c + orbit * std::sin(angle), s.radius,
                                step ? 0.25 : 0.5, target));
     }
-    EXPECT_EQ(w.physics().stats().rebuilds, 0u);
-    EXPECT_GE(w.physics().stats().patches, 600u);
-    EXPECT_LE(worstError(w, c, c, 20, 0.7), quantizationBound(80));
+    rebuilds = w.physics().stats().rebuilds;
+    patches  = w.physics().stats().patches;
+    return worstError(w, c, c, 20, 0.7);
+}
+}  // namespace
+
+TEST(PhysicsTerrain, RepeatedEditsDoNotDrift)
+{
+    uint64_t rebuilds = 0, patches = 0;
+    const double error = driftAfterEdits(16, rebuilds, patches);
+    EXPECT_EQ(rebuilds, 0u);
+    EXPECT_GE(patches, 600u);
+    EXPECT_LE(error, quantizationBound(80));
+}
+
+// Regression: below 16 bits the patch reads the ring exactly (CodeRabbit: the read-back ring drifted with every
+// re-quantization)
+TEST(PhysicsTerrain, RepeatedEditsDoNotDriftAt8Bits)
+{
+    uint64_t rebuilds = 0, patches = 0;
+    const double error = driftAfterEdits(8, rebuilds, patches);
+    EXPECT_EQ(rebuilds, 0u);
+    EXPECT_GE(patches, 600u);
+    // Measured: 8 mm with the exact ring, 37 cm with the read-back ring
+    EXPECT_LE(error, 0.05);
 }
 
 // A client's colliders follow the host's edits through its messages (P13: every peer patches), with and without

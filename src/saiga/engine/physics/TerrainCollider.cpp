@@ -106,11 +106,19 @@ void PhysicsWorld::Impl::patchTerrain(const ChunkId& chunk, ChunkColliders& c, c
     }
     const float lo = c.heightField->GetMinHeightValue(), hi = c.heightField->GetMaxHeightValue();
     // The ring around the changed samples keeps its values (read back from the shape: Jolt re-quantizes them anyway);
-    // only the changed samples are read exactly (S28b: the hook reads of a headless world dominated the patch)
+    // at 16 bits only the changed samples are read exactly (S28b: the hook reads of a headless world dominated the
+    // patch)
     std::vector<float> values(size_t(sx * sz));
     c.heightField->GetHeights(JPH::uint(ax0), JPH::uint(az0), JPH::uint(sx), JPH::uint(sz), values.data(), sx);
-    for (int64_t z = z0; z <= z1; ++z)
-        for (int64_t x = x0; x <= x1; ++x)
+    // Below 16 bits per sample Jolt's re-quantization of the ring drifts with every patch (the S28a measurement:
+    // 8 bits, 1.6 cm -> 18 cm after 600 patches), so the whole rectangle is read exactly there (CodeRabbit); at 16 bits
+    // the read-back ring stays within its quantization step
+    const bool exactRing = cfg.terrainBitsPerSample < 16;
+    const int64_t rx0 = exactRing ? ax0 : x0, rz0 = exactRing ? az0 : z0;
+    const int64_t rx1 = exactRing ? std::min<int64_t>(S, ax1 - 1) : x1,
+                  rz1 = exactRing ? std::min<int64_t>(S, az1 - 1) : z1;
+    for (int64_t z = rz0; z <= rz1; ++z)
+        for (int64_t x = rx0; x <= rx1; ++x)
         {
             const int32_t h = w.terrainSample(chunk.space, i0 + x, k0 + z);
             const float v   = float(double(int64_t(h) - c.ref) * kHeightUnit);

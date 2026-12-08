@@ -485,7 +485,7 @@ scopes and counters; `WorldApi::worldStatus`.
   `rollCenterDepth`) + `RigidBody` (`Dynamic`, `mass`) + `WheeledVehicle` (from `VehicleParameters`, version 2 with
   Jolt's parameters, `data/racing/vehicle_parameters.json`); `vehicleSystem` (phase 4) maps `VehicleControls` to the
   vehicle input; a new `vehicleVisualSystem` (phase 5, after the engine's physics system, host) copies the wheel state
-  into `VehicleState` (`spin`, `compression`, `contact`, `steerAngle`, and the body's `velocity` /
+  into `VehicleState` (`spin`, the applied `wheelCenter` / `wheelRadius`, `contact`, `steerAngle`, and the body's `velocity` /
   `angularVelocity` for the driver model and clients; still `Replicate::Host` for the clients'
   wheels) and updates `upsideDown`; `lapTimerSystem` moves to phase 5 after it (the pose changes in phase 5 now). The
   track is a collision asset "racing/track" built from the track surface mesh (one builder `Track::surfaceMesh`
@@ -1077,8 +1077,8 @@ without colliders median 0.215 ms, p95 0.43 ms; `collider_patches` 2398 (4.0 per
    shape (`GetHeights`; Jolt re-quantizes that ring anyway): with every patched sample read through `terrainSample` the
    headless benchmark's p95 was 1.09 ms (the hook reads of a world without resident tiles). The accuracy and drift
    tests (`PhysicsTerrain.*`) pass unchanged. `PhysicsStats::patchSamples` added.
-7. **`VehicleState` v2** drops `surfaceHint` (the old ground queries) and documents `compression` as the suspension's
-   max length minus its length; `previousPosition` is still written in phase 4 by `vehicleSystem` (before the phase-5
+7. **`VehicleState` v2** drops `surfaceHint` (the old ground queries) and carries the wheels as applied to the physics
+   (`wheelCenter`, `wheelRadius`: the drawn wheels follow them, not the model, until a reload is applied by a respawn); `previousPosition` is still written in phase 4 by `vehicleSystem` (before the phase-5
    physics), the lap timer reads it in phase 5. A `reload_data` of the vehicle parameters applies when a car is placed
    on the track (spawn, respawn: `Collider` and `WheeledVehicle` are removed and added, `RigidBody` rewritten).
 8. **New racing scenario `stands_on_track`** (four wheels down, at rest, at its height above the asphalt, a ray below

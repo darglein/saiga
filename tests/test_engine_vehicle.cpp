@@ -272,9 +272,14 @@ TEST(Vehicle, JoltAssertsAreDataErrors)
     const Entity a                    = spawnVehicle(w, kStart, noDriven);
     const Entity b                    = spawnVehicle(w, Vec3(120, kVehicleDropHeight, 100), wideSteer);
     const Entity c                    = spawnVehicle(w, Vec3(140, kVehicleDropHeight, 100), lowRpm);
+    // CodeRabbit: a radius that is 0 as float (Jolt asserts on it)
+    WheeledVehicle tinyWheel   = testVehicle();
+    tinyWheel.wheels[1].radius = 1e-46;
+    const Entity d             = spawnVehicle(w, Vec3(160, kVehicleDropHeight, 100), tinyWheel);
     w.step(30);
     EXPECT_FALSE(w.physics().hasVehicle(a));
     EXPECT_FALSE(w.physics().hasVehicle(b));
+    EXPECT_FALSE(w.physics().hasVehicle(d));
     ASSERT_TRUE(w.physics().hasVehicle(c));
     setInput(w, c, 1);
     w.step(120);
