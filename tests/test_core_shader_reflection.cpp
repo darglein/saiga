@@ -339,6 +339,23 @@ void main() { color = tint * scale; }
     EXPECT_FALSE(mergeShaderReflections(
         {Reflect(fragment2, GLSLStage::Fragment), Reflect(fragment4, GLSLStage::Fragment)}, merged, &error));
     EXPECT_NE(error.find("tint"), std::string::npos) << error;
+
+    // The elements of a runtime array of structs of another size: the same leaf layout, another top-level stride
+    const std::string compute1 = R"(#version 450
+layout(local_size_x = 1) in;
+struct S { vec4 x; };
+layout(std430, set = 0, binding = 1) buffer Items { S items[]; } items;
+void main() { items.items[1].x = vec4(1); }
+)";
+    const std::string compute2 = R"(#version 450
+layout(local_size_x = 1) in;
+struct S { vec4 x; vec4 extra; };
+layout(std430, set = 0, binding = 1) buffer Items { S items[]; } items;
+void main() { items.items[1].x = items.items[0].extra; }
+)";
+    EXPECT_FALSE(mergeShaderReflections({Reflect(compute1, GLSLStage::Compute), Reflect(compute2, GLSLStage::Compute)},
+                                        merged, &error));
+    EXPECT_NE(error.find("Items.items[0].x"), std::string::npos) << error;
 }
 
 TEST(ShaderReflection, InvalidSPIRV)

@@ -702,7 +702,9 @@ bool mergeBlock(ShaderBlock& a, const ShaderBlock& b, const std::string& what, s
         }
         if (existing->offset != member.offset || existing->type != member.type ||
             existing->arraySize != member.arraySize || existing->arrayStride != member.arrayStride ||
-            existing->matrixStride != member.matrixStride || existing->rowMajor != member.rowMajor)
+            existing->matrixStride != member.matrixStride || existing->rowMajor != member.rowMajor ||
+            existing->topLevelArraySize != member.topLevelArraySize ||
+            existing->topLevelArrayStride != member.topLevelArrayStride)
         {
             return fail(error, what + ": the member " + member.name + " is declared differently in two stages");
         }
