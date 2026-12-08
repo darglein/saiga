@@ -50,12 +50,11 @@ void DebugLines::createPipelines()
         info.addVertexBinding(0, sizeof(Vertex), vk::VertexInputRate::eVertex,
                               {{0, 0, vk::Format::eR32G32B32Sfloat, uint32_t(offsetof(Vertex, position))},
                                {1, 0, vk::Format::eR32G32B32A32Sfloat, uint32_t(offsetof(Vertex, color))}});
-        p.init(*base, 0);
-        p.addPushConstantRange(
-            {vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, 0, sizeof(LinePush)});
+        p.init(*base);
         p.shaderPipeline.load(base->device,
                               {"vulkan/scene/lighting/debug_lines.vert", "vulkan/scene/lighting/debug_lines.frag"});
         p.create(lineFormats, info);
+        p.checkBlockSize("Push", sizeof(LinePush));
     };
     create(depthTested, true);
     create(onTop, false);
@@ -110,11 +109,10 @@ size_t DebugLines::record(vk::CommandBuffer cmd, uint32_t frameIndex, const Vec3
     }
     const uint32_t total = uint32_t(lines.size());
     LinePush push{viewProj, colorScale};
-    const auto stages = vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment;
-    auto draw         = [&](Pipeline& p, uint32_t first, uint32_t count)
+    auto draw = [&](Pipeline& p, uint32_t first, uint32_t count)
     {
         if (count == 0 || !p.bind(cmd)) return;
-        p.pushConstant(cmd, stages, sizeof(push), &push);
+        p.pushConstant(cmd, push);
         cmd.bindVertexBuffers(0, handle(buffer), vk::DeviceSize(0));
         cmd.draw(count * 2, 1, first * 2, 0);
     };

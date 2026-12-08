@@ -91,7 +91,8 @@ class SAIGA_VULKAN_API PipelineBase
 
     void pushConstant(vk::CommandBuffer cmd, vk::ShaderStageFlags stage, size_t size, const void* data,
                       size_t offset = 0);
-    // With the stages of the ranges that contain the bytes (all stages that declare them)
+    // With the stages of the ranges that contain the bytes (all stages that declare them). Bytes past the ranges, at
+    // most the padding of a struct to 16 bytes, are not pushed.
     void pushConstantBytes(vk::CommandBuffer cmd, const void* data, size_t size, size_t offset = 0);
     template <typename T>
     void pushConstant(vk::CommandBuffer cmd, const T& value, size_t offset = 0)
@@ -105,6 +106,8 @@ class SAIGA_VULKAN_API PipelineBase
     const DescriptorSetLayout& descriptorSetLayout(uint32_t id = 0) const;
     uint32_t descriptorSetLayoutCount() const { return uint32_t(descriptorSetLayouts.size()); }
     const std::vector<vk::PushConstantRange>& getPushConstantRanges() const { return pushConstantRanges; }
+    // The binding of a resource of the shaders by name (asserts that there is one), e.g. for a raw descriptor write
+    uint32_t bindingOf(const std::string& name) const;
 
     /**
      * Checks that a C++ struct of `bytes` matches the block `name` of the shaders (a uniform, storage or push constant

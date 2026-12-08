@@ -7,6 +7,7 @@
 #include "saiga/vulkan/scene/TerrainPass.h"
 
 #include "saiga/core/math/TerrainSurface.h"
+#include "saiga/vulkan/pipeline/ShaderLayout.h"
 #include "saiga/vulkan/scene/PrototypeWorld.h"
 #include "saiga/vulkan/scene/SceneCulling.h"
 #include "saiga/vulkan/scene/SceneLightingSet.h"
@@ -112,19 +113,50 @@ double lodDistance(const Vec3& lo, const Vec3& hi, double hc)
     const double dz = std::max(0.0, std::max(lo.z(), -hi.z()));
     return std::sqrt(dx * dx + dz * dz + hc * hc);
 }
+
+using BufferInfos = std::vector<std::pair<const char*, vk::DescriptorBufferInfo>>;
+
+// Writes the buffers into the set by the names of their blocks in the terrain shaders
+void writeBuffers(vk::Device device, const DescriptorSetLayout& layout, vk::DescriptorSet set,
+                  const BufferInfos& buffers)
+{
+    std::vector<vk::WriteDescriptorSet> writes;
+    for (const auto& [name, info] : buffers)
+    {
+        auto index = layout.indexOf(name);
+        SAIGA_ASSERT(index, std::string("TerrainPass: the terrain shaders have no ") + name);
+        const auto& b = layout.getBindingForIndex(*index);
+        writes.emplace_back(set, b.binding, 0, 1, b.descriptorType, nullptr, &info);
+    }
+    device.updateDescriptorSets(writes, nullptr);
+}
+
+// The terrain set's buffers with the given nodes
+BufferInfos terrainBuffers(Buffer& uniforms, TerrainAtlas& atlas, Buffer& nodes)
+{
+    return {{"TerrainFrameUBO", vk::DescriptorBufferInfo(handle(uniforms), 0, sizeof(TerrainFrameUniforms))},
+            {"TerrainAtlasBuffer", vk::DescriptorBufferInfo(handle(atlas.atlasBuffer()), 0, VK_WHOLE_SIZE)},
+            {"TerrainPyramidBuffer", vk::DescriptorBufferInfo(handle(atlas.pyramidBuffer()), 0, VK_WHOLE_SIZE)},
+            {"TerrainPageBuffer", vk::DescriptorBufferInfo(handle(atlas.pageBuffer()), 0, VK_WHOLE_SIZE)},
+            {"TerrainMaskBuffer", vk::DescriptorBufferInfo(handle(atlas.maskBuffer()), 0, VK_WHOLE_SIZE)},
+            {"TerrainNodeBuffer", vk::DescriptorBufferInfo(handle(nodes), 0, VK_WHOLE_SIZE)}};
+}
+
+// The sky's set 0: the frame's uniforms only (also without a terrain set)
+DescriptorSetLayout skySetLayout()
+{
+    return sharedDescriptorSetLayout("vulkan/scene/sky.frag", 0, vk::ShaderStageFlagBits::eFragment);
+}
 }  // namespace
 
 DescriptorSetLayout TerrainPass::setLayout()
 {
-    DescriptorSetLayout layout;
+    // Bindings 0 to 5 in every stage, the probe's buffer in compute shaders only
     const auto vfc =
         vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute;
-    layout.addBinding(0, vk::DescriptorSetLayoutBinding(0, vk::DescriptorType::eUniformBuffer, 1, vfc));
-    for (uint32_t b = 1; b <= 5; ++b)
-        layout.addBinding(b, vk::DescriptorSetLayoutBinding(b, vk::DescriptorType::eStorageBuffer, 1, vfc));
-    layout.addBinding(
-        6, vk::DescriptorSetLayoutBinding(6, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eCompute));
-    return layout;
+    return sharedDescriptorSetLayout({{"vulkan/scene/terrain_set.comp", vfc},
+                                      {"vulkan/scene/terrain_probe.comp", vk::ShaderStageFlagBits::eCompute}},
+                                     0);
 }
 
 void TerrainPass::init(VulkanBase& b, const RenderingFormats& formats, SceneLightingSet& lighting)
@@ -136,8 +168,7 @@ void TerrainPass::init(VulkanBase& b, const RenderingFormats& formats, SceneLigh
     samples      = int(formats.samples);
     frameLayout  = setLayout();
     frameLayout.create(base);
-    skyLayout.addBinding(0, vk::DescriptorSetLayoutBinding(0, vk::DescriptorType::eUniformBuffer, 1,
-                                                           vk::ShaderStageFlagBits::eFragment));
+    skyLayout = skySetLayout();
     skyLayout.create(base);
 
     // The four grids in one index buffer
@@ -177,9 +208,9 @@ void TerrainPass::init(VulkanBase& b, const RenderingFormats& formats, SceneLigh
     for (size_t i = 0; i < frames.size(); ++i)
     {
         skySets[i] = skyLayout.createRawDescriptorSet();
-        vk::DescriptorBufferInfo ubo(handle(frames[i].uniforms), 0, sizeof(TerrainFrameUniforms));
-        base->device.updateDescriptorSets(
-            vk::WriteDescriptorSet(skySets[i], 0, 0, 1, vk::DescriptorType::eUniformBuffer, nullptr, &ubo), nullptr);
+        writeBuffers(base->device, skyLayout, skySets[i],
+                     {{"TerrainFrameUBO",
+                       vk::DescriptorBufferInfo(handle(frames[i].uniforms), 0, sizeof(TerrainFrameUniforms))}});
     }
     initialized = true;
 }
@@ -190,17 +221,16 @@ void TerrainPass::createNoShadowPipelines()
     const std::string defines = "#define LIGHTING_NO_SHADOWS\n";
     PipelineInfo info;
     info.depthStencilState.depthCompareOp = vk::CompareOp::eGreaterOrEqual;  // reversed-Z
-    const auto vf                         = vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment;
     auto create                           = [&](Pipeline& p, const PipelineInfo& pi)
     {
-        p.init(*base, 2);
+        p.init(*base);
         p.addDescriptorSetLayout(setLayout(), 0);
         p.addDescriptorSetLayout(SceneLightingSet::layout(), 1);
-        p.addPushConstantRange({vf, 0, sizeof(DrawPush)});
         p.shaderPipeline.loadGLSL(base->device,
                                   {{"vulkan/scene/terrain.vert", vk::ShaderStageFlagBits::eVertex, ""},
                                    {"vulkan/scene/terrain.frag", vk::ShaderStageFlagBits::eFragment, defines}});
         p.create(sceneFormats, pi);
+        p.checkBlockSize("PushConstants", sizeof(DrawPush));
     };
     create(sceneNoShadows, info);
     PipelineInfo equal                       = info;
@@ -231,32 +261,31 @@ PipelineBase& TerrainPass::pipeline(Kind k)
     const std::string defines;
     PipelineInfo info;
     info.depthStencilState.depthCompareOp = vk::CompareOp::eGreaterOrEqual;  // reversed-Z
-    const auto vf                         = vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment;
     auto create = [&](Pipeline& p, const std::vector<std::string>& shaders, const RenderingFormats& f, PipelineInfo pi,
-                      const DescriptorSetLayout& set0, bool push)
+                      const DescriptorSetLayout& set0)
     {
-        p.init(*base, 2);
+        p.init(*base);
         p.addDescriptorSetLayout(set0, 0);
         p.addDescriptorSetLayout(SceneLightingSet::layout(), 1);
-        if (push) p.addPushConstantRange({vf, 0, sizeof(DrawPush)});
         std::vector<std::tuple<std::string, vk::ShaderStageFlagBits, std::string>> modules = {
             {shaders[0], vk::ShaderStageFlagBits::eVertex, defines}};
         if (shaders.size() > 1) modules.emplace_back(shaders[1], vk::ShaderStageFlagBits::eFragment, defines);
         p.shaderPipeline.loadGLSL(base->device, modules);
         p.create(f, pi);
+        if (p.reflection().pushConstants) p.checkBlockSize("PushConstants", sizeof(DrawPush));
         creations++;
     };
     const std::vector<std::string> shaders = {"vulkan/scene/terrain.vert", "vulkan/scene/terrain.frag"};
     switch (k)
     {
         case Kind::Scene:
-            create(scenePipeline, shaders, sceneFormats, info, setLayout(), true);
+            create(scenePipeline, shaders, sceneFormats, info, setLayout());
             break;
         case Kind::Depth:
         {
             RenderingFormats depthOnly = sceneFormats;
             depthOnly.color.clear();
-            create(depthPipeline, {"vulkan/scene/terrain.vert"}, depthOnly, info, setLayout(), true);
+            create(depthPipeline, {"vulkan/scene/terrain.vert"}, depthOnly, info, setLayout());
             break;
         }
         case Kind::Equal:
@@ -264,20 +293,16 @@ PipelineBase& TerrainPass::pipeline(Kind k)
             PipelineInfo equal                       = info;
             equal.depthStencilState.depthCompareOp   = vk::CompareOp::eEqual;
             equal.depthStencilState.depthWriteEnable = VK_FALSE;
-            create(equalPipeline, shaders, sceneFormats, equal, setLayout(), true);
+            create(equalPipeline, shaders, sceneFormats, equal, setLayout());
             break;
         }
         case Kind::Sky:
         {
-            // The sky: binding 0 only (the frame's uniforms, also without a terrain set)
-            DescriptorSetLayout sky0;
-            sky0.addBinding(0, vk::DescriptorSetLayoutBinding(0, vk::DescriptorType::eUniformBuffer, 1,
-                                                              vk::ShaderStageFlagBits::eFragment));
             PipelineInfo sky                       = info;
             sky.rasterizationState.cullMode        = vk::CullModeFlagBits::eNone;
             sky.depthStencilState.depthCompareOp   = vk::CompareOp::eEqual;
             sky.depthStencilState.depthWriteEnable = VK_FALSE;
-            create(skyPipeline, {"vulkan/scene/sky.vert", "vulkan/scene/sky.frag"}, sceneFormats, sky, sky0, false);
+            create(skyPipeline, {"vulkan/scene/sky.vert", "vulkan/scene/sky.frag"}, sceneFormats, sky, skySetLayout());
             break;
         }
         case Kind::Shadow:
@@ -288,22 +313,22 @@ PipelineBase& TerrainPass::pipeline(Kind k)
             shadow.depthStencilState.depthWriteEnable = VK_TRUE;
             shadow.rasterizationState.depthBiasEnable = VK_TRUE;
             shadow.dynamicStateEnables.push_back(vk::DynamicState::eDepthBias);
-            shadowPipeline.init(*base, 1);
+            shadowPipeline.init(*base);
             shadowPipeline.addDescriptorSetLayout(setLayout(), 0);
-            shadowPipeline.addPushConstantRange({vk::ShaderStageFlagBits::eVertex, 0, sizeof(ShadowPush)});
             shadowPipeline.shaderPipeline.loadGLSL(base->device, {{"vulkan/scene/lighting/terrain_shadow.vert",
                                                                    vk::ShaderStageFlagBits::eVertex, defines}});
             RenderingFormats shadowFormats;
             shadowFormats.depth = vk::Format::eD32Sfloat;
             shadowPipeline.create(shadowFormats, shadow);
+            shadowPipeline.checkBlockSize("PushConstants", sizeof(ShadowPush));
             break;
         }
         case Kind::Probe:
-            probePipeline.init(*base, 1);
+            probePipeline.init(*base);
             probePipeline.addDescriptorSetLayout(setLayout(), 0);
-            probePipeline.addPushConstantRange({vk::ShaderStageFlagBits::eCompute, 0, sizeof(uint32_t)});
             probePipeline.shaderPipeline.loadCompute(base->device, "vulkan/scene/terrain_probe.comp");
             probePipeline.create();
+            probePipeline.checkBlockSize("PushConstants", sizeof(uint32_t));
             probeSet = probePipeline.createRawDescriptorSet();
             break;
     }
@@ -674,19 +699,8 @@ void TerrainPass::selectForShadow(uint32_t frameIndex, const TerrainAtlas& atlas
         st.deduplicated = sel.stats.deduplicated;
         shadowStatistics.push_back(st);
     }
-    // The set with the shadow nodes at binding 5 (the frame's set for the rest)
-    std::array<vk::DescriptorBufferInfo, 6> infos = {
-        vk::DescriptorBufferInfo(handle(f.uniforms), 0, sizeof(TerrainFrameUniforms)),
-        vk::DescriptorBufferInfo(handle(lastAtlas->atlasBuffer()), 0, VK_WHOLE_SIZE),
-        vk::DescriptorBufferInfo(handle(lastAtlas->pyramidBuffer()), 0, VK_WHOLE_SIZE),
-        vk::DescriptorBufferInfo(handle(lastAtlas->pageBuffer()), 0, VK_WHOLE_SIZE),
-        vk::DescriptorBufferInfo(handle(lastAtlas->maskBuffer()), 0, VK_WHOLE_SIZE),
-        vk::DescriptorBufferInfo(handle(f.shadowNodes), 0, VK_WHOLE_SIZE)};
-    std::vector<vk::WriteDescriptorSet> writes;
-    writes.emplace_back(f.shadowSet, 0, 0, 1, vk::DescriptorType::eUniformBuffer, nullptr, &infos[0]);
-    for (uint32_t b = 1; b <= 5; ++b)
-        writes.emplace_back(f.shadowSet, b, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &infos[b]);
-    base->device.updateDescriptorSets(writes, nullptr);
+    // The set with the shadow nodes (the frame's set for the rest)
+    writeBuffers(base->device, frameLayout, f.shadowSet, terrainBuffers(f.uniforms, *lastAtlas, f.shadowNodes));
 }
 
 void TerrainPass::renderShadow(vk::CommandBuffer cmd, uint32_t frameIndex, size_t view, const mat4& viewProj,
@@ -705,7 +719,7 @@ void TerrainPass::renderShadow(vk::CommandBuffer cmd, uint32_t frameIndex, size_
         push.viewProj = viewProj;
         push.gridN    = n;
         push.pad[0] = push.pad[1] = push.pad[2] = 0;
-        shadowPipeline.pushConstant(cmd, vk::ShaderStageFlagBits::eVertex, sizeof(push), &push);
+        shadowPipeline.pushConstant(cmd, push);
         cmd.drawIndexed(range.count, count, range.first, 0, first);
     };
     if (r.full > 0) draw(s.terrainSkirts ? fullSkirt : fullPlain, gridN, r.full, r.first);
@@ -798,18 +812,7 @@ void TerrainPass::selectForAtlas(uint32_t frameIndex, const TerrainAtlas& atlas,
         keys[i] = sel.full.empty() ? 0 : key;
     }
     atlasNodes                                    = int(used);
-    std::array<vk::DescriptorBufferInfo, 6> infos = {
-        vk::DescriptorBufferInfo(handle(f.uniforms), 0, sizeof(TerrainFrameUniforms)),
-        vk::DescriptorBufferInfo(handle(lastAtlas->atlasBuffer()), 0, VK_WHOLE_SIZE),
-        vk::DescriptorBufferInfo(handle(lastAtlas->pyramidBuffer()), 0, VK_WHOLE_SIZE),
-        vk::DescriptorBufferInfo(handle(lastAtlas->pageBuffer()), 0, VK_WHOLE_SIZE),
-        vk::DescriptorBufferInfo(handle(lastAtlas->maskBuffer()), 0, VK_WHOLE_SIZE),
-        vk::DescriptorBufferInfo(handle(f.atlasNodes), 0, VK_WHOLE_SIZE)};
-    std::vector<vk::WriteDescriptorSet> writes;
-    writes.emplace_back(f.atlasSet, 0, 0, 1, vk::DescriptorType::eUniformBuffer, nullptr, &infos[0]);
-    for (uint32_t b = 1; b <= 5; ++b)
-        writes.emplace_back(f.atlasSet, b, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &infos[b]);
-    base->device.updateDescriptorSets(writes, nullptr);
+    writeBuffers(base->device, frameLayout, f.atlasSet, terrainBuffers(f.uniforms, *lastAtlas, f.atlasNodes));
 }
 
 void TerrainPass::setAtlasNodeLimit(uint32_t limit)
@@ -823,10 +826,8 @@ void TerrainPass::createAtlasPipeline()
     PipelineInfo atlasInfo;
     atlasInfo.depthStencilState.depthCompareOp   = vk::CompareOp::eLessOrEqual;
     atlasInfo.depthStencilState.depthWriteEnable = VK_TRUE;
-    atlasPipeline.init(*base, 1);
+    atlasPipeline.init(*base);
     atlasPipeline.addDescriptorSetLayout(setLayout(), 0);
-    atlasPipeline.addPushConstantRange(
-        {vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, 0, sizeof(AtlasPush)});
     const std::string atlasDefines = "#define ATLAS_DEPTH\n";
     atlasPipeline.shaderPipeline.loadGLSL(
         base->device, {{"vulkan/scene/lighting/terrain_shadow.vert", vk::ShaderStageFlagBits::eVertex, atlasDefines},
@@ -834,6 +835,7 @@ void TerrainPass::createAtlasPipeline()
     RenderingFormats atlasFormats;
     atlasFormats.depth = vk::Format::eD16Unorm;
     atlasPipeline.create(atlasFormats, atlasInfo);
+    atlasPipeline.checkBlockSize("PushConstants", sizeof(AtlasPush));
     atlasPipelineCreated = true;
 }
 
@@ -854,26 +856,14 @@ void TerrainPass::renderAtlas(vk::CommandBuffer cmd, uint32_t frameIndex, size_t
     push.gridN    = gridN;
     push.pad[0] = push.pad[1] = push.pad[2] = 0;
     push.light                              = light;
-    atlasPipeline.pushConstant(cmd, vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, sizeof(push),
-                               &push);
+    atlasPipeline.pushConstant(cmd, push);
     const Range& range = s.terrainSkirts ? fullSkirt : fullPlain;
     cmd.drawIndexed(range.count, r.full, range.first, 0, r.first);
 }
 
 void TerrainPass::writeDescriptors(Frame& f, TerrainAtlas& atlas, uint32_t frameIndex)
 {
-    std::array<vk::DescriptorBufferInfo, 6> infos = {
-        vk::DescriptorBufferInfo(handle(f.uniforms), 0, sizeof(TerrainFrameUniforms)),
-        vk::DescriptorBufferInfo(handle(atlas.atlasBuffer()), 0, VK_WHOLE_SIZE),
-        vk::DescriptorBufferInfo(handle(atlas.pyramidBuffer()), 0, VK_WHOLE_SIZE),
-        vk::DescriptorBufferInfo(handle(atlas.pageBuffer()), 0, VK_WHOLE_SIZE),
-        vk::DescriptorBufferInfo(handle(atlas.maskBuffer()), 0, VK_WHOLE_SIZE),
-        vk::DescriptorBufferInfo(handle(atlas.nodeBuffer(frameIndex)), 0, VK_WHOLE_SIZE)};
-    std::vector<vk::WriteDescriptorSet> writes;
-    writes.emplace_back(f.set, 0, 0, 1, vk::DescriptorType::eUniformBuffer, nullptr, &infos[0]);
-    for (uint32_t b = 1; b <= 5; ++b)
-        writes.emplace_back(f.set, b, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &infos[b]);
-    base->device.updateDescriptorSets(writes, nullptr);
+    writeBuffers(base->device, frameLayout, f.set, terrainBuffers(f.uniforms, atlas, atlas.nodeBuffer(frameIndex)));
 }
 
 void TerrainPass::render(vk::CommandBuffer cmd, uint32_t frameIndex, Mode mode, const PrototypeSettings& s,
@@ -893,11 +883,10 @@ void TerrainPass::render(vk::CommandBuffer cmd, uint32_t frameIndex, Mode mode, 
     p.bindRawDescriptorSet(cmd, frames[frameIndex].set);
     p.bindRawDescriptorSet(cmd, lightingSet->set(frameIndex), 1);
     cmd.bindIndexBuffer(handle(indices), 0, vk::IndexType::eUint16);
-    const auto stages = vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment;
-    auto draw         = [&](const Range& r, int n, uint32_t count, uint32_t first)
+    auto draw = [&](const Range& r, int n, uint32_t count, uint32_t first)
     {
         DrawPush push{n, 0};
-        p.pushConstant(cmd, stages, sizeof(push), &push);
+        p.pushConstant(cmd, push);
         cmd.drawIndexed(r.count, count, r.first, 0, first);
     };
     if (terrain)
@@ -941,19 +930,9 @@ std::vector<vec4> TerrainPass::probeVertices(const std::vector<TerrainProbe>& pr
     // The last frame's set with the probes
     writeDescriptors(frames[lastFrame], *lastAtlas, lastFrame);
     {
-        std::array<vk::DescriptorBufferInfo, 7> infos = {
-            vk::DescriptorBufferInfo(handle(frames[lastFrame].uniforms), 0, sizeof(TerrainFrameUniforms)),
-            vk::DescriptorBufferInfo(handle(lastAtlas->atlasBuffer()), 0, VK_WHOLE_SIZE),
-            vk::DescriptorBufferInfo(handle(lastAtlas->pyramidBuffer()), 0, VK_WHOLE_SIZE),
-            vk::DescriptorBufferInfo(handle(lastAtlas->pageBuffer()), 0, VK_WHOLE_SIZE),
-            vk::DescriptorBufferInfo(handle(lastAtlas->maskBuffer()), 0, VK_WHOLE_SIZE),
-            vk::DescriptorBufferInfo(handle(lastAtlas->nodeBuffer(lastFrame)), 0, VK_WHOLE_SIZE),
-            vk::DescriptorBufferInfo(handle(buffer), 0, VK_WHOLE_SIZE)};
-        std::vector<vk::WriteDescriptorSet> writes;
-        writes.emplace_back(probeSet, 0, 0, 1, vk::DescriptorType::eUniformBuffer, nullptr, &infos[0]);
-        for (uint32_t b = 1; b <= 6; ++b)
-            writes.emplace_back(probeSet, b, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &infos[b]);
-        base->device.updateDescriptorSets(writes, nullptr);
+        auto buffers = terrainBuffers(frames[lastFrame].uniforms, *lastAtlas, lastAtlas->nodeBuffer(lastFrame));
+        buffers.push_back({"ProbeBuffer", vk::DescriptorBufferInfo(handle(buffer), 0, VK_WHOLE_SIZE)});
+        writeBuffers(base->device, frameLayout, probeSet, buffers);
     }
     auto& q               = base->mainQueue;
     vk::CommandBuffer cmd = q.commandPool.createAndBeginOneTimeBuffer();
@@ -961,7 +940,7 @@ std::vector<vec4> TerrainPass::probeVertices(const std::vector<TerrainProbe>& pr
     {
         probePipeline.bindRawDescriptorSet(cmd, probeSet);
         const uint32_t count = uint32_t(probes.size());
-        probePipeline.pushConstant(cmd, vk::ShaderStageFlagBits::eCompute, sizeof(count), &count);
+        probePipeline.pushConstant(cmd, count);
         cmd.dispatch((count + 63) / 64, 1, 1);
         vk::MemoryBarrier2 b(vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderStorageWrite,
                              vk::PipelineStageFlagBits2::eHost, vk::AccessFlagBits2::eHostRead);

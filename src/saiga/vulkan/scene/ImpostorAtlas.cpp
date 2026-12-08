@@ -8,6 +8,7 @@
 
 #include "saiga/core/util/assert.h"
 #include "saiga/vulkan/buffer/StagingBuffer.h"
+#include "saiga/vulkan/pipeline/ShaderLayout.h"
 
 #include <algorithm>
 #include <cstring>
@@ -38,11 +39,8 @@ constexpr auto kReaders = Stage::eVertexShader | Stage::eFragmentShader;
 
 DescriptorSetLayout ImpostorAtlas::layout()
 {
-    DescriptorSetLayout l;
-    const auto stages = vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment;
-    for (uint32_t b = 0; b < 3; ++b)
-        l.addBinding(b, vk::DescriptorSetLayoutBinding(b, vk::DescriptorType::eCombinedImageSampler, 1, stages));
-    return l;
+    return sharedDescriptorSetLayout("vulkan/scene/impostor.frag", 2,
+                                     vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment);
 }
 
 void ImpostorAtlas::init(VulkanBase& b, int layerSize, int layerCapacity)
@@ -226,10 +224,15 @@ vk::DescriptorSet ImpostorAtlas::set(uint32_t frameIndex)
     {
         std::array<vk::DescriptorImageInfo, 3> infos;
         std::array<vk::WriteDescriptorSet, 3> writes;
-        for (uint32_t b = 0; b < 3; ++b)
+        // The arrays in the order of their names
+        const char* names[3] = {"impostorAlbedo", "impostorNormalDepth", "impostorMaterial"};
+        for (uint32_t i = 0; i < 3; ++i)
         {
-            infos[b]  = arrays[b]->getDescriptorInfo(sampler);
-            writes[b] = vk::WriteDescriptorSet(f.set, b, 0, 1, vk::DescriptorType::eCombinedImageSampler, &infos[b]);
+            auto binding = ownLayout.indexOf(names[i]);
+            SAIGA_ASSERT(binding, std::string("ImpostorAtlas: the impostor shaders have no ") + names[i]);
+            infos[i] = arrays[i]->getDescriptorInfo(sampler);
+            writes[i] =
+                vk::WriteDescriptorSet(f.set, *binding, 0, 1, vk::DescriptorType::eCombinedImageSampler, &infos[i]);
         }
         base->device.updateDescriptorSets(writes, nullptr);
         f.written = version;

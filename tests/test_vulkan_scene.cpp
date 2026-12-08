@@ -115,9 +115,7 @@ void main()
     outColor = vec4(c, 1.0);
 }
 )";
-        pipeline.init(base, 0);
-        pipeline.addPushConstantRange(
-            {vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, 0, uint32_t(sizeof(Push))});
+        pipeline.init(base);
         ASSERT_TRUE(pipeline.shaderPipeline.loadGLSLStrings(
             base.device, {{vk::ShaderStageFlagBits::eVertex, vert}, {vk::ShaderStageFlagBits::eFragment, frag}}));
         PipelineInfo info;
@@ -138,8 +136,7 @@ void main()
             push.v[2 * i + 1] = 2.0f * p[i](1) / H - 1.0f;
         }
         if (!pipeline.bind(cmd)) return;
-        pipeline.pushConstant(cmd, vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, sizeof(Push),
-                              &push);
+        pipeline.pushConstant(cmd, push);
         cmd.draw(3, 1, 0, 0);
     }
     // A rectangle [x0, x1] x [y0, y1] (pixel coordinates)

@@ -52,7 +52,7 @@ void main()
         target.create(base(), 32, 32, params);
 
         Vulkan::Pipeline pipeline;
-        pipeline.init(base(), 0);
+        pipeline.init(base());
         EXPECT_TRUE(pipeline.shaderPipeline.loadGLSLStrings(
             base().device,
             {{vk::ShaderStageFlagBits::eVertex, triangle_vert}, {vk::ShaderStageFlagBits::eFragment, white_frag}}));
@@ -173,7 +173,7 @@ TEST_F(VulkanRenderTarget, DrawAndSample)
             target.begin(cmd);
             target.end(cmd);
         });
-    targetSet.assign(0, &target.colorTexture());
+    targetSet.assign("colorTexture", &target.colorTexture());
 
     auto frame = RenderFrame();
     ASSERT_EQ(frame.w, width);
@@ -220,7 +220,7 @@ void main()
 )";
 
     Vulkan::Pipeline pipeline;
-    pipeline.init(base(), 0);
+    pipeline.init(base());
     ASSERT_TRUE(pipeline.shaderPipeline.loadGLSLStrings(
         base().device,
         {{vk::ShaderStageFlagBits::eVertex, triangle_vert}, {vk::ShaderStageFlagBits::eFragment, frag}}));

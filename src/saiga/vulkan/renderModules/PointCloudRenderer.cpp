@@ -30,13 +30,15 @@ void PointCloudRenderer::destroy()
 }
 bool PointCloudRenderer::bind(vk::CommandBuffer cmd)
 {
-    cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipelineLayout, 0, descriptorSet, nullptr);
-    return Pipeline::bind(cmd);
+    // The pipeline first: binding it applies a shader reload, which may change the layout the set must have.
+    if (!Pipeline::bind(cmd)) return false;
+    bindDescriptorSet(cmd, descriptorSet);
+    return true;
 }
 
 void PointCloudRenderer::pushModel(VkCommandBuffer cmd, mat4 model)
 {
-    pushConstant(cmd, vk::ShaderStageFlagBits::eVertex, sizeof(mat4), model.data());
+    pushConstant(cmd, model);
 }
 
 
@@ -51,9 +53,7 @@ void PointCloudRenderer::updateUniformBuffers(vk::CommandBuffer cmd, mat4 view, 
 
 void PointCloudRenderer::init(VulkanBase& vulkanDevice, const RenderingFormats& formats, float pointSize)
 {
-    PipelineBase::init(vulkanDevice, 1);
-    addDescriptorSetLayout({{0, {7, vk::DescriptorType::eUniformBuffer, 1, vk::ShaderStageFlagBits::eVertex}}});
-    addPushConstantRange({vk::ShaderStageFlagBits::eVertex, 0, sizeof(mat4)});
+    PipelineBase::init(vulkanDevice);
     // Not std::to_string, which uses the C locale's decimal separator (e.g. "5,000000").
     std::ostringstream point_size_define;
     point_size_define.imbue(std::locale::classic());
@@ -73,18 +73,11 @@ void PointCloudRenderer::init(VulkanBase& vulkanDevice, const RenderingFormats& 
     info.inputAssemblyState.topology = vk::PrimitiveTopology::ePointList;
     info.addVertexInfo<VertexType>();
     create(formats, info);
-
-
+    checkBlockSize("ubo", sizeof(UBOVS));
 
     uniformBufferVS.init(vulkanDevice, &uboVS, sizeof(UBOVS));
-    descriptorSet                           = createDescriptorSet();
-    vk::DescriptorBufferInfo descriptorInfo = uniformBufferVS.getDescriptorInfo();
-    device.updateDescriptorSets(
-        {
-            vk::WriteDescriptorSet(descriptorSet, 7, 0, 1, vk::DescriptorType::eUniformBuffer, nullptr, &descriptorInfo,
-                                   nullptr),
-        },
-        nullptr);
+    descriptorSet = createDescriptorSet();
+    descriptorSet.assign("ubo", &uniformBufferVS);
 }
 
 

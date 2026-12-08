@@ -7,7 +7,6 @@
 #include "saiga/vulkan/scene/EnvironmentMap.h"
 
 #include "saiga/core/util/assert.h"
-#include "saiga/vulkan/pipeline/DescriptorSetLayout.h"
 #include "saiga/vulkan/scene/CloudLayer.h"
 #include "saiga/vulkan/scene/RenderSceneTypes.h"
 #include "saiga/vulkan/scene/SceneLightingSet.h"
@@ -121,48 +120,19 @@ void EnvironmentMap::init(VulkanBase& b, int resolution)
     sp.setAddressMode(vk::SamplerAddressMode::eClampToEdge);
     linear.create(b, sp);
 
-    const auto c = vk::ShaderStageFlagBits::eCompute;
+    auto create = [&](ComputePipeline& p, const char* shader, size_t pushSize)
     {
-        DescriptorSetLayout l;
-        l.addBinding(0, vk::DescriptorSetLayoutBinding(0, vk::DescriptorType::eStorageImage, 1, c));
-        l.addBinding(1, vk::DescriptorSetLayoutBinding(1, vk::DescriptorType::eCombinedImageSampler, 1, c));
-        prefilterPipeline.init(b, 1);
-        prefilterPipeline.addDescriptorSetLayout(l);
-        prefilterPipeline.addPushConstantRange({c, 0, uint32_t(sizeof(PrefilterPush))});
-        // The capture: also the cloud coverage (2) and the transmittance (3)
-        l.addBinding(2, vk::DescriptorSetLayoutBinding(2, vk::DescriptorType::eCombinedImageSampler, 1, c));
-        l.addBinding(3, vk::DescriptorSetLayoutBinding(3, vk::DescriptorType::eCombinedImageSampler, 1, c));
-        capturePipeline.init(b, 1);
-        capturePipeline.addDescriptorSetLayout(l);
-        capturePipeline.addPushConstantRange({c, 0, uint32_t(sizeof(CapturePush))});
-        capturePipeline.shaderPipeline.loadCompute(b.device, "vulkan/scene/lighting/env_capture.comp");
-        capturePipeline.create();
-        prefilterPipeline.shaderPipeline.loadCompute(b.device, "vulkan/scene/lighting/env_prefilter.comp");
-        prefilterPipeline.create();
-    }
-    {
-        DescriptorSetLayout l;
-        l.addBinding(0, vk::DescriptorSetLayoutBinding(0, vk::DescriptorType::eCombinedImageSampler, 1, c));
-        l.addBinding(1, vk::DescriptorSetLayoutBinding(1, vk::DescriptorType::eStorageBuffer, 1, c));
-        shPipeline.init(b, 1);
-        shPipeline.addDescriptorSetLayout(l);
-        shPipeline.addPushConstantRange({c, 0, sizeof(ShPush)});
-        shPipeline.shaderPipeline.loadCompute(b.device, "vulkan/scene/lighting/env_sh.comp");
-        shPipeline.create();
-    }
-    {
-        DescriptorSetLayout l;
-        l.addBinding(0, vk::DescriptorSetLayoutBinding(0, vk::DescriptorType::eStorageImage, 1, c));
-        l.addBinding(1, vk::DescriptorSetLayoutBinding(1, vk::DescriptorType::eCombinedImageSampler, 1, c));
-        l.addBinding(2, vk::DescriptorSetLayoutBinding(2, vk::DescriptorType::eStorageBuffer, 1, c));
-        debugPipeline.init(b, 1);
-        debugPipeline.addDescriptorSetLayout(l);
-        debugPipeline.addPushConstantRange({c, 0, sizeof(DebugPush)});
-        debugPipeline.shaderPipeline.loadCompute(b.device, "vulkan/scene/lighting/env_debug.comp");
-        debugPipeline.create();
-        for (auto& slot : debugSets)
-            for (auto& set : slot) set = debugPipeline.createRawDescriptorSet();
-    }
+        p.init(b);
+        p.shaderPipeline.loadCompute(b.device, shader);
+        p.create();
+        p.checkBlockSize("Push", pushSize);
+    };
+    create(capturePipeline, "vulkan/scene/lighting/env_capture.comp", sizeof(CapturePush));
+    create(prefilterPipeline, "vulkan/scene/lighting/env_prefilter.comp", sizeof(PrefilterPush));
+    create(shPipeline, "vulkan/scene/lighting/env_sh.comp", sizeof(ShPush));
+    create(debugPipeline, "vulkan/scene/lighting/env_debug.comp", sizeof(DebugPush));
+    for (auto& slot : debugSets)
+        for (auto& set : slot) set = debugPipeline.createRawDescriptorSet();
     for (Buffer& sh : shBuffers)
     {
         sh.createBuffer(b, kShBytes, vk::BufferUsageFlagBits::eStorageBuffer,
@@ -197,7 +167,8 @@ void EnvironmentMap::createImages(int resolution)
     images.reserve(2 * kMips + 2);
     std::array<vk::DescriptorBufferInfo, 2> buffers;
     images.emplace_back(nullptr, captureMip0, vk::ImageLayout::eGeneral);
-    writes.emplace_back(captureSet, 0, 0, 1, vk::DescriptorType::eStorageImage, &images.back());
+    writes.emplace_back(captureSet, capturePipeline.bindingOf("outCube"), 0, 1, vk::DescriptorType::eStorageImage,
+                        &images.back());
     for (int i = 0; i < 2; ++i)
     {
         for (int m = 0; m < kMips; ++m)
@@ -205,14 +176,17 @@ void EnvironmentMap::createImages(int resolution)
             vk::DescriptorSet& set = prefilterSets[size_t(i)][size_t(m)];
             set                    = prefilterPipeline.createRawDescriptorSet();
             images.emplace_back(nullptr, mipViews[size_t(i)][size_t(m)], vk::ImageLayout::eGeneral);
-            writes.emplace_back(set, 0, 0, 1, vk::DescriptorType::eStorageImage, &images.back());
-            writes.emplace_back(set, 1, 0, 1, vk::DescriptorType::eCombinedImageSampler, &src);
+            writes.emplace_back(set, prefilterPipeline.bindingOf("outCube"), 0, 1, vk::DescriptorType::eStorageImage,
+                                &images.back());
+            writes.emplace_back(set, prefilterPipeline.bindingOf("captureCube"), 0, 1,
+                                vk::DescriptorType::eCombinedImageSampler, &src);
         }
         shSets[size_t(i)]  = shPipeline.createRawDescriptorSet();
         buffers[size_t(i)] = vk::DescriptorBufferInfo(handle(shBuffers[size_t(i)]), 0, kShBytes);
-        writes.emplace_back(shSets[size_t(i)], 0, 0, 1, vk::DescriptorType::eCombinedImageSampler, &src);
-        writes.emplace_back(shSets[size_t(i)], 1, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr,
-                            &buffers[size_t(i)]);
+        writes.emplace_back(shSets[size_t(i)], shPipeline.bindingOf("captureCube"), 0, 1,
+                            vk::DescriptorType::eCombinedImageSampler, &src);
+        writes.emplace_back(shSets[size_t(i)], shPipeline.bindingOf("ShOut"), 0, 1, vk::DescriptorType::eStorageBuffer,
+                            nullptr, &buffers[size_t(i)]);
     }
     base->device.updateDescriptorSets(writes, nullptr);
 
@@ -347,9 +321,12 @@ void EnvironmentMap::recordCapture(vk::CommandBuffer cmd, const EnvironmentState
     {
         // The inputs are the same textures for the scene's life: written once (the set is not in use yet)
         std::array<vk::WriteDescriptorSet, 3> writes = {
-            vk::WriteDescriptorSet(captureSet, 1, 0, 1, vk::DescriptorType::eCombinedImageSampler, &in.skyView),
-            vk::WriteDescriptorSet(captureSet, 2, 0, 1, vk::DescriptorType::eCombinedImageSampler, &in.coverage),
-            vk::WriteDescriptorSet(captureSet, 3, 0, 1, vk::DescriptorType::eCombinedImageSampler, &in.transmittance)};
+            vk::WriteDescriptorSet(captureSet, capturePipeline.bindingOf("skyViewLut"), 0, 1,
+                                   vk::DescriptorType::eCombinedImageSampler, &in.skyView),
+            vk::WriteDescriptorSet(captureSet, capturePipeline.bindingOf("cloudCoverage"), 0, 1,
+                                   vk::DescriptorType::eCombinedImageSampler, &in.coverage),
+            vk::WriteDescriptorSet(captureSet, capturePipeline.bindingOf("transmittanceLut"), 0, 1,
+                                   vk::DescriptorType::eCombinedImageSampler, &in.transmittance)};
         base->device.updateDescriptorSets(writes, nullptr);
         skyViewWritten = true;
     }
@@ -373,7 +350,7 @@ void EnvironmentMap::recordCapture(vk::CommandBuffer cmd, const EnvironmentState
             for (int i = 0; i < 3; ++i) push.uniformSky[i] = (*captureOverride)(i);
         push.uniformSky[3] = captureOverride ? 1.0f : 0.0f;
         capturePipeline.bindRawDescriptorSet(cmd, captureSet);
-        capturePipeline.pushConstant(cmd, vk::ShaderStageFlagBits::eCompute, sizeof(push), &push);
+        capturePipeline.pushConstant(cmd, push);
         cmd.dispatch(uint32_t(size + 7) / 8, uint32_t(size + 7) / 8, 6);
     }
     // The box mips (the prefilter's filtered importance sampling and the SH source)
@@ -393,7 +370,7 @@ void EnvironmentMap::recordPrefilter(vk::CommandBuffer cmd, int mip)
     push.size[2] = mip;
     push.size[3] = kMips - 1;
     prefilterPipeline.bindRawDescriptorSet(cmd, prefilterSets[size_t(back)][size_t(mip)]);
-    prefilterPipeline.pushConstant(cmd, vk::ShaderStageFlagBits::eCompute, sizeof(push), &push);
+    prefilterPipeline.pushConstant(cmd, push);
     cmd.dispatch(uint32_t(n + 7) / 8, uint32_t(n + 7) / 8, 6);
 }
 
@@ -411,7 +388,7 @@ void EnvironmentMap::recordSh(vk::CommandBuffer cmd)
         push.size[0] = kShSize;
         push.size[1] = int32_t(std::lround(std::log2(double(size) / kShSize)));
         shPipeline.bindRawDescriptorSet(cmd, shSets[size_t(back)]);
-        shPipeline.pushConstant(cmd, vk::ShaderStageFlagBits::eCompute, sizeof(push), &push);
+        shPipeline.pushConstant(cmd, push);
         cmd.dispatch(1, 1, 1);
     }
     bufferBarrier(cmd, sh, Stage::eComputeShader, Access::eShaderStorageWrite,
@@ -439,16 +416,18 @@ Texture2D* EnvironmentMap::recordDebug(vk::CommandBuffer cmd, uint32_t frameInde
     vk::DescriptorImageInfo cube = frontCubeInfo();
     vk::DescriptorBufferInfo sh(frontSh(), 0, kShBytes);
     std::array<vk::WriteDescriptorSet, 3> writes = {
-        vk::WriteDescriptorSet(set, 0, 0, 1, vk::DescriptorType::eStorageImage, &dst),
-        vk::WriteDescriptorSet(set, 1, 0, 1, vk::DescriptorType::eCombinedImageSampler, &cube),
-        vk::WriteDescriptorSet(set, 2, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &sh)};
+        vk::WriteDescriptorSet(set, debugPipeline.bindingOf("outImage"), 0, 1, vk::DescriptorType::eStorageImage, &dst),
+        vk::WriteDescriptorSet(set, debugPipeline.bindingOf("cube"), 0, 1, vk::DescriptorType::eCombinedImageSampler,
+                               &cube),
+        vk::WriteDescriptorSet(set, debugPipeline.bindingOf("ShIn"), 0, 1, vk::DescriptorType::eStorageBuffer, nullptr,
+                               &sh)};
     base->device.updateDescriptorSets(writes, nullptr);
     t.transitionImageLayout(cmd, vk::ImageLayout::eGeneral);
     if (debugPipeline.bind(cmd))
     {
         DebugPush push{{int32_t(w), int32_t(h), mode, mip}};
         debugPipeline.bindRawDescriptorSet(cmd, set);
-        debugPipeline.pushConstant(cmd, vk::ShaderStageFlagBits::eCompute, sizeof(push), &push);
+        debugPipeline.pushConstant(cmd, push);
         cmd.dispatch((w + 7) / 8, (h + 7) / 8, 1);
     }
     t.transitionImageLayout(cmd, vk::ImageLayout::eShaderReadOnlyOptimal);

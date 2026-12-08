@@ -176,7 +176,8 @@ bool PipelineBase::updateLayouts(const ShaderPipelineBase& shaders, bool reloadi
     {
         auto& layout                                 = descriptorSetLayouts[set];
         const std::map<std::string, uint32_t> before = layout.getNames();
-        layout.clearNames();
+        // A given set keeps the names it came with (e.g. of all shaders that use a shared set)
+        if (layoutFromShaders && !givenSets[set]) layout.clearNames();
         for (const auto& res : merged.resources)
         {
             if (res.set != set) continue;
@@ -218,6 +219,13 @@ void PipelineBase::applyReload(const ShaderPipelineBase& shaders,
     if (changed) createPipelineLayout();
     // The old pipeline is destroyed when the frames in flight are done with it.
     replacePipeline(make(pipelineLayout));
+}
+
+uint32_t PipelineBase::bindingOf(const std::string& name) const
+{
+    const ShaderResource* res = shaderReflection.resource(name);
+    SAIGA_ASSERT(res, "PipelineBase::bindingOf: the shaders have no resource '" + name + "'");
+    return res->binding;
 }
 
 bool PipelineBase::blockSizeMatches(const std::string& name, size_t bytes, std::string* error) const

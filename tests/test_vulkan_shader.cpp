@@ -202,7 +202,7 @@ void main()
     EXPECT_FALSE(kill);
 
     Vulkan::Pipeline pipeline;
-    pipeline.init(base(), 0);
+    pipeline.init(base());
     ASSERT_TRUE(pipeline.shaderPipeline.loadGLSLStrings(
         base().device, {{vk::ShaderStageFlagBits::eVertex, vert}, {vk::ShaderStageFlagBits::eFragment, frag}}));
     Vulkan::PipelineInfo info;
@@ -256,16 +256,11 @@ void main()
     storageBuffer.upload(data.data(), size);
 
     Vulkan::ComputePipeline pipeline;
-    pipeline.init(base(), 1);
-    pipeline.addDescriptorSetLayout(
-        {{0, {0, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eCompute}}});
+    pipeline.init(base());
     ASSERT_TRUE(pipeline.shaderPipeline.loadGLSLStrings(base().device, {{vk::ShaderStageFlagBits::eCompute, comp}}));
     pipeline.create();
-    auto set        = pipeline.createDescriptorSet();
-    auto bufferInfo = storageBuffer.createInfo();
-    base().device.updateDescriptorSets(
-        {vk::WriteDescriptorSet(set, 0, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &bufferInfo, nullptr)},
-        nullptr);
+    auto set = pipeline.createDescriptorSet();
+    set.assign("Numbers", &storageBuffer);
 
     bool bound = false;
     Submit(

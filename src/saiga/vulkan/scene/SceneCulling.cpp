@@ -7,6 +7,7 @@
 #include "saiga/vulkan/scene/SceneCulling.h"
 
 #include "saiga/vulkan/Renderer.h"
+#include "saiga/vulkan/pipeline/ShaderLayout.h"
 #include "saiga/vulkan/scene/ImpostorAtlas.h"
 #include "saiga/vulkan/scene/InstanceBuffer.h"
 #include "saiga/vulkan/scene/MeshPool.h"
@@ -34,35 +35,6 @@ constexpr uint32_t workChunkSize = 256;
 constexpr uint32_t dynamicChunk  = 0xFFFFFFFFu;
 constexpr uint32_t commandStride = sizeof(vk::DrawIndexedIndirectCommand);
 
-// The bindings of the scene's descriptor set (shader/vulkan/scene/instance_common.glsl)
-enum Binding : uint32_t
-{
-    bChunks = 0,
-    bInstances,
-    bDynamics,
-    bMeshes,
-    bOffsets,
-    bCounts,
-    bScratch,
-    bCommands,
-    bBucketLods,
-    bStatistics,
-    bCompacted,
-    bMaterials,
-    bPalette,
-    // S36a2: the frame's views (uniform) and the work chunks' scratch bases
-    bViews,
-    bScratchBases,
-    // S27a: the far rules (uniform)
-    bFarFrame,
-    bindingCount
-};
-// The storage buffers of the layout (every binding but the views and the far rules)
-constexpr uint32_t storageBindingCount = bindingCount - 2;
-vk::DescriptorType bindingType(uint32_t b)
-{
-    return b == bViews || b == bFarFrame ? vk::DescriptorType::eUniformBuffer : vk::DescriptorType::eStorageBuffer;
-}
 // shader/vulkan/scene/instance_common.glsl: FarFrame (std140)
 struct GpuFarFrame
 {
@@ -134,14 +106,25 @@ struct GpuStatistics
 static_assert(sizeof(GpuStatistics) == 48 + maxTrackedMeshes * 24 + kMaxCullViews * 8,
               "Statistics of bucket_scan.comp");
 
+// The scene's set 0: the union of what the culling and draw shaders declare
 DescriptorSetLayout sceneLayout()
 {
-    DescriptorSetLayout layout;
-    const auto stages =
+    const vk::ShaderStageFlags stages =
         vk::ShaderStageFlagBits::eCompute | vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment;
-    for (uint32_t b = 0; b < bindingCount; ++b)
-        layout.addBinding(b, vk::DescriptorSetLayoutBinding(b, bindingType(b), 1, stages));
-    return layout;
+    return sharedDescriptorSetLayout({{"vulkan/scene/instance_count.comp", stages},
+                                      {"vulkan/scene/bucket_scan.comp", stages},
+                                      {"vulkan/scene/instance_write.comp", stages},
+                                      {"vulkan/scene/instance.vert", stages},
+                                      {"vulkan/scene/flat.frag", stages}},
+                                     0);
+}
+
+uint32_t storageBufferCount(const DescriptorSetLayout& layout)
+{
+    uint32_t n = 0;
+    for (auto& [index, b] : layout.getBindings())
+        if (b.descriptorType == vk::DescriptorType::eStorageBuffer) n += b.descriptorCount;
+    return n;
 }
 
 // The planes of the main camera as a view's eight (CullPlanes: the last three always pass)
@@ -213,7 +196,7 @@ void SceneCulling::init(VulkanBase& b, const RenderingFormats& formats, const Re
     const auto limits = base->physicalDevice.getProperties().limits;
     // The scene layout's storage buffers are visible to every scene stage (Vulkan's minimum per stage is only 4), and
     // the lighting set's (S36) to the draws' stages
-    const uint32_t storagePerStage = storageBindingCount + SceneLightingSet::kStorageBuffers;
+    const uint32_t storagePerStage = storageBufferCount(sceneLayout()) + storageBufferCount(SceneLightingSet::layout());
     if (limits.maxPerStageDescriptorStorageBuffers < storagePerStage ||
         limits.maxDescriptorSetStorageBuffers < storagePerStage)
         SAIGA_EXIT_ERROR("RenderScene: " + std::to_string(storagePerStage) +
@@ -242,11 +225,11 @@ void SceneCulling::init(VulkanBase& b, const RenderingFormats& formats, const Re
 
     auto initCompute = [&](ComputePipeline& p, const char* shader, uint32_t pushSize)
     {
-        p.init(*base, 1);
-        p.addDescriptorSetLayout(sceneLayout());
-        p.addPushConstantRange({vk::ShaderStageFlagBits::eCompute, 0, pushSize});
+        p.init(*base);
+        p.addDescriptorSetLayout(sceneLayout(), 0);
         p.shaderPipeline.loadCompute(base->device, shader);
         p.create();
+        p.checkBlockSize("Push", pushSize);
     };
     initCompute(countPipeline, "vulkan/scene/instance_count.comp", sizeof(CountPush));
     initCompute(scanPipeline, "vulkan/scene/bucket_scan.comp", sizeof(ScanPush));
@@ -290,11 +273,9 @@ void SceneCulling::createDrawPipeline(DrawVariant v, int index, Pipeline& p)
                                {1, 0, vk::Format::eR32Uint, uint32_t(offsetof(MeshVertex, normal))},
                                {2, 0, vk::Format::eR32Uint, uint32_t(offsetof(MeshVertex, color))},
                                {3, 0, vk::Format::eR32G32Sfloat, uint32_t(offsetof(MeshVertex, uv))}});
-        p.init(*base, 2);
+        p.init(*base);
         p.addDescriptorSetLayout(sceneLayout(), 0);
         p.addDescriptorSetLayout(SceneLightingSet::layout(), 1);
-        p.addPushConstantRange(
-            {vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, 0, sizeof(DrawPush)});
         std::vector<std::tuple<std::string, vk::ShaderStageFlagBits, std::string>> modules = {
             {shaders[0], vk::ShaderStageFlagBits::eVertex, ""}};
         if (shaders.size() > 1) modules.emplace_back(shaders[1], vk::ShaderStageFlagBits::eFragment, "");
@@ -314,12 +295,10 @@ void SceneCulling::createDrawPipeline(DrawVariant v, int index, Pipeline& p)
         info.multisampleState.alphaToCoverageEnable = VK_TRUE;
         info.addVertexBinding(0, sizeof(MeshVertex), vk::VertexInputRate::eVertex,
                               {{0, 0, vk::Format::eR32G32B32Sfloat, uint32_t(offsetof(MeshVertex, position))}});
-        p.init(*base, 3);
+        p.init(*base);
         p.addDescriptorSetLayout(sceneLayout(), 0);
         p.addDescriptorSetLayout(SceneLightingSet::layout(), 1);
         p.addDescriptorSetLayout(ImpostorAtlas::layout(), 2);
-        p.addPushConstantRange(
-            {vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, 0, sizeof(DrawPush)});
         p.shaderPipeline.loadGLSL(base->device,
                                   {{"vulkan/scene/impostor.vert", vk::ShaderStageFlagBits::eVertex, ""},
                                    {"vulkan/scene/impostor.frag", vk::ShaderStageFlagBits::eFragment, ""}});
@@ -362,6 +341,7 @@ void SceneCulling::createDrawPipeline(DrawVariant v, int index, Pipeline& p)
         info                                  = initDraw({"vulkan/scene/instance.vert"}, info);
         p.create(depthOnly, info);
     }
+    p.checkBlockSize("Push", sizeof(DrawPush));
 }
 
 void SceneCulling::destroy()
@@ -673,27 +653,38 @@ void SceneCulling::recordTransfer(vk::CommandBuffer cmd, uint32_t frameIndex, Me
 void SceneCulling::writeDescriptors(Frame& f, MeshPool& meshes, InstanceBuffer& instances)
 {
     // The frame slot's set is not used by a frame in flight
-    std::array<vk::DescriptorBufferInfo, bindingCount> infos;
-    infos[bViews]        = vk::DescriptorBufferInfo(handle(f.views), 0, sizeof(GpuCullView) * kMaxCullViews);
-    infos[bScratchBases] = vk::DescriptorBufferInfo(handle(f.scratchBases), 0, VK_WHOLE_SIZE);
-    infos[bFarFrame]     = vk::DescriptorBufferInfo(handle(f.farFrame), 0, sizeof(GpuFarFrame));
-    infos[bChunks]       = vk::DescriptorBufferInfo(handle(f.chunks), 0, VK_WHOLE_SIZE);
-    infos[bInstances]    = vk::DescriptorBufferInfo(handle(instances.instanceBuffer()), 0, VK_WHOLE_SIZE);
-    infos[bDynamics]     = vk::DescriptorBufferInfo(handle(f.dynamics), 0, VK_WHOLE_SIZE);
-    infos[bMeshes]       = vk::DescriptorBufferInfo(handle(meshes.meshRecordBuffer()), 0, VK_WHOLE_SIZE);
-    infos[bOffsets]      = vk::DescriptorBufferInfo(handle(f.offsets), 0, VK_WHOLE_SIZE);
-    infos[bCounts]       = vk::DescriptorBufferInfo(handle(counts), 0, VK_WHOLE_SIZE);
-    infos[bScratch]      = vk::DescriptorBufferInfo(handle(scratch), 0, VK_WHOLE_SIZE);
-    infos[bCommands]     = vk::DescriptorBufferInfo(handle(commands), 0, VK_WHOLE_SIZE);
-    infos[bBucketLods]   = vk::DescriptorBufferInfo(handle(bucketLods), 0, VK_WHOLE_SIZE);
-    infos[bStatistics]   = vk::DescriptorBufferInfo(handle(f.stats), 0, sizeof(GpuStatistics));
-    infos[bCompacted]    = vk::DescriptorBufferInfo(handle(compacted), 0, VK_WHOLE_SIZE);
-    infos[bMaterials]    = vk::DescriptorBufferInfo(handle(meshes.materialBuffer()), 0, VK_WHOLE_SIZE);
-    // The fragment shader clamps the palette index to the range's length
-    infos[bPalette] = vk::DescriptorBufferInfo(handle(meshes.paletteBuffer()), 0, meshes.paletteCount() * 8);
-    std::array<vk::WriteDescriptorSet, bindingCount> writes;
-    for (uint32_t b = 0; b < bindingCount; ++b)
-        writes[b] = vk::WriteDescriptorSet(f.set, b, 0, 1, bindingType(b), nullptr, &infos[b]);
+    using Info = vk::DescriptorBufferInfo;
+    // By the names of the blocks in the shaders
+    const std::pair<const char*, Info> buffers[] = {
+        {"CullViews", Info(handle(f.views), 0, sizeof(GpuCullView) * kMaxCullViews)},
+        {"ScratchBases", Info(handle(f.scratchBases), 0, VK_WHOLE_SIZE)},
+        {"FarFrame", Info(handle(f.farFrame), 0, sizeof(GpuFarFrame))},
+        {"WorkChunks", Info(handle(f.chunks), 0, VK_WHOLE_SIZE)},
+        {"Instances", Info(handle(instances.instanceBuffer()), 0, VK_WHOLE_SIZE)},
+        {"Dynamics", Info(handle(f.dynamics), 0, VK_WHOLE_SIZE)},
+        {"Meshes", Info(handle(meshes.meshRecordBuffer()), 0, VK_WHOLE_SIZE)},
+        {"Offsets", Info(handle(f.offsets), 0, VK_WHOLE_SIZE)},
+        {"Counts", Info(handle(counts), 0, VK_WHOLE_SIZE)},
+        {"Scratch", Info(handle(scratch), 0, VK_WHOLE_SIZE)},
+        {"Commands", Info(handle(commands), 0, VK_WHOLE_SIZE)},
+        {"BucketLods", Info(handle(bucketLods), 0, VK_WHOLE_SIZE)},
+        {"Statistics", Info(handle(f.stats), 0, sizeof(GpuStatistics))},
+        {"Compacted", Info(handle(compacted), 0, VK_WHOLE_SIZE)},
+        {"Materials", Info(handle(meshes.materialBuffer()), 0, VK_WHOLE_SIZE)},
+        // The fragment shader clamps the palette index to the range's length
+        {"Palette", Info(handle(meshes.paletteBuffer()), 0, meshes.paletteCount() * 8)},
+    };
+    const DescriptorSetLayout& layout = countPipeline.descriptorSetLayout(0);
+    std::vector<vk::WriteDescriptorSet> writes;
+    for (const auto& [name, info] : buffers)
+    {
+        auto index = layout.indexOf(name);
+        SAIGA_ASSERT(index, std::string("SceneCulling: the scene shaders have no ") + name);
+        const auto& b = layout.getBindingForIndex(*index);
+        writes.emplace_back(f.set, b.binding, 0, 1, b.descriptorType, nullptr, &info);
+    }
+    SAIGA_ASSERT(writes.size() == layout.getBindings().size(),
+                 "SceneCulling: a binding of the scene set is not written");
     base->device.updateDescriptorSets(writes, nullptr);
 }
 
@@ -720,7 +711,7 @@ void SceneCulling::recordCull(vk::CommandBuffer cmd, uint32_t frameIndex, MeshPo
         push.chunkCount     = f.chunkCount;
         push.farCounts      = bucketCount * f.viewCount;
         countPipeline.bindRawDescriptorSet(cmd, f.set);
-        countPipeline.pushConstant(cmd, vk::ShaderStageFlagBits::eCompute, sizeof(push), &push);
+        countPipeline.pushConstant(cmd, push);
         dispatchChunks(cmd, f.chunkCount);
     }
     memoryBarrier(cmd, Stage::eComputeShader, Access::eShaderStorageWrite, Stage::eComputeShader,
@@ -731,7 +722,7 @@ void SceneCulling::recordCull(vk::CommandBuffer cmd, uint32_t frameIndex, MeshPo
     {
         ScanPush push{bucketCount * f.viewCount, meshes.meshTableSize(), bucketCount, 0};
         scanPipeline.bindRawDescriptorSet(cmd, f.set);
-        scanPipeline.pushConstant(cmd, vk::ShaderStageFlagBits::eCompute, sizeof(push), &push);
+        scanPipeline.pushConstant(cmd, push);
         cmd.dispatch(1, 1, 1);
     }
     memoryBarrier(cmd, Stage::eComputeShader, Access::eShaderStorageWrite, Stage::eComputeShader,
@@ -742,7 +733,7 @@ void SceneCulling::recordCull(vk::CommandBuffer cmd, uint32_t frameIndex, MeshPo
     {
         WritePush push{f.chunkCount};
         writePipeline.bindRawDescriptorSet(cmd, f.set);
-        writePipeline.pushConstant(cmd, vk::ShaderStageFlagBits::eCompute, sizeof(push), &push);
+        writePipeline.pushConstant(cmd, push);
         dispatchChunks(cmd, f.chunkCount);
     }
     // The draws read the commands and the compacted entries; the host reads the statistics after the frame
@@ -771,7 +762,7 @@ uint32_t SceneCulling::drawClass(vk::CommandBuffer cmd, uint32_t frameIndex, int
         vk::DescriptorSet atlasSet = impostorAtlas->set(frameIndex);
         p.bindRawDescriptorSet(cmd, atlasSet, 2);
     }
-    p.pushConstant(cmd, vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, sizeof(push), &push);
+    p.pushConstant(cmd, push);
     return drawRange(cmd, frameIndex, klass, 0);
 }
 

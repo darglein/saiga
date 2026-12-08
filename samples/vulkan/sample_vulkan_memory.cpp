@@ -131,7 +131,7 @@ void VulkanExample::allocateTextures()
         alloc.texture->fromImage(renderer->base(), images[random() % images.size()]);
         alloc.texture->mark_dynamic();
         alloc.descriptor = textureDisplay.createDynamicDescriptorSet();
-        alloc.descriptor.assign(0, alloc.texture.get());
+        alloc.descriptor.assign("colorTexture", alloc.texture.get());
         textures.push_back(std::move(alloc));
     }
 }

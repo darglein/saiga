@@ -74,7 +74,10 @@ src/
                         hand for SPIR-V without names are not checked). A reload that changes the layout rebuilds it; a
                         DescriptorSet is allocated again when it is bound or assigned next (DescriptorSet::refresh). A
                         reload that would change a set with raw descriptor sets (createRawDescriptorSet) or doesn't fit
-                        a given layout keeps the previous pipeline
+                        a given layout keeps the previous pipeline. Shared sets (SceneLightingSet, SceneCulling,
+                        TerrainPass, ImpostorAtlas) come from sharedDescriptorSetLayout(file(s), set, stages), e.g. from
+                        a file that only declares the set (shader/vulkan/scene/lighting/lighting_set.frag); no binding
+                        number is written in C++
                         memory/: VulkanMemory allocates every buffer/image with VMA (submodules/VulkanMemoryAllocator,
                         own vk::Buffer per allocation, offset 0); mark_dynamic() moves a resource into VMA pools that
                         VMA's defragmentation compacts (full_defrag(), or incremental passes in update() per frame);

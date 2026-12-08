@@ -83,30 +83,28 @@ void GrassPass::init(VulkanBase& b, const RenderingFormats& formats, SceneLighti
 void GrassPass::createPipeline()
 {
     // On the first frame with grass (S36 review round 2, finding 4a: a scene without grass compiles none)
-    pipeline.init(*base, 2);
+    pipeline.init(*base);
     pipeline.addDescriptorSetLayout(TerrainPass::setLayout(), 0);
     pipeline.addDescriptorSetLayout(SceneLightingSet::layout(), 1);
-    pipeline.addPushConstantRange(
-        {vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, 0, sizeof(BlockDraw)});
     // S36b: without the local lights' code (LIGHTING_NO_LOCAL_LIGHTS: the frames without local lights; the blades'
     // overdraw pays for the code's registers otherwise); the variant with them on first use
     pipeline.shaderPipeline.loadGLSL(base->device, {{"vulkan/scene/grass.vert", vk::ShaderStageFlagBits::eVertex, ""},
                                                     {"vulkan/scene/grass.frag", vk::ShaderStageFlagBits::eFragment,
                                                      "#define LIGHTING_NO_LOCAL_LIGHTS\n"}});
     pipeline.create(sceneFormats, pipelineInfo);
+    pipeline.checkBlockSize("PushConstants", sizeof(BlockDraw));
     pipelineCreated = true;
     creations++;
 }
 
 void GrassPass::createLightsPipeline()
 {
-    lightsPipeline.init(*base, 2);
+    lightsPipeline.init(*base);
     lightsPipeline.addDescriptorSetLayout(TerrainPass::setLayout(), 0);
     lightsPipeline.addDescriptorSetLayout(SceneLightingSet::layout(), 1);
-    lightsPipeline.addPushConstantRange(
-        {vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, 0, sizeof(BlockDraw)});
     lightsPipeline.shaderPipeline.load(base->device, {"vulkan/scene/grass.vert", "vulkan/scene/grass.frag"});
     lightsPipeline.create(sceneFormats, pipelineInfo);
+    lightsPipeline.checkBlockSize("PushConstants", sizeof(BlockDraw));
     lightsCreated = true;
     creations++;
 }
@@ -200,10 +198,9 @@ void GrassPass::render(vk::CommandBuffer cmd, uint32_t frameIndex, const Terrain
     pipeline.bindRawDescriptorSet(cmd, lightingSet->set(frameIndex), 1);
     cmd.bindVertexBuffers(0, handle(vertices), vk::DeviceSize(0));
     cmd.bindIndexBuffer(handle(indices), 0, vk::IndexType::eUint32);
-    const auto stages = vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment;
     for (const BlockDraw& d : draws)
     {
-        pipeline.pushConstant(cmd, stages, sizeof(d), &d);
+        pipeline.pushConstant(cmd, d);
         cmd.drawIndexed(indexCount, uint32_t((d.cells / 16) * (d.cells / 16)), 0, 0, 0);
     }
 }

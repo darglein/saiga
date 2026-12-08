@@ -6,13 +6,13 @@
 
 #include "saiga/vulkan/scene/Atmosphere.h"
 
-#include "saiga/vulkan/pipeline/DescriptorSetLayout.h"
 #include "saiga/vulkan/scene/RenderSceneTypes.h"
 #include "saiga/vulkan/scene/SceneLightingSet.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <vector>
 
 namespace Saiga
 {
@@ -78,19 +78,12 @@ void Atmosphere::init(VulkanBase& b)
     sp.addressU = vk::SamplerAddressMode::eRepeat;
     skyViewSampler.create(b, sp);
 
-    // One layout for the three passes: 0 the output image, 1 the transmittance, 2 the multiple scattering
-    DescriptorSetLayout layout;
-    const auto c = vk::ShaderStageFlagBits::eCompute;
-    layout.addBinding(0, vk::DescriptorSetLayoutBinding(0, vk::DescriptorType::eStorageImage, 1, c));
-    layout.addBinding(1, vk::DescriptorSetLayoutBinding(1, vk::DescriptorType::eCombinedImageSampler, 1, c));
-    layout.addBinding(2, vk::DescriptorSetLayoutBinding(2, vk::DescriptorType::eCombinedImageSampler, 1, c));
     auto create = [&](ComputePipeline& p, const char* shader)
     {
-        p.init(b, 1);
-        p.addDescriptorSetLayout(layout);
-        p.addPushConstantRange({c, 0, sizeof(AtmospherePush)});
+        p.init(b);
         p.shaderPipeline.loadCompute(b.device, shader);
         p.create();
+        p.checkBlockSize("Push", sizeof(AtmospherePush));
     };
     create(transmittancePipeline, "vulkan/scene/lighting/atmosphere_transmittance.comp");
     create(multiScatteringPipeline, "vulkan/scene/lighting/atmosphere_multiscatter.comp");
@@ -98,20 +91,26 @@ void Atmosphere::init(VulkanBase& b)
     transmittanceSet   = transmittancePipeline.createRawDescriptorSet();
     multiScatteringSet = multiScatteringPipeline.createRawDescriptorSet();
     skyViewSet         = skyViewPipeline.createRawDescriptorSet();
-    auto write         = [&](vk::DescriptorSet set, Texture2D& out)
+    // The output image, and the LUTs of the earlier passes that the pass reads
+    auto write = [&](ComputePipeline& p, vk::DescriptorSet set, Texture2D& out)
     {
         vk::DescriptorImageInfo dst(nullptr, out.view(), vk::ImageLayout::eGeneral);
         vk::DescriptorImageInfo t(linearClamp, transmittanceLut.view(), vk::ImageLayout::eShaderReadOnlyOptimal);
         vk::DescriptorImageInfo m(linearClamp, multiScatteringLut.view(), vk::ImageLayout::eShaderReadOnlyOptimal);
-        std::array<vk::WriteDescriptorSet, 3> writes = {
-            vk::WriteDescriptorSet(set, 0, 0, 1, vk::DescriptorType::eStorageImage, &dst),
-            vk::WriteDescriptorSet(set, 1, 0, 1, vk::DescriptorType::eCombinedImageSampler, &t),
-            vk::WriteDescriptorSet(set, 2, 0, 1, vk::DescriptorType::eCombinedImageSampler, &m)};
+        std::vector<vk::WriteDescriptorSet> writes = {
+            vk::WriteDescriptorSet(set, p.bindingOf("outImage"), 0, 1, vk::DescriptorType::eStorageImage, &dst)};
+        const ShaderReflection& r = p.reflection();
+        if (r.resource("transmittanceLut"))
+            writes.emplace_back(set, p.bindingOf("transmittanceLut"), 0, 1, vk::DescriptorType::eCombinedImageSampler,
+                                &t);
+        if (r.resource("multiScatteringLut"))
+            writes.emplace_back(set, p.bindingOf("multiScatteringLut"), 0, 1, vk::DescriptorType::eCombinedImageSampler,
+                                &m);
         b.device.updateDescriptorSets(writes, nullptr);
     };
-    write(transmittanceSet, transmittanceLut);
-    write(multiScatteringSet, multiScatteringLut);
-    write(skyViewSet, skyViewLut);
+    write(transmittancePipeline, transmittanceSet, transmittanceLut);
+    write(multiScatteringPipeline, multiScatteringSet, multiScatteringLut);
+    write(skyViewPipeline, skyViewSet, skyViewLut);
 
     // The LUTs are sampled before their first computation (the lighting set binds them): cleared, read only
     auto& q               = b.mainQueue;
@@ -226,7 +225,7 @@ void Atmosphere::record(vk::CommandBuffer cmd, const EnvironmentState& e, float 
         if (ok)
         {
             p.bindRawDescriptorSet(cmd, set);
-            p.pushConstant(cmd, vk::ShaderStageFlagBits::eCompute, sizeof(push), &push);
+            p.pushConstant(cmd, push);
             cmd.dispatch((out.width + 7) / 8, (out.height + 7) / 8, 1);
         }
         endWrite(cmd, out);

@@ -81,7 +81,7 @@ void main()
         params.depthFormat = vk::Format::eUndefined;
         target.create(base(), size, size, params);
 
-        pipeline.init(base(), 0);
+        pipeline.init(base());
         ASSERT_TRUE(pipeline.shaderPipeline.loadGLSLStrings(
             base().device, {{vk::ShaderStageFlagBits::eVertex, vert}, {vk::ShaderStageFlagBits::eFragment, frag}}));
 

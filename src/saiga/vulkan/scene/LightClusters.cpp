@@ -6,8 +6,6 @@
 
 #include "saiga/vulkan/scene/LightClusters.h"
 
-#include "saiga/vulkan/pipeline/DescriptorSetLayout.h"
-
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -123,40 +121,20 @@ void LightClusters::createPipelines()
 {
     if (pipelinesCreated) return;
     pipelinesCreated = true;
-    const auto c     = vk::ShaderStageFlagBits::eCompute;
+    auto create      = [&](ComputePipeline& p, const char* shader, const char* injection, size_t pushSize)
     {
-        DescriptorSetLayout l;
-        l.addBinding(0, vk::DescriptorSetLayoutBinding(0, vk::DescriptorType::eStorageBuffer, 1, c));
-        boundsPipeline.init(*base, 1);
-        boundsPipeline.addDescriptorSetLayout(l);
-        boundsPipeline.addPushConstantRange({c, 0, sizeof(BoundsPush)});
-        boundsPipeline.shaderPipeline.loadCompute(base->device, "vulkan/scene/lighting/light_cluster_bounds.comp");
-        boundsPipeline.create();
-        for (auto& s : boundsSets) s = boundsPipeline.createRawDescriptorSet();
-    }
-    {
-        DescriptorSetLayout l;
-        for (uint32_t i = 0; i < 5; ++i)
-            l.addBinding(i, vk::DescriptorSetLayoutBinding(i, vk::DescriptorType::eStorageBuffer, 1, c));
-        clusterPipeline.init(*base, 1);
-        clusterPipeline.addDescriptorSetLayout(l);
-        clusterPipeline.addPushConstantRange({c, 0, sizeof(ClusterPush)});
-        clusterPipeline.shaderPipeline.loadCompute(base->device, "vulkan/scene/lighting/light_cluster.comp");
-        clusterPipeline.create();
-        for (auto& s : clusterSets) s = clusterPipeline.createRawDescriptorSet();
-    }
-    {
-        DescriptorSetLayout l;
-        l.addBinding(0, vk::DescriptorSetLayoutBinding(0, vk::DescriptorType::eStorageBuffer, 1, c));
-        l.addBinding(1, vk::DescriptorSetLayoutBinding(1, vk::DescriptorType::eStorageImage, 1, c));
-        debugPipeline.init(*base, 1);
-        debugPipeline.addDescriptorSetLayout(l);
-        debugPipeline.addPushConstantRange({c, 0, sizeof(DebugPush)});
-        debugPipeline.shaderPipeline.loadCompute(base->device, "vulkan/scene/lighting/light_cluster.comp",
-                                                 "#define CLUSTER_DEBUG_IMAGE\n");
-        debugPipeline.create();
-        for (auto& s : debugSets) s = debugPipeline.createRawDescriptorSet();
-    }
+        p.init(*base);
+        p.shaderPipeline.loadCompute(base->device, shader, injection);
+        p.create();
+        p.checkBlockSize("Push", pushSize);
+    };
+    create(boundsPipeline, "vulkan/scene/lighting/light_cluster_bounds.comp", "", sizeof(BoundsPush));
+    create(clusterPipeline, "vulkan/scene/lighting/light_cluster.comp", "", sizeof(ClusterPush));
+    create(debugPipeline, "vulkan/scene/lighting/light_cluster.comp", "#define CLUSTER_DEBUG_IMAGE\n",
+           sizeof(DebugPush));
+    for (auto& s : boundsSets) s = boundsPipeline.createRawDescriptorSet();
+    for (auto& s : clusterSets) s = clusterPipeline.createRawDescriptorSet();
+    for (auto& s : debugSets) s = debugPipeline.createRawDescriptorSet();
 }
 
 void LightClusters::destroy()
@@ -248,8 +226,8 @@ void LightClusters::record(vk::CommandBuffer cmd, uint32_t frameIndex, const Clu
         {
             vk::DescriptorBufferInfo info(handle(bounds), 0, VK_WHOLE_SIZE);
             base->device.updateDescriptorSets(
-                vk::WriteDescriptorSet(boundsSets[frameIndex], 0, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr,
-                                       &info),
+                vk::WriteDescriptorSet(boundsSets[frameIndex], boundsPipeline.bindingOf("Bounds"), 0, 1,
+                                       vk::DescriptorType::eStorageBuffer, nullptr, &info),
                 nullptr);
             boundsSetVersions[frameIndex] = boundsVersion;
         }
@@ -266,7 +244,7 @@ void LightClusters::record(vk::CommandBuffer cmd, uint32_t frameIndex, const Clu
             push.depth[2] = float(grid.clusterFar);
             push.depth[3] = 0;
             boundsPipeline.bindRawDescriptorSet(cmd, boundsSets[frameIndex]);
-            boundsPipeline.pushConstant(cmd, vk::ShaderStageFlagBits::eCompute, sizeof(push), &push);
+            boundsPipeline.pushConstant(cmd, push);
             cmd.dispatch((n + 63) / 64, 1, 1);
         }
         boundsGrid       = grid;
@@ -278,15 +256,16 @@ void LightClusters::record(vk::CommandBuffer cmd, uint32_t frameIndex, const Clu
     memoryBarrier(cmd, Stage::eComputeShader | Stage::eFragmentShader,
                   Access::eShaderStorageWrite | Access::eShaderStorageRead, Stage::eComputeShader,
                   Access::eShaderStorageRead | Access::eShaderStorageWrite);
-    std::array<vk::DescriptorBufferInfo, 5> infos = {vk::DescriptorBufferInfo(handle(bounds), 0, VK_WHOLE_SIZE),
-                                                     lights.bufferInfo(frameIndex),
-                                                     vk::DescriptorBufferInfo(handle(f.table), 0, VK_WHOLE_SIZE),
-                                                     vk::DescriptorBufferInfo(handle(f.indices), 0, VK_WHOLE_SIZE),
-                                                     vk::DescriptorBufferInfo(handle(f.lightCounts), 0, VK_WHOLE_SIZE)};
+    const std::array<std::pair<const char*, vk::DescriptorBufferInfo>, 5> infos = {
+        {{"Bounds", vk::DescriptorBufferInfo(handle(bounds), 0, VK_WHOLE_SIZE)},
+         {"Lights", lights.bufferInfo(frameIndex)},
+         {"Table", vk::DescriptorBufferInfo(handle(f.table), 0, VK_WHOLE_SIZE)},
+         {"Indices", vk::DescriptorBufferInfo(handle(f.indices), 0, VK_WHOLE_SIZE)},
+         {"LightClusterCounts", vk::DescriptorBufferInfo(handle(f.lightCounts), 0, VK_WHOLE_SIZE)}}};
     std::array<vk::WriteDescriptorSet, 5> writes;
-    for (uint32_t i = 0; i < 5; ++i)
-        writes[i] = vk::WriteDescriptorSet(clusterSets[frameIndex], i, 0, 1, vk::DescriptorType::eStorageBuffer,
-                                           nullptr, &infos[i]);
+    for (size_t i = 0; i < infos.size(); ++i)
+        writes[i] = vk::WriteDescriptorSet(clusterSets[frameIndex], clusterPipeline.bindingOf(infos[i].first), 0, 1,
+                                           vk::DescriptorType::eStorageBuffer, nullptr, &infos[i].second);
     base->device.updateDescriptorSets(writes, nullptr);
     const bool clusterRecorded = clusterPipeline.bind(cmd);
     if (clusterRecorded)
@@ -300,7 +279,7 @@ void LightClusters::record(vk::CommandBuffer cmd, uint32_t frameIndex, const Clu
         push.lightCount = uint32_t(lightCount);
         push.pad[0] = push.pad[1] = push.pad[2] = 0;
         clusterPipeline.bindRawDescriptorSet(cmd, clusterSets[frameIndex]);
-        clusterPipeline.pushConstant(cmd, vk::ShaderStageFlagBits::eCompute, sizeof(push), &push);
+        clusterPipeline.pushConstant(cmd, push);
         cmd.dispatch((n + 63) / 64, 1, 1);
     }
     // The fragment shaders (and the debug image) read the lists; the host reads the table and the counts
@@ -415,8 +394,10 @@ Texture2D* LightClusters::recordDebug(vk::CommandBuffer cmd, uint32_t frameIndex
     vk::DescriptorBufferInfo table(handle(f.table), 0, VK_WHOLE_SIZE);
     vk::DescriptorImageInfo dst(nullptr, debugImage.view(), vk::ImageLayout::eGeneral);
     std::array<vk::WriteDescriptorSet, 2> writes = {
-        vk::WriteDescriptorSet(debugSets[frameIndex], 0, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &table),
-        vk::WriteDescriptorSet(debugSets[frameIndex], 1, 0, 1, vk::DescriptorType::eStorageImage, &dst)};
+        vk::WriteDescriptorSet(debugSets[frameIndex], debugPipeline.bindingOf("Table"), 0, 1,
+                               vk::DescriptorType::eStorageBuffer, nullptr, &table),
+        vk::WriteDescriptorSet(debugSets[frameIndex], debugPipeline.bindingOf("heat"), 0, 1,
+                               vk::DescriptorType::eStorageImage, &dst)};
     base->device.updateDescriptorSets(writes, nullptr);
     debugImage.transitionImageLayout(cmd, vk::ImageLayout::eGeneral);
     if (debugPipeline.bind(cmd))
@@ -429,7 +410,7 @@ Texture2D* LightClusters::recordDebug(vk::CommandBuffer cmd, uint32_t frameIndex
         push.slice   = slice;
         push.pad[0] = push.pad[1] = push.pad[2] = 0;
         debugPipeline.bindRawDescriptorSet(cmd, debugSets[frameIndex]);
-        debugPipeline.pushConstant(cmd, vk::ShaderStageFlagBits::eCompute, sizeof(push), &push);
+        debugPipeline.pushConstant(cmd, push);
         cmd.dispatch((w + 7) / 8, (h + 7) / 8, 1);
     }
     debugImage.transitionImageLayout(cmd, vk::ImageLayout::eShaderReadOnlyOptimal);

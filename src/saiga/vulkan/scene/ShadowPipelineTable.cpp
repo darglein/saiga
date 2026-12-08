@@ -116,10 +116,12 @@ void ShadowPipelineTable::createVariant(int klass, Variant v)
                                {1, 0, vk::Format::eR32Uint, uint32_t(offsetof(MeshVertex, normal))},
                                {2, 0, vk::Format::eR32Uint, uint32_t(offsetof(MeshVertex, color))},
                                {3, 0, vk::Format::eR32G32Sfloat, uint32_t(offsetof(MeshVertex, uv))}});
-    p->init(*base, e.impostorSet ? 3 : 2);
+    p->init(*base);
     p->addDescriptorSetLayout(SceneCulling::setLayout(), 0);
     p->addDescriptorSetLayout(SceneLightingSet::shadowLayout(), 1);
     if (e.impostorSet) p->addDescriptorSetLayout(ImpostorAtlas::layout(), 2);
+    // The push constants of every registered class: a shader may declare only the first members of ShadowPush (e.g.
+    // viewProj). create() checks that the range covers what each stage declares.
     p->addPushConstantRange(
         {vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, 0, sizeof(ShadowPush)});
     // S36b, the atlas variant: ATLAS_DEPTH (the linear depth of the fragment shader; atlas_depth.frag for a class
@@ -131,6 +133,16 @@ void ShadowPipelineTable::createVariant(int klass, Variant v)
         e.fragmentShader.empty() && atlas ? std::string("vulkan/scene/lighting/atlas_depth.frag") : e.fragmentShader;
     if (!fragment.empty()) modules.emplace_back(fragment, vk::ShaderStageFlagBits::eFragment, defines);
     p->shaderPipeline.loadGLSL(base->device, modules);
+    {
+        // bind() and bindAtlas() bind sets 0 and 1 (and 2, the impostor atlas): a shader must not use more.
+        ShaderReflection shaders;
+        const uint32_t bound = e.impostorSet ? 3 : 2;
+        if (p->shaderPipeline.reflection(shaders))
+            SAIGA_ASSERT(shaders.setCount() <= bound,
+                         "ShadowPipelineTable: the shaders of a class use descriptor set " +
+                             std::to_string(shaders.setCount() - 1) + ", the table binds the sets up to " +
+                             std::to_string(bound - 1));
+    }
     RenderingFormats formats;
     formats.depth = atlas ? kAtlasFormat : kDepthFormat;
     p->create(formats, info);
@@ -158,7 +170,7 @@ bool ShadowPipelineTable::bind(vk::CommandBuffer cmd, int klass, vk::DescriptorS
     p->bindRawDescriptorSet(cmd, sceneSet, 0);
     p->bindRawDescriptorSet(cmd, shadowSet, 1);
     if (entries[size_t(klass)]->impostorSet) p->bindRawDescriptorSet(cmd, impostorSet, 2);
-    p->pushConstant(cmd, vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, sizeof(push), &push);
+    p->pushConstant(cmd, push);
     if (!entries[size_t(klass)]->impostorSet) cmd.setDepthBias(0.0f, 0.0f, slopeBias);
     return true;
 }
@@ -180,7 +192,7 @@ bool ShadowPipelineTable::bindAtlas(vk::CommandBuffer cmd, int klass, vk::Descri
     p->bindRawDescriptorSet(cmd, sceneSet, 0);
     p->bindRawDescriptorSet(cmd, shadowSet, 1);
     if (entries[size_t(klass)]->impostorSet) p->bindRawDescriptorSet(cmd, impostorSet, 2);
-    p->pushConstant(cmd, vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, sizeof(push), &push);
+    p->pushConstant(cmd, push);
     return true;
 }
 

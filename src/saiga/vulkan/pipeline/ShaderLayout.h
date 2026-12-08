@@ -42,4 +42,19 @@ SAIGA_VULKAN_API bool checkDescriptorSetLayout(const DescriptorSetLayout::Bindin
 SAIGA_VULKAN_API bool checkPushConstantRanges(const std::vector<vk::PushConstantRange>& ranges,
                                               const ShaderReflection& reflection, std::string* error = nullptr);
 
+/**
+ * The layout of a set shared by several pipelines, read from a shader file that declares the set's resources (e.g. a
+ * compute shader that includes their declarations and has an empty main). Every resource of `set` gets the given
+ * stages: those of all pipelines that use the set, which one file can't know. The layout has the resources' names
+ * (DescriptorSet::assign(name, ...)). Asserts if the file doesn't compile or can't be reflected.
+ */
+SAIGA_VULKAN_API DescriptorSetLayout sharedDescriptorSetLayout(const std::string& file, uint32_t set,
+                                                               vk::ShaderStageFlags stages);
+/**
+ * The same from several files (e.g. the shaders that use the set): the union of their resources in `set`, each with
+ * the stages of the files that declare it. Asserts if two files declare a binding with another type or count.
+ */
+SAIGA_VULKAN_API DescriptorSetLayout
+sharedDescriptorSetLayout(const std::vector<std::pair<std::string, vk::ShaderStageFlags>>& files, uint32_t set);
+
 }  // namespace Saiga::Vulkan

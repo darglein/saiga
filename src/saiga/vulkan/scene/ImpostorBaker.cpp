@@ -104,17 +104,16 @@ Pipeline& ImpostorBaker::pipeline(bool foliage, bool twoSided)
                            {3, 0, vk::Format::eR32G32Sfloat, uint32_t(offsetof(MeshVertex, uv))}});
     // Set 0: the scene's layout (the materials and the palette of flat.frag), set 1: the shadow set's (the block and
     // the foliage texture of prototype_foliage.frag)
-    p->init(*base, 2);
+    p->init(*base);
     p->addDescriptorSetLayout(SceneCulling::setLayout(), 0);
     p->addDescriptorSetLayout(SceneLightingSet::shadowLayout(), 1);
-    p->addPushConstantRange(
-        {vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, 0, sizeof(BakePush)});
     const std::string defines  = foliage ? "#define IMPOSTOR_BAKE\n#define BAKE_FOLIAGE\n" : "#define IMPOSTOR_BAKE\n";
     const std::string fragment = foliage ? "vulkan/scene/prototype_foliage.frag" : "vulkan/scene/flat.frag";
     p->shaderPipeline.loadGLSL(base->device,
                                {{"vulkan/scene/impostor_bake.vert", vk::ShaderStageFlagBits::eVertex, defines},
                                 {fragment, vk::ShaderStageFlagBits::eFragment, defines}});
     p->create(target.renderingFormats(), info);
+    p->checkBlockSize("BakePush", sizeof(BakePush));
     return *p;
 }
 
@@ -159,7 +158,14 @@ bool ImpostorBaker::bake(const Input& in, ImpostorAtlasData& out, std::string& e
                vk::BufferUsageFlagBits::eStorageBuffer);
     hostBuffer(*base, block, &in.foliageBlock, sizeof(SceneLighting), vk::BufferUsageFlagBits::eUniformBuffer);
 
-    // The sets: 0 the materials (11) and the palette (12), 1 the block and the foliage texture
+    // The sets: 0 the materials and the palette, 1 the block and the foliage texture
+    auto binding = [&](uint32_t set, const char* name)
+    {
+        const DescriptorSetLayout& layout = p.descriptorSetLayout(set);
+        auto index                        = layout.indexOf(name);
+        SAIGA_ASSERT(index, std::string("ImpostorBaker: the bake shaders have no ") + name);
+        return layout.getBindingForIndex(*index).binding;
+    };
     vk::DescriptorSet set0 = p.createRawDescriptorSet(0);
     vk::DescriptorSet set1 = p.createRawDescriptorSet(1);
     {
@@ -168,14 +174,15 @@ bool ImpostorBaker::bake(const Input& in, ImpostorAtlasData& out, std::string& e
         const vk::DescriptorBufferInfo pal(handle(palette), 0,
                                            std::max<size_t>(in.palette.size(), 2) * sizeof(uint32_t));
         const vk::DescriptorBufferInfo b(handle(block), 0, sizeof(SceneLighting));
-        writes.emplace_back(set0, 11, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &m);
-        writes.emplace_back(set0, 12, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &pal);
-        writes.emplace_back(set1, 0, 0, 1, vk::DescriptorType::eUniformBuffer, nullptr, &b);
+        writes.emplace_back(set0, binding(0, "Materials"), 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &m);
+        writes.emplace_back(set0, binding(0, "Palette"), 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &pal);
+        writes.emplace_back(set1, binding(1, "SceneLightingBlock"), 0, 1, vk::DescriptorType::eUniformBuffer, nullptr,
+                            &b);
         vk::DescriptorImageInfo foliage;
         if (in.foliage)
         {
             foliage = in.foliageTexture->getDescriptorInfo();
-            writes.emplace_back(set1, 1, 0, 1, vk::DescriptorType::eCombinedImageSampler, &foliage);
+            writes.emplace_back(set1, binding(1, "foliage"), 0, 1, vk::DescriptorType::eCombinedImageSampler, &foliage);
         }
         base->device.updateDescriptorSets(writes, nullptr);
     }
@@ -202,8 +209,7 @@ bool ImpostorBaker::bake(const Input& in, ImpostorAtlasData& out, std::string& e
             push.viewProj  = frameMatrix(in.sphereCenter, in.radius, d);
             push.dirRadius = vec4(d(0), d(1), d(2), in.radius);
             push.centre    = vec4(in.sphereCenter(0), in.sphereCenter(1), in.sphereCenter(2), 0);
-            p.pushConstant(cmd, vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, sizeof(push),
-                           &push);
+            p.pushConstant(cmd, push);
             cmd.drawIndexed(uint32_t(in.geometry->indices.size()), 1, 0, 0, 0);
         }
     }

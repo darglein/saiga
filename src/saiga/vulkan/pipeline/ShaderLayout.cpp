@@ -6,7 +6,12 @@
 
 #include "ShaderLayout.h"
 
+#include "saiga/core/util/assert.h"
+#include "saiga/vulkan/Shader/GLSL.h"
+
 #include <algorithm>
+#include <cstring>
+#include <map>
 
 namespace Saiga::Vulkan
 {
@@ -153,6 +158,66 @@ bool checkPushConstantRanges(const std::vector<vk::PushConstantRange>& ranges, c
         }
     }
     return true;
+}
+
+DescriptorSetLayout sharedDescriptorSetLayout(const std::string& file, uint32_t set, vk::ShaderStageFlags stages)
+{
+    return sharedDescriptorSetLayout({{file, stages}}, set);
+}
+
+DescriptorSetLayout sharedDescriptorSetLayout(const std::vector<std::pair<std::string, vk::ShaderStageFlags>>& files,
+                                              uint32_t set)
+{
+    DescriptorSetLayout::BindingMapType bindings;
+    std::map<std::string, uint32_t> names;
+    for (const auto& [file, stages] : files)
+    {
+        // The stage of the file by its ending (a declaration file is usually a compute shader)
+        vk::ShaderStageFlagBits stage                                   = vk::ShaderStageFlagBits::eCompute;
+        const std::pair<const char*, vk::ShaderStageFlagBits> endings[] = {
+            {".vert", vk::ShaderStageFlagBits::eVertex},
+            {".frag", vk::ShaderStageFlagBits::eFragment},
+            {".geom", vk::ShaderStageFlagBits::eGeometry}};
+        for (auto& [ending, s] : endings)
+        {
+            const size_t n = std::strlen(ending);
+            if (file.size() >= n && file.compare(file.size() - n, std::string::npos, ending) == 0) stage = s;
+        }
+        auto spirv = GLSLANG::loadGLSL(file, stage);
+        SAIGA_ASSERT(!spirv.empty(), "sharedDescriptorSetLayout: " + file + " does not compile");
+        ShaderReflection reflection;
+        std::string error;
+        // Not inside the assertion: SAIGA_ASSERT doesn't evaluate its expression without SAIGA_ASSERTS.
+        const bool reflected = reflectSPIRV(spirv, reflection, &error);
+        SAIGA_ASSERT(reflected, "sharedDescriptorSetLayout: " + file + ": " + error);
+
+        for (auto& [binding, b] : descriptorBindings(reflection, set))
+        {
+            auto it = bindings.find(binding);
+            if (it == bindings.end())
+            {
+                auto withStages       = b;
+                withStages.stageFlags = stages;
+                bindings[binding]     = withStages;
+                continue;
+            }
+            SAIGA_ASSERT(
+                it->second.descriptorType == b.descriptorType && it->second.descriptorCount == b.descriptorCount,
+                "sharedDescriptorSetLayout: " + file + " declares binding " + std::to_string(binding) + " of set " +
+                    std::to_string(set) + " differently than the files before");
+            it->second.stageFlags |= stages;
+        }
+        for (const auto& res : reflection.resources)
+        {
+            if (res.set != set) continue;
+            names[res.name] = res.binding;
+            if (res.isBlock()) names[res.block.blockName] = res.binding;
+        }
+    }
+    DescriptorSetLayout layout;
+    for (auto& [binding, b] : bindings) layout.addBinding(binding, b);
+    for (auto& [name, binding] : names) layout.setName(name, binding);
+    return layout;
 }
 
 }  // namespace Saiga::Vulkan
