@@ -7,8 +7,8 @@
 // The physics test setup (docs/engine_design.md §11; S28a): shared by test_engine_physics, test_engine_physics_terrain,
 // test_engine_physics_content, test_engine_physics_scenarios and test_engine_physics_benchmark. A flat world (one or
 // two flat spaces of 16 chunks: the floor plane), the test game object Toucher (counts its contacts in the saved
-// component ContactCount), the phase-4 recorder of ContactEvents and the box helpers. Not a generator file (not
-// linted).
+// component ContactCount), the phase-4 recorder of ContactEvents, the declared kick system (Kickable) and the box
+// helpers. Not a generator file (not linted).
 
 #pragma once
 
@@ -38,6 +38,7 @@ enum class PhysicsTestClass : uint16_t
 enum class PhysicsTestComponent : uint8_t
 {
     ContactCount = kFirstGameComponent,
+    Kickable,
     Count
 };
 
@@ -74,6 +75,29 @@ class Toucher final : public GameObject
     }
 };
 
+// A body the kick system pushes (saved tag)
+struct Kickable
+{
+    static constexpr const char* name = "Kickable";
+    static constexpr ComponentId id   = ComponentId(PhysicsTestComponent::Kickable);
+    static constexpr uint32_t version = 1;
+    template <class V>
+    void visit(V&)
+    {
+    }
+};
+
+// Declared (S26c, P8): an ActionEvent with action 1 adds the impulse aim to every Kickable body (writes<RigidBody>, no
+// physics resource)
+inline void kickSystem(World& w, double)
+{
+    for (const ActionEvent& a : w.events.read<ActionEvent>())
+    {
+        if (a.action != 1) continue;
+        w.view<const Kickable>().each([&](Entity e, const Kickable&) { w.physics().addImpulse(e, a.aim); });
+    }
+}
+
 // The ContactEvents read in phase 4 (of the previous step), in order (tests only; cleared by the tests)
 struct RecordedContact
 {
@@ -104,10 +128,12 @@ inline void registerPhysicsTestClasses(ClassList& c)
 inline void registerPhysicsTestComponents(Registry& r)
 {
     r.registerComponent<ContactCount>(Replicate::Host);
+    r.registerComponent<Kickable>(Replicate::Host);
 }
 inline void registerPhysicsTestSystems(SystemList& s)
 {
     s.add(Phase::Gameplay, "contact_recorder", contactRecorderSystem, RunOn::Host);
+    s.add(Phase::Gameplay, "kick", kickSystem, RunOn::Host, SystemAccess().view<const Kickable>().writes<RigidBody>());
 }
 
 // One flat space of 16 chunks (4 km, the floor plane at y = 0), or two (spaces 0 and 1)

@@ -268,6 +268,8 @@ if (MODULE_ENGINE)
     saiga_test(test_engine_physics.cpp "saiga_engine")
     saiga_test(test_engine_physics_terrain.cpp "saiga_engine")
     saiga_test(test_engine_physics_content.cpp "saiga_engine")
+    # The physics scenarios in every variant (plain, repeat, save/load, host + client)
+    saiga_test(test_engine_physics_scenarios.cpp "saiga_engine")
     # The non-gating physics benchmark (SAIGA_PHYSICS_BENCHMARK=full: the local form)
     saiga_test(test_engine_physics_benchmark.cpp "saiga_engine")
 
