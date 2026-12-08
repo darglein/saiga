@@ -38,12 +38,7 @@ void ProceduralSkybox::renderTexture(vk::CommandBuffer cmd, DescriptorSet& descr
 
 void ProceduralSkybox::init(VulkanBase& vulkanDevice, const RenderingFormats& formats)
 {
-    PipelineBase::init(vulkanDevice, 1);
-    addDescriptorSetLayout({{
-        0,
-        {11, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment},
-    }});
-    addPushConstantRange({vk::ShaderStageFlagBits::eVertex, 0, sizeof(mat4)});
+    PipelineBase::init(vulkanDevice);
     shaderPipeline.load(device, {"vulkan/skybox.vert", "vulkan/skybox.frag"});
     PipelineInfo info;
     info.addVertexInfo<VertexType>();
@@ -57,14 +52,8 @@ void ProceduralSkybox::init(VulkanBase& vulkanDevice, const RenderingFormats& fo
 
 StaticDescriptorSet ProceduralSkybox::createAndUpdateDescriptorSet(Texture& texture)
 {
-    //    vk::DescriptorSet descriptorSet = device.allocateDescriptorSets(
-    //                vk::DescriptorSetAllocateInfo(descriptorPool,descriptorSetLayout.size(),descriptorSetLayout.data())
-    //                )[0];
-
-    //    auto set = base->descriptorPool.allocateDescriptorSet(descriptorSetLayout[0]);
     auto set = createDescriptorSet();
-
-    set.assign(0, &texture);
+    set.assign("colorTexture", &texture);
 
     return set;
 }

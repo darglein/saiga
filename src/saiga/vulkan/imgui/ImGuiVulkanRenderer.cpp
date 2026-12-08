@@ -77,7 +77,7 @@ void ImGuiVulkanRenderer::initResources(VulkanBase& _base, const RenderingFormat
     this->vulkanDevice = &_base;
 
 
-    PipelineBase::init(_base, 1);
+    PipelineBase::init(_base);
 
     ImGuiIO& io = ImGui::GetIO();
     io.BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;
@@ -105,25 +105,6 @@ void ImGuiVulkanRenderer::initResources(VulkanBase& _base, const RenderingFormat
 
     {
         device = this->vulkanDevice->device;
-
-        uint32_t textureBindingPoint = 0;
-
-        addDescriptorSetLayout({{0,
-                                 {textureBindingPoint, vk::DescriptorType::eCombinedImageSampler, 1,
-                                  vk::ShaderStageFlagBits::eFragment}}});
-        addPushConstantRange({vk::ShaderStageFlagBits::eVertex, 0, sizeof(PushConstBlock)});
-
-        descriptorSet = createDescriptorSet();
-
-        vk::DescriptorImageInfo fontDescriptor = fontTexture.getDescriptorInfo();
-
-        device.updateDescriptorSets(
-            {
-                vk::WriteDescriptorSet(descriptorSet, textureBindingPoint, 0, 1,
-                                       vk::DescriptorType::eCombinedImageSampler, &fontDescriptor, nullptr, nullptr),
-            },
-            nullptr);
-
         shaderPipeline.load(device, {"vulkan/ui.vert", "vulkan/ui.frag"});
 
         PipelineInfo info;
@@ -134,6 +115,10 @@ void ImGuiVulkanRenderer::initResources(VulkanBase& _base, const RenderingFormat
         info.blendAttachmentState.blendEnable   = VK_TRUE;
         info.addVertexInfo<ImDrawVert>();
         create(formats, info);
+        checkBlockSize("PushConstants", sizeof(PushConstBlock));
+
+        descriptorSet = createDescriptorSet();
+        descriptorSet.assign("fontSampler", &fontTexture);
     }
 
     frameData.reserve(frameCount);
@@ -209,7 +194,7 @@ void ImGuiVulkanRenderer::render(vk::CommandBuffer commandBuffer, size_t frameIn
     // UI scale and translate via push constants (in window coordinates)
     pushConstBlock.scale     = vec2(2.0f / io.DisplaySize.x, 2.0f / io.DisplaySize.y);
     pushConstBlock.translate = make_vec2(-1.0f);
-    pushConstant(cmd, vk::ShaderStageFlagBits::eVertex, sizeof(PushConstBlock), &pushConstBlock);
+    pushConstant(cmd, pushConstBlock);
 
     // Render commands
     ImDrawData* imDrawData = ImGui::GetDrawData();
@@ -277,10 +262,12 @@ void ImGuiVulkanRenderer::render(vk::CommandBuffer commandBuffer, size_t frameIn
 ImTextureID ImGuiVulkanRenderer::addTexture(vk::ImageView view, vk::Sampler sampler, vk::ImageLayout layout)
 {
     SAIGA_ASSERT(base, "ImGuiVulkanRenderer::addTexture before initResources");
+    // A raw set: the view and sampler may belong to no Texture
     vk::DescriptorSet set = createRawDescriptorSet();
     vk::DescriptorImageInfo info(sampler, view, layout);
+    const uint32_t binding = reflection().resource("fontSampler")->binding;
     device.updateDescriptorSets(
-        {vk::WriteDescriptorSet(set, 0, 0, 1, vk::DescriptorType::eCombinedImageSampler, &info, nullptr, nullptr)},
+        {vk::WriteDescriptorSet(set, binding, 0, 1, vk::DescriptorType::eCombinedImageSampler, &info, nullptr, nullptr)},
         nullptr);
     const ImTextureID id = nextTexture++;
     textures.emplace(id, set);

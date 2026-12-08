@@ -38,11 +38,7 @@ void TextureDisplay::renderTexture(vk::CommandBuffer cmd, DescriptorSet& descrip
 
 void TextureDisplay::init(VulkanBase& vulkanDevice, const RenderingFormats& formats)
 {
-    PipelineBase::init(vulkanDevice, 1);
-    addDescriptorSetLayout({
-        {0, {11, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment}},
-    });
-    addPushConstantRange({vk::ShaderStageFlagBits::eVertex, 0, sizeof(mat4)});
+    PipelineBase::init(vulkanDevice);
     shaderPipeline.load(device, {"vulkan/blit.vert", "vulkan/blit.frag"});
     PipelineInfo info;
     info.addVertexInfo<VertexType>();
@@ -57,15 +53,7 @@ void TextureDisplay::init(VulkanBase& vulkanDevice, const RenderingFormats& form
 StaticDescriptorSet TextureDisplay::createAndUpdateDescriptorSet(Texture& texture)
 {
     auto set = createDescriptorSet();
-
-    vk::DescriptorImageInfo descriptorInfoTexture = texture.getDescriptorInfo();
-
-    device.updateDescriptorSets(
-        {
-            vk::WriteDescriptorSet(set, 11, 0, 1, vk::DescriptorType::eCombinedImageSampler, &descriptorInfoTexture,
-                                   nullptr, nullptr),
-        },
-        nullptr);
+    set.assign("colorTexture", &texture);
     return set;
 }
 

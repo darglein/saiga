@@ -220,6 +220,13 @@ void PipelineBase::applyReload(const ShaderPipelineBase& shaders,
     replacePipeline(make(pipelineLayout));
 }
 
+uint32_t PipelineBase::bindingOf(const std::string& name) const
+{
+    const ShaderResource* res = shaderReflection.resource(name);
+    SAIGA_ASSERT(res, "PipelineBase::bindingOf: the shaders have no resource '" + name + "'");
+    return res->binding;
+}
+
 bool PipelineBase::blockSizeMatches(const std::string& name, size_t bytes, std::string* error) const
 {
     const ShaderBlock* block = nullptr;

@@ -25,14 +25,14 @@ void TexturedAssetRenderer::destroy()
     uniformBufferVS.destroy();
 }
 
-void TexturedAssetRenderer::bindTexture(vk::CommandBuffer cmd, vk::DescriptorSet ds)
+void TexturedAssetRenderer::bindTexture(vk::CommandBuffer cmd, DescriptorSet& ds)
 {
-    cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipelineLayout, 0, ds, nullptr);
+    bindDescriptorSet(cmd, ds);
 }
 
 void TexturedAssetRenderer::pushModel(vk::CommandBuffer cmd, mat4 model)
 {
-    pushConstant(cmd, vk::ShaderStageFlagBits::eVertex, sizeof(mat4), model.data());
+    pushConstant(cmd, model);
 }
 
 
@@ -48,45 +48,20 @@ void TexturedAssetRenderer::updateUniformBuffers(vk::CommandBuffer cmd, mat4 vie
 void TexturedAssetRenderer::init(VulkanBase& vulkanDevice, const RenderingFormats& formats,
                                  const std::string& vertShader, const std::string& fragShader)
 {
-    PipelineBase::init(vulkanDevice, 1);
+    PipelineBase::init(vulkanDevice);
     uniformBufferVS.init(vulkanDevice, &uboVS, sizeof(UBOVS));
-    addDescriptorSetLayout({
-        {0, {7, vk::DescriptorType::eUniformBuffer, 1, vk::ShaderStageFlagBits::eVertex}},
-        {1, {11, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment}},
-    });
-    addPushConstantRange({vk::ShaderStageFlagBits::eVertex, 0, sizeof(mat4)});
     shaderPipeline.load(device, {vertShader, fragShader});
     PipelineInfo info;
     info.addVertexInfo<VertexType>();
-    //    auto info2 = info;
     create(formats, info);
+    checkBlockSize("ubo", sizeof(UBOVS));
 }
 
 StaticDescriptorSet TexturedAssetRenderer::createAndUpdateDescriptorSet(Texture& texture)
 {
-    //    vk::DescriptorSet descriptorSet = device.allocateDescriptorSets(
-    //                vk::DescriptorSetAllocateInfo(descriptorPool,descriptorSetLayout.size(),descriptorSetLayout.data())
-    //                )[0];
-
-    //    auto set = base->descriptorPool.allocateDescriptorSet(descriptorSetLayout[0]);
     auto set = createDescriptorSet();
-
-
-
-    vk::DescriptorImageInfo descriptorInfoTexture = texture.getDescriptorInfo();
-
-
-
-    vk::DescriptorBufferInfo descriptorInfo = uniformBufferVS.getDescriptorInfo();
-    device.updateDescriptorSets(
-        {
-            vk::WriteDescriptorSet(set, 7, 0, 1, vk::DescriptorType::eUniformBuffer, nullptr, &descriptorInfo),
-            vk::WriteDescriptorSet(set, 11, 0, 1, vk::DescriptorType::eCombinedImageSampler, &descriptorInfoTexture,
-                                   nullptr),
-        },
-        nullptr);
-
-
+    set.assign("ubo", &uniformBufferVS);
+    set.assign("texSampler", &texture);
     return set;
 }
 

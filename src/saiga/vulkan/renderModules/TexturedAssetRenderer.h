@@ -30,7 +30,7 @@ class SAIGA_VULKAN_API TexturedAssetRenderer : public Pipeline
 
 
 
-    void bindTexture(vk::CommandBuffer cmd, vk::DescriptorSet ds);
+    void bindTexture(vk::CommandBuffer cmd, DescriptorSet& ds);
 
     void pushModel(vk::CommandBuffer cmd, mat4 model);
     void updateUniformBuffers(vk::CommandBuffer cmd, mat4 view, mat4 proj);

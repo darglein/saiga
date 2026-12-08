@@ -105,6 +105,8 @@ class SAIGA_VULKAN_API PipelineBase
     const DescriptorSetLayout& descriptorSetLayout(uint32_t id = 0) const;
     uint32_t descriptorSetLayoutCount() const { return uint32_t(descriptorSetLayouts.size()); }
     const std::vector<vk::PushConstantRange>& getPushConstantRanges() const { return pushConstantRanges; }
+    // The binding of a resource of the shaders by name (asserts that there is one), e.g. for a raw descriptor write
+    uint32_t bindingOf(const std::string& name) const;
 
     /**
      * Checks that a C++ struct of `bytes` matches the block `name` of the shaders (a uniform, storage or push constant
