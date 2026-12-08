@@ -207,7 +207,9 @@ src/
                         static parts (ColliderCells.cpp), the residency part PartColliders (ColliderPart.cpp), the
                         collision sets of worlds without streaming (CollisionSet.cpp), CpuCheck (x86-64-v3 at load
                         time), JoltRuntime; tests/test_engine_physics.cpp, _terrain.cpp, _content.cpp, _scenarios.cpp,
-                        _benchmark.cpp, tests/physics_test_setup.h; S28b WheeledVehicle (planned);
+                        _benchmark.cpp, tests/physics_test_setup.h; S28b: WheeledVehicle (components/; Jolt's
+                        VehicleConstraint on the body, VehicleBodies.cpp: input before the update, state written back
+                        and restored on recreation, disabled while frozen), tests/test_engine_vehicle.cpp;
                         world/: World (also the mesh and material name
                         tables, WorldSetup::renderAssets, setRenderSink; S20: SpaceTemplate and
                         WorldConfig::spaceTemplates, terrainHeight, spaceSeed; S21: several spaces incl.
@@ -421,7 +423,7 @@ cmake --build build --parallel -- -k 0
 
 The configure prints `Module enabled: <Name>` and `Test enabled: <name>` lines — check them to see
 what is actually built. With the CI options on a plain Ubuntu 24.04, that is **Core + Opengl + Vulkan + Engine** and
-108 tests (incl. 10 compile-fail cases of the ECS field rules, `tests/compile_fail/`; a test binary whose tests all skip, e.g. the Vulkan tests without a driver, is reported by ctest as skipped). The Vision module and its tests need `-DSAIGA_WITH_TINY_EIGEN=OFF` (real Eigen); the Ceres-based vision tests (`test_vision_bundle_adjustment*`, `test_vision_pose_*`,
+109 tests (incl. 10 compile-fail cases of the ECS field rules, `tests/compile_fail/`; a test binary whose tests all skip, e.g. the Vulkan tests without a driver, is reported by ctest as skipped). The Vision module and its tests need `-DSAIGA_WITH_TINY_EIGEN=OFF` (real Eigen); the Ceres-based vision tests (`test_vision_bundle_adjustment*`, `test_vision_pose_*`,
 `test_vision_imu_decoupled_solver`) are only built when Ceres is installed.
 
 ## Tests
@@ -513,8 +515,10 @@ ctest -R test_core_ini --output-on-failure             # one test
     (no GPU; measured alone, RelWithDebInfo with asserts): `test_engine_physics` 0.5 s (0.1 s: flat worlds, the floor
     plane), `test_engine_physics_terrain` 1 s (0.28 s: 2 m hook worlds of 16 chunks, one 1 m world, a host and a client
     over loopback), `test_engine_physics_content` 1 s (0.27 s: the content test setup with one shared ContentCache),
-    `test_engine_physics_scenarios` 1.5 s (0.39 s: 7 scenarios in 6 variants), `test_engine_physics_benchmark` 0.5 s
-    (0.19 s, the quick form); the residency part PartColliders made the streaming binaries slower (measured before /
+    `test_engine_physics_scenarios` 1.5 s (0.39 s: 7 scenarios in 6 variants; S28b: 0.45 s with `vehicle_drives`),
+    `test_engine_physics_benchmark` 0.5 s (0.19 s, the quick form), S28b's `test_engine_vehicle` 0.5 s (0.03 s: one car
+    on a floor plane per test), `test_engine_terrain_benchmark` 2 s (1.23 s: S28b's `ColliderPatches` 0.57 s, the
+    600-edit schedule with and without colliders); the residency part PartColliders made the streaming binaries slower (measured before /
     after: `test_engine_streaming` 1.34 / 1.67 s, `test_engine_streaming_scenarios` 0.47 / 0.74 s,
     `test_engine_world_net` 0.99 / 1.08 s, `test_engine_scenarios` 1.19 / 1.37 s; within their budgets), every other
     binary <= 2 s. These
@@ -660,7 +664,9 @@ ctest -R test_core_ini --output-on-failure             # one test
   the terrain is completed in every frame (`completeView`), its time is excluded from the frame interval and reported
   as `terrain_stream_ms` with a `terrain` block; `--base-spacing 2` runs the same benchmark on a 2 m template (to
   separate code changes from the 1 m content). `terraform` (S22) edits the terrain once per frame from a static camera
-  (one step per frame, no per-frame `completeView`; the game's `TerraformBenchmark`) and adds the terraform keys
+  (one step per frame, no per-frame `completeView`; the game's `TerraformBenchmark`; S28b: four kinematic marker bodies
+  give the corners colliders, patched inside `terrain_edit_ms`: `collider_patches`, `collider_rebuilds` asserted 0,
+  `collider_patch_samples`; its headless acceptance is `TerrainEditBenchmark.ColliderPatches`) and adds the terraform keys
   (`terrain_edit_ms`, `terrain_visual_ms`, `edit_bytes_per_second`, ...; it fails on a broken assertion, e.g. a hook read
   or a tile send in the measured frames); `tests/test_engine_terrain_benchmark.cpp` is its headless, non-gating
   counterpart. The culling benchmark (S18) renders the
@@ -675,7 +681,10 @@ designed in `docs/engine_design.md`. Read its Section 1 (Rules) before changing 
 Tech demo games (§18.4): `game_flight`, `game_platformer`, `game_racing` in `samples/games/` (with samples ON), on
 `EngineApp` (the engine app's command line, no `config.ini`). `--demo` plays by itself (autopilot, demo runner, AI
 driver) and simulates a few seconds before the first frame, so `SAIGA_SCREENSHOT=<file.png>` shows the action:
-`SAIGA_SCREENSHOT=/tmp/racing.png ./build/samples/games/game_racing --demo`. Their scenarios run with
+`SAIGA_SCREENSHOT=/tmp/racing.png ./build/samples/games/game_racing --demo`. S28b: the racing car drives on Jolt's
+vehicle constraint (`Collider` + `RigidBody` + the engine's `WheeledVehicle` from `data/racing/vehicle_parameters.json`,
+`VehicleParameters` v2; the track is the setup static `racing/track` built from `Track::surfaceMesh`, the mesh it
+draws). Their scenarios run with
 `./build/samples/games/game_<name> --scenarios` (headless, exit code 0 if all pass; also in the host + client
 variants); they have no tests in `tests/` (the saiga tests test the engine). `--coop [delay]` (any engine game, S16b)
 runs co-op in one process: a hidden host world and the rendered client world over loopback (default delay 2 steps), the

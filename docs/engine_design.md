@@ -215,7 +215,7 @@ The engine serves several games of the same genre. It offers capabilities; each 
 | Golden images: `compareGolden` (lavapipe gating, `SAIGA_UPDATE_GOLDEN`), goldens `world_overview` and `world_forest`, CI upload of failed images | `tests/golden_image.h`, `data/tests/golden/`, `.github/workflows/tests.yml` | [exists] |
 | Jolt (required by the engine: `SAIGA_WITH_JOLT` defaults to the engine option; FetchContent release tarball, v5.7.0 plus the height-field fixes of commit 46d7ecd3ae (S28a: v5.6.0's `SetHeights` corrupted the range hierarchy), `DOUBLE_PRECISION`; static, PIC, hidden symbols inside `saiga_engine`; all CI jobs) | `cmake/Dependencies_jolt.cmake` | [exists] |
 | Physics core (S28a): `PhysicsWorld` (one Jolt system per space, bodies of `Collider` + `RigidBody` from the structural log, the phase-5 system, sorted contacts and queries), collision assets and setup statics, terrain height fields per chunk with edit patches, floor planes, compound cells of tier 1 and static parts, `PartColliders` and the collision sets of worlds without streaming, the collision hash of the handshake | `src/saiga/engine/physics/`, `src/saiga/engine/components/{Collider,RigidBody}.h`, `tests/test_engine_physics*.cpp` | [exists] |
-| Wheeled vehicles (S28b) | `src/saiga/engine/components/WheeledVehicle.h`, `src/saiga/engine/physics/VehicleBodies.cpp` | [planned: S28b] |
+| Wheeled vehicles (S28b): the component `WheeledVehicle` (settings, input, written-back state) on Jolt's `VehicleConstraint` with a `WheeledVehicleController`, created with the body, disabled while frozen or held | `src/saiga/engine/components/WheeledVehicle.h`, `src/saiga/engine/physics/VehicleBodies.cpp`, `physics/internal/VehicleBodies.h`, `tests/test_engine_vehicle.cpp` | [exists] |
 | `MainLoop`: `update(float)` at `updatesPerSecond` (default 60), `interpolate(float dt, float alpha)` and `render()` once per frame, `framesPerSecond` (default 60, 0 = unlimited) | `src/saiga/core/window/MainLoop.*` | [exists] |
 | `HeadlessWindow` (no surface; `renderFrames` calls `update` and `render`, not `interpolate`; no ImGui) | `src/saiga/vulkan/window/HeadlessWindow.*` | [exists] |
 | Double math `Vec3`, `Mat4`, `Quat`, `AngleAxis` (tiny-eigen and Eigen) with the R-MATH-2 subset of §7.10; float helpers and the S05 double overloads in `EigenGLMInterface.h` | `src/saiga/core/math/`, `submodules/tiny-eigen/` | [exists] |
@@ -232,7 +232,7 @@ The engine serves several games of the same genre. It offers capabilities; each 
 | World API (JSON by names, `WorldApi`), MCP world tools (`registerWorldTools`), JSON visitors, profiler (§16.2, §17.1) | `src/saiga/engine/api/`, `src/saiga/engine/tools/`, `src/saiga/engine/ecs/VisitJson.h`, `src/saiga/engine/core/Profiler.*`, `tests/test_engine_world_api.cpp` | [exists] |
 | Saves: `World::save`/`tryLoad`/`load` (schema tables, migrations, removed types, validate-then-commit, game objects recreated with `configure` + `onLoad`), `diffSaves`/`World::diff`, `dumpJson`; data files (`DataTypeList`, `World::data`, `DataRef`, `reloadData`); world API snapshot and data tools (§14, §15.1, §15.2, §16.2) | `src/saiga/engine/save/`, `src/saiga/engine/data/`, `tests/test_engine_save.cpp`, `tests/test_engine_data.cpp`, `data/tests/engine/` | [exists] |
 | Spatial grid: 32 m cells per space updated in phase 6 (`spatialGridSystem`), `World::queryRadius` sorted by entity index (§9.5) | `src/saiga/engine/world/SpatialGrid.*`, `SpatialGridSystem.*`, `tests/test_engine_spatial_grid.cpp` | [exists] |
-| Tech demo games: flight simulator, platformer, racing (§18.4), sample executables `game_<name>` with `--demo` and `--coop` (not tested by the saiga tests); shared transitional code in `samples/games/common/` (procedural meshes and their `MeshLods` (`RenderAssets`), level geometry as instance sets, cosmetic dynamic instances, chase camera, input helpers, render caches, the driver-entity pattern); S19b: the vehicles render through the extract; S23c: flight on the integer `OverworldGenerator` (`samples/games/flight/content/`, the prefab `data/flight/prefabs/ruin.json`, the hash file `data/flight/content_hashes.json`) | `samples/games/` | [exists], transitional |
+| Tech demo games: flight simulator, platformer, racing (§18.4), sample executables `game_<name>` with `--demo` and `--coop` (not tested by the saiga tests); shared transitional code in `samples/games/common/` (procedural meshes and their `MeshLods` (`RenderAssets`), level geometry as instance sets, cosmetic dynamic instances, chase camera, input helpers, render caches, the driver-entity pattern); S19b: the vehicles render through the extract; S28b: the racing car on Jolt's vehicle constraint; S23c: flight on the integer `OverworldGenerator` (`samples/games/flight/content/`, the prefab `data/flight/prefabs/ruin.json`, the hash file `data/flight/content_hashes.json`) | `samples/games/` | [exists], transitional |
 | Render sink and extract (S19b): `RenderSink`, `VulkanRenderSink` (over `RenderScene`), `RecordingRenderSink` (tests, every scenario world); the `World`'s mesh and material name tables (`registerMesh`, `registerMaterial`, `registerMeshAlias`, `WorldSetup::renderAssets`, `setRenderSink`); `RenderInstance {mesh name}`; `ExtractSystem` (instances from the structural log, pose pairs from `Transform` or `RenderPose`, the catch-up between steps, `interpolatedPose`); `EngineApp::setViewCamera` (the one double camera) and `GameRenderHooks::beforeRender` (§7.10, §8.3, §10.1, §10.3) | `src/saiga/engine/sync/`, `src/saiga/engine/components/RenderInstance.h`, `src/saiga/engine/world/World.*`, `src/saiga/engine/app/`, `tests/test_engine_extract.cpp` | [exists: S19b] |
 | Co-op in one process: `--coop [delay]` (a hidden host world and the rendered client world over a loopback pair, interleaved stepping, the join policy hooks, MCP on both worlds) (§8.3, §16.2) | `src/saiga/engine/app/`, `src/saiga/engine/api/WorldApi.*`, `src/saiga/engine/gameplay/DestroyOwnedBy.*`, `tests/test_engine_app.cpp` | [exists: S16b] |
 
@@ -1105,7 +1105,7 @@ s.add(Phase::Gameplay, "character_move", characterMoveSystem, RunOn::Both,
   (its loop runs nested on its thread), so another system of the level may still call `random()` or `emit`; elsewhere
   the global depth applies, which the workers of a fanned-out `parallelEach` see.
 - Declared in S26c: `player_control`, `character_move`, `world_time`; flight's `flightDemoPilot`, `flightModel`,
-  `driverPose`; racing's `racingDemoPilot`, `vehicle`, `lapTimer`, `driverPose`; the platformer's `characterController`.
+  `driverPose`; racing's `racingDemoPilot`, `vehicle`, `driverPose` and (S28b, phase 5 after `physics`) `vehicleVisual`, `lapTimer`; the platformer's `characterController`.
   The other engine systems, `platformerInteract`, `space_link` and `game_world`'s `lampPolicy` are exclusive. The games
   run their world on the parallel schedule with `--world-threads N` (`EngineAppSetup::worldWorkerThreads`; its default 0 keeps
   `WorldSetup::workerThreads`, whose default is 1).
@@ -2552,7 +2552,7 @@ view distance is `FarContentSettings::viewDistance` (default 30 km; nodes beyond
 instance fades out before it), a runtime setting with `levelRatio`, `fullDistance` and `minPixels` (S37 maps the tiers
 to them).
 
-## 11. Physics (Jolt) [exists: S28a (core); planned: S28b (vehicles), S29 (characters, proxies)]
+## 11. Physics (Jolt) [exists: S28a (core), S28b (vehicles); planned: S29 (characters, proxies)]
 
 Implemented in `engine/physics/` (S28a; Jolt only in `physics/*.cpp` and `physics/internal/`, §5.2). The plan with
 the decisions P1-P20 and the measurements is `docs/stages/S28_physics_core.plan.md`.
@@ -2688,7 +2688,35 @@ class PhysicsWorld
   bit-identically (§8.6); a save right after a load equals the loaded bytes. Jolt assigns body IDs itself.
 - Every CI job that builds the engine builds Jolt (§5.3). `world_status.physics` and the Engine tab's physics line show
   `PhysicsStats`; `chunk_info` lists the `colliders` residency part.
-- **Vehicles** [planned: S28b]: Jolt's `VehicleConstraint` behind the engine component `WheeledVehicle` (P19).
+- **Vehicles** [exists: S28b] (P19): Jolt's `VehicleConstraint` with a `WheeledVehicleController` behind the engine
+  component `WheeledVehicle` (`Saved`, `Replicate::Never`; vehicles are host-owned, §13.3):
+
+```cpp
+struct VehicleWheel { Vec3 position; double radius, width, suspensionMinLength, suspensionMaxLength,
+                      suspensionFrequency, suspensionDamping, maxSteerAngle, maxBrakeTorque, maxHandBrakeTorque;
+                      bool driven;                                                       // pairs (2k, 2k + 1)
+                      double angularVelocity, rotationAngle, steerAngle, suspensionLength; bool contact; };  // state
+struct WheeledVehicle { std::vector<VehicleWheel> wheels; double maxEngineTorque, minRpm, maxRpm;
+                        std::vector<double> gearRatios; double reverseGearRatio, differentialRatio,
+                        antiRollStiffness, maxPitchRollAngle; Vec3 centerOfMassOffset;
+                        double forward, right, brake, handBrake;                         // input (phase 4)
+                        double engineRpm; int32_t gear; };                               // state
+```
+
+  Body frame: forward -z, up +y, right +x. The constraint is created with the body of an entity with `Collider`,
+  `RigidBody` (`Dynamic`, a root of the host) and `WheeledVehicle` (other bodies and invalid settings: no vehicle, one
+  log line); `centerOfMassOffset` moves the body's centre of mass relative to the collider shape's
+  (`OffsetCenterOfMassShape`; an addition to P19's sketch: `Collider::offset` moves shape and centre of mass together).
+  Automatic transmission, one differential per driven pair, an anti-roll bar per wheel pair; the wheels cast
+  cylinders against `NonMoving` and `Moving` (not sensors or characters). Phase 5: the input goes to the controller in
+  entity order (throttle and steering wake a sleeping vehicle; the brakes do not, so a parked car may sleep); after the
+  update the engine rpm, gear and per wheel the angular velocity, rotation angle, steer angle (positive to the left),
+  suspension length and contact are written back for the vehicles whose body was active. The state is restored when
+  the constraint is created (load, chunk reload, recreation): a loaded car keeps its gear and wheel spin; the clutch
+  and gear-switch timers are not state (a car loaded during a gear switch continues with the clutch engaged). A frozen
+  or held body keeps its constraint, disabled and without its step listener. A settings change is a `remove` + `add`
+  of the component (the body is recreated, its velocities from `RigidBody`). Jolt's anti-roll bars at 6000 N/m threw
+  the racing car over on landing; the default stays Jolt's 1000 N/m.
 
 ## 12. Spaces, chunks, terrain and streaming
 
@@ -4711,7 +4739,14 @@ and an atlas face; `tests/test_engine_far_render.cpp`: the sink's files, the gol
   `edit_store_bytes`, `step`, `terraform_errors`. `tests/test_engine_terrain_benchmark.cpp` (non-gating, headless: every
   gather and every read of an edited sample uses the hook) runs the same schedule with a cheap integer hook and the
   prototype hook, the encode / decode, `hash()`, save / load and a late join of 50 full-chunk edited chunks, a grass
-  mask from merged heights and the patch step on a recording sink. S28b re-runs it with collider patches.
+  mask from merged heights and the patch step on a recording sink. S28b: the windowed benchmark places four kinematic
+  marker bodies 40 m above the corners (collision-set centres: the 3 x 3 chunks around the corners have colliders
+  before the measured frames, asserted at the first measured frame) and adds `collider_patches`, `collider_rebuilds`
+  (asserted 0) and `collider_patch_samples`; the collider patches are inside `terrain_edit_ms`. Its headless
+  counterpart `TerrainEditBenchmark.ColliderPatches` (prototype hook, no resident tiles) is the acceptance of S28 (user
+  decision 1): `terrain_edit_ms` p95 0.81 ms with the patches (0.43 ms without colliders; about 4 patches and 1190
+  samples per edit), no rebuild. A patch reads the changed samples exactly and keeps the ring around them from the
+  shape (Jolt re-quantizes that ring anyway); reading every patched sample through the hook gave p95 1.09 ms.
 - Physics benchmark [exists: S28a]: `tests/test_engine_physics_benchmark.cpp` (non-gating, headless; quick in CI,
   `SAIGA_PHYSICS_BENCHMARK=full` the local form): the terrain collider build per chunk at 1 m and 2 m, the edit time
   with and without collider patches per brush radius, static vs mutable compound cells of 10^4 boxes per chunk (ray and
@@ -4784,7 +4819,8 @@ the main view and the cascades) is about 0.1 ms and the instance draws (`scene.i
 2.7 ms (the levers: `levelRatio`, `minPixels`, the view distance; the measured runs in the S27 plan's Results; the
 first measurement's 6.6 ms culling was the far counts' atomics on host-visible memory, fixed in the S27 review).
 
-Terraforming (S22, release, desktop reference): `terrain_edit_ms` p95 <= 1 ms per edit and `terrain_visual_ms` p95 <=
+Terraforming (S22, release, desktop reference): `terrain_edit_ms` p95 <= 1 ms per edit (S28b: including the
+synchronous collider patches) and `terrain_visual_ms` p95 <=
 1 ms per frame (the step budget excludes edits between steps); the edit bandwidth (`edit_bytes_per_second`) is reported
 against the upload budget below.
 
@@ -4829,6 +4865,7 @@ unless the size is what they test: a test that reads the terrain selection, the 
 switches the terrain draws off (`PrototypeSettings::terrain`; the selection and the uploads run anyway). Goldens keep
 their setup. S28a: physics test worlds use 2 m chunks and few bodies; worlds without a non-static body build no
 colliders; a residency test that counts parts runs without `PartColliders` (`PhysicsConfig::terrainColliders`).
+S28b: the vehicle tests drive one car on the floor plane of a flat space.
 
 ## 18. Files, names and cookbook
 
@@ -4910,7 +4947,7 @@ these stages keeps the demos working and shows its feature in them (screenshots 
 |---|---|---|
 | Flight simulator | the large world and efficient rendering: a small airplane over a 32 km generated overworld (S23c: the integer `OverworldGenerator`: land over the 32 km space with mountain ranges, inland seas, rivers and lakes, ruin sites, forests, rocks and ruins to the horizon: tier-1 far content with impostors since S27e, CDLOD terrain); flight model with lift, drag, stall and crashes; the demo mode's autopilot flies a circuit past the fixed ruin | `samples/games/flight/`, `game_flight` |
 | Platformer | character animation: one level of platforms, a humanoid of boxes with procedural skeletal animation (idle, walk and run cycles blended by speed, jump and fall poses, landing squash; blend weights sum to 1), a kinematic controller (coyote time, jump buffer, variable jump height, sub-stepped box collision); the demo runner plays the level; S21: an enclosed cellar (space 1) behind a door (`SpaceLink`, the interact action F, the engine's `spaceLinkSystem`), `--demo --cellar` runs the demo through it | `samples/games/platformer/`, `game_platformer` |
-| Racing | physics and world: a car (rigid body on four spring-damper wheels, tire friction circle) on a closed track placed on gentle, tree-poor land of the world prototype; checkpoints and lap times; the demo mode's AI driver races | `samples/games/racing/`, `game_racing` |
+| Racing | physics and world: a car on Jolt's vehicle constraint (S28b: `Collider` + `RigidBody` + `WheeledVehicle` from `VehicleParameters` v2; before: a transitional spring-damper model) on a closed track placed on gentle, tree-poor land of the world prototype (the track a collision mesh, the terrain a height field); checkpoints and lap times; the demo mode's AI driver races | `samples/games/racing/`, `game_racing` |
 
 `game_world` (the world prototype on `EngineApp`, §19) has a terraform mode since S22 (game policy, D14): T toggles it,
 the left / right mouse button raises / lowers (1..4: add, subtract, flatten, smooth) the terrain under the mouse
@@ -5013,7 +5050,8 @@ checks the far nodes from the circuit (levels 0..4, the farthest set beyond 15 k
   | flight | `AircraftControls` (sticks, `throttleChange`; on the driver) | `OwnerAuthoritative` | the driver's owner (`applyInput`, the owner-side demo pilot) |
   | flight | `AircraftState` (with the throttle lever `throttle`) | `Host` | `flightModelSystem` (the lever from the driver's `throttleChange`); the `Autopilot` sets the lever directly |
   | racing | `VehicleControls` (on the driver) | `OwnerAuthoritative` | the driver's owner |
-  | racing | `VehicleState`, `LapState` | `Host` | `vehicleSystem`, `lapTimerSystem` |
+  | racing | `VehicleState`, `LapState` | `Host` | `vehicleVisualSystem` (S28b: copied from the body and the wheels), `lapTimerSystem` |
+  | racing | `Collider` / `RigidBody` / `WheeledVehicle` (engine) | `HostReliable` / `Never` / `Never` | the physics system (S28b) |
   | racing | `DriverState` (AI progress) | `Never` | the AI on the host |
   | platformer | `CharacterMotion`, `Transform` of the hero | `OwnerAuthoritative` | `characterControllerSystem` (`RunOn::Both` over `ownedBy(localPeer)`) |
   | platformer | `RunState` | `Host` | the hero's game object |
@@ -5038,7 +5076,8 @@ checks the far nodes from the circuit (levels 0..4, the farthest set beyond 15 k
   | `MeshRenderer` (flat colored meshes, one draw per object, `shader/vulkan/games/`; all three games) | `RenderInstance` entities, level geometry as instance sets, cosmetic dynamics [done: S19b] | S19b |
   | `ChaseCamera` (all three games) | the camera rig (third-person and chase cameras) | S35 |
   | procedural box animation of the platformer | skinned meshes, animation state and pose LOD | S34 |
-  | platformer `CharacterController`, racing `Vehicle` | `CharacterVirtual`, Jolt's vehicle constraint | S29, S28 |
+  | platformer `CharacterController` | `CharacterVirtual` | S29 |
+  | racing `Vehicle` | Jolt's vehicle constraint (`WheeledVehicle`) [done: S28b] | S28 |
   | `GameInput` key helpers | the input action map [done: S13b] | S13b |
   | the render-side pose cache (`PoseHistory`) [done: S19b], the world context for the height field | the extract with `RenderPose` and `interpolatedPose` (S19b), `world.terrainHeight` (S20) | S19b, S20 |
   | cosmetic dynamic instances of the racing wheels and the platformer's limbs (`CosmeticDynamics`), level geometry registered directly on the scene (`LevelGeometry`) | skinned meshes (S34); level content from the world plan and tier-1 pieces (S23a, S30) | S34, S23a |
@@ -5196,7 +5235,7 @@ GitHub Actions; "local" = GPU checks with MCP.
 | S27c | Impostors | Billboard and octahedral relightable impostors as a fifth LOD (two pipeline classes), the bake on the device and `--bake-impostors`, impostor shadow casters in the far cascades and the shadow atlas (the shadow pipeline table's impostor entries, S36a2) (§10.4, §10.7, §14) [exists] | S27a | the impostor tests and the goldens `impostor_kinds`, `far_forest` (CI) |
 | S27d | Retiring a generator version | `Generator::retirement()`, stored placement bases of retired versions (moved from S25; §15.3), the background conversion, `BASE` / `RBAS` / `CIDX` 2, base snapshots and region far bases (§13.2, §15.1) [exists] | S27b | the retirement tests and the goldens of both formats (CI) |
 | S27e | Flight to the horizon | `flight_overworld` v2 with hierarchical slots, far content and impostors in the flight demo, `fullRadius` 1200 m, `--benchmark crossing` (also headless) (§18.4) | S27c, S27d | flight across 32 km at 200 m/s: 0 streaming stalls; p99, max frame time and the far GPU time reported (local); flight demo flight to the horizon reviewed (local) [exists] |
-| S28 | Physics core (S28a done: core; S28b planned: vehicles and the racing demo) | Jolt required by the engine (CMake default, all engine CI jobs), `PhysicsWorld`, terrain and compound colliders, edit patches, bodies (recreated from components on load), `collisionAssets`, contacts (§7.9, §11); tech demo: the racing car on Jolt (vehicle constraint) | S24 | physics scenarios incl. the repeat and save/load variants; an edit on a chunk corner without a rebuild; Jolt's diagonal equals the terrain surface rule (CI); terraforming benchmark re-run with collider patches within §17.10 (local); `AGENTS.md` updated (`SAIGA_WITH_JOLT` default); the racing demo drives on Jolt (local) |
+| S28 | Physics core (done: S28a core, S28b vehicles and the racing demo) | Jolt required by the engine (CMake default, all engine CI jobs), `PhysicsWorld`, terrain and compound colliders, edit patches, bodies (recreated from components on load), `collisionAssets`, contacts (§7.9, §11); tech demo: the racing car on Jolt (vehicle constraint) | S24 | physics scenarios incl. the repeat and save/load variants; an edit on a chunk corner without a rebuild; Jolt's diagonal equals the terrain surface rule (CI); terraforming benchmark re-run with collider patches within §17.10 (local); `AGENTS.md` updated (`SAIGA_WITH_JOLT` default); the racing demo drives on Jolt (local) |
 | S29 | Characters and proxies | `CharacterVirtual` movers, client proxy bodies (§11, §13.3); tech demo: the platformer character on `CharacterVirtual` | S28, S16, S16b | character scenarios incl. host + client (CI); `--benchmark host_step` without clients within §17.10 and with 0 streaming stalls (local); the platformer demo runs on `CharacterVirtual` (local) |
 | S30 | Placed pieces | Piece types, per-chunk piece arrays, stamped pieces of prefabs, rendering, merged far meshes per region and summary input, colliders, light descriptions (through `RenderScene::addLights`, one list per chunk, S36b), queries, live modifications (§12.5); its `game_world` baselines stay on the prototype fixture until S48 | S27, S28 | build-a-wall scenario incl. save/load and host + client (CI); synchronous cell rebuild for a piece edit in a full base cell within the step budget; `host_step` re-run with the placed-piece base (local) |
 | S31 | Promotion and grass edits | `promote`/`demote`, tombstones from interaction, `editGrass` (§6, §12.5) | S30 | chop-a-tree scenario incl. save/load and host + client (CI) |

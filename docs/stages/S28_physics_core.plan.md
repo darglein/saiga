@@ -1,6 +1,6 @@
 # S28: Physics core
 
-Status: S28a implemented (see "Results (S28a)" at the end; S28b open). Plan written 2026-12-08 on branch `stage-s28`,
+Status: S28a and S28b implemented (see "Results (S28a)" and "Results (S28b)" at the end). Plan written 2026-12-08 on branch `stage-s28`,
 based on `master` at 1324e2739 with S26c, S19d and S27f merged; review rounds 1 and 2 (Fable) applied; round 1: 16-bit height fields (measured drift at 8 bits), the object library's export
 define, contacts as entity-pair begin events, the collider delivery rule and the reset paths, the collision hash in the
 handshake, client colliders in worlds without streaming, the body-sync details.
@@ -1030,3 +1030,64 @@ sphere 1.44 us, cell rebuild 0.11 ms, chunk build 4.6 ms; `MutableCompoundShape`
     unchanged. The pending-edit patch of P12 is tested on the collision sets' pool path
     (`PhysicsTerrain.PendingEditPatchedOnDelivery`); in streaming worlds an edit while the core parts are pending is in
     the job's snapshot.
+
+## Results (S28b)
+
+S28b (plan steps 7-10) is implemented on `stage-s28b`, stacked on `stage-s28`. Measurements on the 24-thread desktop
+(GCC 15 RelWithDebInfo with asserts for the tests and the benchmark; the games from the Clang 19 build with samples,
+`SAIGA_WARNINGS_AS_ERRORS` and `SAIGA_CONTENT_UBSAN`).
+
+**Tests** (alone, wall clock incl. process start): `test_engine_vehicle` 0.03 s (6 tests: `CreatedWithTheBody`,
+`InputDrivesAndBrakes`, `StateWrittenBack`, `LoadRestoresGearAndWheelSpin`, `SettingsChangeRecreates`,
+`DisabledWhileFrozen`), `test_engine_physics_scenarios` 0.45 s (8 scenarios x 6 variants, with `vehicle_drives`),
+`test_engine_terrain_benchmark` 1.23 s (`ColliderPatches` 0.57 s). Full `ctest --parallel 4` (CI recipe, GCC): 119 of
+119 pass. Game scenarios (Clang build): `game_racing --scenarios` 24 passed (4 scenarios x 6 variants, with the new
+`stands_on_track`), `game_flight` 39, `game_platformer` 48.
+
+**Racing.** The AI's first lap: 61.08 s (S28a: 61.57 s on the transitional model; the save/load variant 60.98 s,
+within the scenario's 0.5 s); the AI (`DriverModel`) needed no retuning. `accelerates_on_track` keeps its checks
+(> 12 m/s within 15..40 m of the start, four wheels down). Headless screenshots of `--demo` and `--demo --coop`
+reviewed: the cars sit on the asphalt with four wheels on the ground at 77-87 km/h.
+
+**Terraforming benchmark** (`TerrainEditBenchmark.ColliderPatches`, user decision 1; prototype hook, 1 m, no resident
+tiles, 600 edits, three runs): `terrain_edit_ms` with the patches median 0.41 ms, **p95 0.80-0.81 ms** (budget 1 ms);
+without colliders median 0.215 ms, p95 0.43 ms; `collider_patches` 2398 (4.0 per edit), `collider_rebuilds` **0**,
+`collider_patch_samples` 711 728 (1186 per edit); the patch time per edit (median difference) 0.20 ms. The windowed
+`game_world --benchmark terraform` gained the marker bodies and the keys and was not run (user decision 1).
+
+**Deviations from the plan:**
+
+1. **`WheeledVehicle::centerOfMassOffset`** (not in P19's sketch): P20 lowers the car's centre of mass, which
+   `Collider::offset` cannot do (it moves the shape and its centre of mass together); the vehicle's body shape is
+   wrapped in an `OffsetCenterOfMassShape`. **`gear` defaults to 0** (neutral, Jolt's start; the sketch said 1, which
+   made a resting car creep forward at idle).
+2. **The clutch and gear-switch timers are not written back** (P19 lists engine rpm, gear and the wheels): a car loaded
+   during a gear switch continues with the clutch engaged; `LoadRestoresGearAndWheelSpin` saves after the switch and
+   bounds the driven wheels' spin within 25 % after one step (wheelspin under full throttle), the free wheels within
+   2 %.
+3. **Wake rule**: throttle and steering wake a sleeping vehicle, the brakes do not (a parked car with the hand brake
+   may sleep). The racing `vehicleSystem` pulls the hand brake without throttle below 1 m/s (on the sloped track a car
+   in neutral rolled away).
+4. **Anti-roll bars**: 6000 N/m (first tuning) threw the car over on landing from its spawn drop; the racing parameters
+   and the engine default use Jolt's 1000 N/m.
+5. **Spawn height**: the car is placed with every wheel at most at full droop above the surface under it (2 cm
+   clearance) and drops onto its wheels; spawning at a nominal resting height put a wheel at its hard point on the
+   sloped track.
+6. **The collider patch reads only the changed samples exactly** and keeps the one-block ring around them from the
+   shape (`GetHeights`; Jolt re-quantizes that ring anyway): with every patched sample read through `terrainSample` the
+   headless benchmark's p95 was 1.09 ms (the hook reads of a world without resident tiles). The accuracy and drift
+   tests (`PhysicsTerrain.*`) pass unchanged. `PhysicsStats::patchSamples` added.
+7. **`VehicleState` v2** drops `surfaceHint` (the old ground queries) and documents `compression` as the suspension's
+   max length minus its length; `previousPosition` is still written in phase 4 by `vehicleSystem` (before the phase-5
+   physics), the lap timer reads it in phase 5. A `reload_data` of the vehicle parameters applies when a car is placed
+   on the track (spawn, respawn: `Collider` and `WheeledVehicle` are removed and added, `RigidBody` rewritten).
+8. **New racing scenario `stands_on_track`** (four wheels down, at rest, at its height above the asphalt, a ray below
+   the car hits the setup static), as the check that the track's collision mesh matches the drawn one.
+9. **Schema and goldens**: the `WheeledVehicle` registration commit regenerates `schema.json` and re-saves the S27d
+   goldens (`save_s27d.bin`, `save_dir_s27d`; the schema is part of a save), as S28a did.
+
+**Not verified**: the windowed terraforming benchmark (not run by decision), MSVC (no Windows machine; CI checks it),
+whether game_world's `TerraformBenchmark` assertion "no hook reads in the measured frames" still holds with the
+collision sets' prefetch builds on the pool (the prefetch chunks around the markers are built in the warm-up frames,
+but this was not run).
+
