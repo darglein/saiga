@@ -1,0 +1,758 @@
+# S28: Physics core
+
+Status: plan (written 2026-12-08 on branch `stage-s28`, based on `master` at 1324e2739 with S26c, S19d and S27f
+merged); not reviewed yet.
+
+Sections follow the stage plan template of S05; "Current state", "Interfaces used", "Decisions", "API", "Algorithms",
+"Implementation steps", "Files", "Risks", "Open questions", "Design-doc amendments" and "AGENTS.md changes" are added
+as in S24-S27 and S36. Decision IDs use the letter **P** (unused by earlier plans).
+
+**Split (P1).** One plan, two parts, each its own PR, opened as stacked PRs (AGENTS.md "Pull Requests"); every commit
+builds without warnings on GCC, Clang and MSVC and passes CI:
+
+- **S28a: Physics core (about 60 files).** Jolt required by the engine (CMake, all three CI jobs), `PhysicsWorld`
+  (one `JPH::PhysicsSystem` per space, phase 5, bodies from the structural log, queries, contacts), the collision
+  assets, terrain height-field colliders per chunk with edit patches, the floor plane of terrain-less spaces, compound
+  colliders of tier-1 instances and prefab static parts, colliders following residency, the physics scenarios.
+- **S28b: Vehicles and the racing demo (about 25 files).** The engine's wheeled vehicle on Jolt's
+  `VehicleConstraint`, the racing car on it (the transitional `Vehicle` model removed), the terraforming benchmark
+  re-run with collider patches.
+
+## Goal
+
+The engine simulates rigid bodies with Jolt Physics (`docs/engine_design.md` §11, row S28 of §22):
+
+- Every engine build links Jolt (no physics-free engine); games use physics only through `World::physics()` and the
+  components `Collider` / `RigidBody` (no Jolt type in any public saiga header).
+- The world collides: terrain as one height field per chunk that uses the terrain surface rule's diagonal and is
+  patched synchronously by terrain edits (an edit on a chunk corner patches the four chunks without a rebuild),
+  terrain-less spaces have their floor plane, tier-1 instances and prefab static parts collide through per-chunk
+  compound cells, and the colliders follow the residency of streaming worlds.
+- Bodies are state in components: created from the structural log, written back in phase 5, recreated from the
+  components after a load or a chunk reload; contacts become sorted `ContactEvent`s.
+- Physics scenarios pass in the plain, repeat (also across thread counts) and save/load variants and the host +
+  client variants.
+- Tech demo: the racing car drives on Jolt's vehicle constraint over the track mesh and the terrain height field.
+
+## Depends on
+
+S24 (streaming, `ChunkResidency::addPart`), S22 (terraforming, `onTerrainChanged`), S23a/S23b (generation pipeline,
+static parts, tombstones, re-snaps), S26c (the parallel schedule: declared systems and `SystemResource`), S16/S16b
+(replication, the driver-entity pattern of the racing demo).
+
+## Rules that apply
+
+- §5.2 rule 2 (no saiga header includes Jolt; amended by P4), R-MECH-1 (radii, layers and vehicle tuning are
+  parameters), R-STATE-1 (body state in components; Jolt state is derived), R-STATE-3 (`Transform` through its setters),
+  R-SYS-1 / R-PAR-1 (the physics system is exclusive; queries from declared systems declare `SystemResource::Physics`),
+  R-DET-1 / §8.6 (scenarios reproducible; contacts and write-backs in a fixed order), R-CONTENT-1 (collider shapes of
+  generated content from integer data with exact conversions), R-NET-1/2 (host-authoritative bodies, host + client
+  variants), R-TEST-1/2 (unit tests per feature, scenarios per mechanism, benchmarks before and after), R-DOC-2.
+- AGENTS.md "Test speed": every new binary about 1 s; existing binaries stay within their budgets (the colliders part
+  of streaming worlds is measured, P12).
+- C++17, GCC/Clang/MSVC without warnings (`SAIGA_WARNINGS_AS_ERRORS`), `SAIGA_ENGINE_API` on exported symbols.
+
+## Current state (grep of `src/saiga/`, 1324e2739)
+
+- No `src/saiga/engine/physics/` directory; nothing links Jolt. `cmake/Dependencies_jolt.cmake` fetches Jolt v5.6.0
+  (git clone of commit e77f1755, `GIT_SHALLOW FALSE`) when `SAIGA_WITH_JOLT` (default OFF) and only
+  `samples/vulkan/sample_vulkan_jolt.cpp` links it; `cmake/Dependencies_engine.cmake` notes the S28 requirement in a
+  comment. The CI jobs never configure Jolt.
+- `ContactEvent {Entity a, b; Vec3 point, normal}` exists (`world/Events.h`, `EngineEvent::Contact`, registered), and
+  `behaviourEventSystem` delivers it to `GameObject::onContact` of both entities (`gameplay/BehaviourEventSystem.cpp`).
+- `ResidencyPart` has `PartBase = 1, PartPlacement = 2, PartStored = 4` with the comment "S28 PartColliders = 8";
+  `ResidencyPartInfo {bit, wanted, build, request, drop}` and `addPart` (S25) exist; added parts are requested
+  independently of the base (`ChunkResidency::requestParts`), built inline in synchronous mode (`buildInline`).
+- `World::onTerrainChanged(space, SampleRect, load)` is the single path of every applied terrain change (host edits at
+  the phase flush or between steps, client messages, `Resync` clears, loads). `World::onRecordChanged(chunk)` reaches
+  every tombstone change.
+- Phase 5 holds only `owner_pose` (`world/TransformSystem.cpp:169`); `SystemResource` has 6 of 8 bits used.
+- `EngineComponent` ends at `IslandState` (20 IDs); no `Collider` / `RigidBody`.
+- Racing: `samples/games/racing/Vehicle.*` is a double-precision spring-damper model on a `GroundHeight` callback
+  (`RacingContext::carGround`: the prototype surface plus `Track::surfaceOffset`, the lifted asphalt), run by
+  `vehicleSystem` (phase 4, declared) on a copy of `VehicleState` + `Transform`; `lapTimerSystem` reads
+  `VehicleState::previousPosition` in phase 4. The track is drawn by `RacingRender` from a mesh built inline
+  (`RacingRender.cpp:70-95`); it has no collision representation besides `surfaceOffset`.
+- Verified in the Jolt v5.6.0 sources (`HeightFieldShape.cpp:908-925`, `GetTrianglesNext`): a height-field cell (x, y)
+  is split into (x, y)-(x, y+1)-(x+1, y+1) and (x, y)-(x+1, y+1)-(x+1, y), i.e. along (x, y)-(x+1, y+1), with the
+  local position `(x, h, y)`: x along +X and y along +Z. That is the diagonal of §12.2 ((i, k)-(i+1, k+1), k along z).
+  `SetHeights` needs block-aligned rectangles and recompresses one block ring on the negative sides; values outside
+  `[GetMinHeightValue(), GetMaxHeightValue()]` are clamped (fixed at creation by `mMinHeightValue` / `mMaxHeightValue`);
+  the sample count is rounded up to the block size with `cNoCollisionValue` padding by Jolt itself.
+- Jolt's CMake puts its ISA flags on the target as **PUBLIC** compile options (`Jolt.cmake:1004`: `-mavx2 -mbmi
+  -mpopcnt -mlzcnt -mf16c` (+ `-mfma`), MSVC `/arch:AVX2`): a plain `target_link_libraries(saiga_engine PRIVATE Jolt)`
+  would compile every engine source with AVX2/FMA (P3).
+- Measured locally (24-thread desktop, GCC 15, RelWithDebInfo, PCH on, P2's options without its debug-symbol and
+  assert settings): Jolt builds in 17 s wall / 55 s CPU at `-j 4` (153 translation units, `libJolt.a` 96 MB with debug
+  info). A static saiga build that links Jolt
+  privately fails at generate time (`install(EXPORT ...) includes target "saiga_engine" which requires target "Jolt"
+  that is not in any export set`); adding Jolt to the export set fixes it (tested in a scratch project, P2).
+
+## Interfaces used (existing names)
+
+`World::registry()`, `structuralLog()` (`addConsumer`, `consume`, `Record::unloaded`), `viewAll`, `simulated(e)`,
+`rootOf`, `heldRoot`, `chunkReady`, `spaceHasTerrain`, `spaceCount`, `spaceTemplate`, `terrainSample`,
+`terrainHeight`, `generation()` (`chunkBase`, `chunkPlacement`, `staticList`, `contentSource`),
+`effectivePlacementVersion`, `effectiveRecord`, `tierOnePosition`, `terrainEdits()` (`sequence`), `residency()`
+(`addPart`, `addListener`, `ready`), `terrain().streamingPool()`, `onTerrainChanged`, `onRecordChanged` listeners,
+`setWorkerThreads`, `isHost`, `ownerOf`, `stepDt`; `Transform` setters / `teleport` / `wasTeleported`;
+`LocalTransform`; `SystemList::add`, `SystemAccess`, `exclusiveOnly`; `contentRotation` (`content/ContentConvert.h`:
+the yaw quaternion from the TrigTable half angle, no libm); `terrainSurfaceDouble` (`core/math/TerrainSurface.h`);
+`kHeightUnit`, `chunkOrigin` (`core/math/ChunkId.h`); `ScenarioWorld`, `ScenarioList`, `ScenarioOptions`; `Profiler`
+scopes and counters; `WorldApi::worldStatus`.
+
+## Decisions
+
+- **P1 Two parts.** S28a is testable without vehicles and holds the engine mechanism; S28b holds the vehicle API, the
+  only game port and the local benchmark. One PR would exceed 80 files and mix a CMake change of every CI job with a
+  tech-demo port.
+
+- **P2 CMake: Jolt is part of every engine build.**
+  - `SAIGA_WITH_JOLT` defaults to the value of `SAIGA_MODULE_ENGINE` (ON by default); `Dependencies_engine.cmake` sets
+    `MODULE_ENGINE` only with `JOLT_FOUND` and prints `message(WARNING "The engine module needs Jolt: configure with
+    -DSAIGA_WITH_JOLT=ON")` when the engine was requested without it (a build directory configured before S28 has
+    `SAIGA_WITH_JOLT=OFF` cached and would silently lose the engine otherwise; the CI's `grep -q "define
+    SAIGA_USE_ENGINE"` turns that into a failure). The option text becomes "Download and build the Jolt physics
+    library (FetchContent): required by the engine module, used by the physics samples".
+  - Jolt options in `Dependencies_jolt.cmake` (all `CACHE` defaults, overridable): `DOUBLE_PRECISION ON` (§9.1),
+    `CROSS_PLATFORM_DETERMINISTIC OFF` (P10), `USE_ASSERTS ${SAIGA_ASSERTS}` (Jolt's asserts follow saiga's; the
+    handler prints and aborts like `SAIGA_ASSERT`), `DEBUG_RENDERER_IN_DEBUG_AND_RELEASE OFF`,
+    `PROFILER_IN_DEBUG_AND_RELEASE OFF`, `ENABLE_OBJECT_STREAM OFF` (no debug drawing, Jolt profiler or serialization is
+    used; less to compile), `GENERATE_DEBUG_SYMBOLS OFF` (the build type's flags decide; Jolt's own `/Zi` would write
+    a shared PDB that ccache cannot cache on MSVC), the existing static / PIC / warnings / MSVC runtime / LTO / GPU
+    settings unchanged. The ISA options keep Jolt's defaults (SSE4.2, AVX, AVX2, FMA, F16C, LZCNT, TZCNT): Jolt and the
+    physics sources require an x86-64-v3 CPU (the Steam Deck and the CI runners qualify; Open question 3).
+  - The download becomes the release tarball (`URL https://github.com/jrouwe/JoltPhysics/archive/<commit>.tar.gz`,
+    the same commit e77f1755) with `URL_HASH SHA256=<computed in step 1>` instead of a full git clone with history
+    (`GIT_SHALLOW FALSE` today; every CI job downloads it at configure); `FETCHCONTENT_SOURCE_DIR_JOLTPHYSICS` keeps
+    working for offline builds (AGENTS.md).
+  - `set_target_properties(Jolt PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)` (Jolt's symbols
+    stay inside `libsaiga_engine.so`, as glslang's inside `saiga_core`; `JPH_EXPORT` is empty for a static Jolt) and
+    `DISABLE_PRECOMPILE_HEADERS ON` when `CMAKE_CXX_COMPILER_LAUNCHER` is set (ccache does not cache translation units
+    that use a precompiled header; measured cost of a cold build without PCH in step 1).
+  - Shared saiga (all three CI jobs, incl. Windows MSVC with `SAIGA_BUILD_SHARED=ON`): the static, position-independent
+    `Jolt` is linked privately into `saiga_engine` (P3); `saiga_engine.dll` exports nothing of Jolt. Static saiga
+    (`SAIGA_BUILD_SHARED=OFF`): `install(TARGETS Jolt EXPORT ${LIB_EXPORT} ARCHIVE DESTINATION ${INSTALL_LIB})` (the
+    archive only; no Jolt headers are installed because no installed header includes them), which the scratch test
+    showed is what the export set needs. Decided instead of requiring shared libraries: the static configuration
+    configures today and should keep doing so.
+  - CI: no workflow change is required (every job that builds the engine now builds Jolt because of the default). The
+    jobs' configure output gains `Package Jolt ... Yes`; the existing `grep -q "define SAIGA_USE_ENGINE"` checks that
+    Jolt was found. Build-time impact: about 1 min CPU per cold Linux job and 2-3 min on Windows (estimated from the
+    local measurement; recorded in Results), near zero with a warm ccache (PCH off). The Clang job now also builds
+    `sample_vulkan_jolt` with `-Werror` (P3 makes Jolt's include directory a system directory).
+
+- **P3 Jolt is confined to the physics sources.** `src/saiga/engine/physics/*.cpp` are compiled as an object library
+  `saiga_engine_physics` (`add_library(... OBJECT)`, PIC, `SAIGA_DLL_EXPORTS`, the engine's private flags and include
+  directories, `target_link_libraries(saiga_engine_physics PRIVATE Jolt ${ENGINE_TARGETS})`), whose objects are part
+  of `saiga_engine` (`target_sources(saiga_engine PRIVATE $<TARGET_OBJECTS:saiga_engine_physics>)`), and `saiga_engine`
+  links `$<LINK_ONLY:Jolt>` privately. So only the physics translation units get Jolt's definitions
+  (`JPH_DOUBLE_PRECISION`, ...), its include directory (as `SYSTEM`: `INTERFACE_SYSTEM_INCLUDE_DIRECTORIES` set on
+  `Jolt`, so `-Werror` / `/WX` do not apply to Jolt's headers) and its ISA flags; every other engine source keeps the CI
+  codegen (no AVX2, no FMA contraction, which matters for the exact double conversions of R-CONTENT-1). `ENGINE_SRC`
+  excludes `physics/*.cpp` from the main glob. Every physics `.cpp` starts with `#ifndef JPH_DOUBLE_PRECISION #error`.
+
+- **P4 Where Jolt types may appear.** Public headers (`physics/PhysicsWorld.h`, `PhysicsTypes.h`, `CollisionAssets.h`,
+  the components) contain no Jolt type (pimpl). Jolt types appear in `physics/*.cpp` and in the private headers
+  `physics/internal/*.h`, which only those `.cpp` files include; the root `install(DIRECTORY ...)` excludes
+  `engine/physics/internal`. A lint test (`PhysicsLint.JoltOnlyInPhysics`, `tests/test_engine_physics.cpp`) scans
+  `src/`, `samples/games/` and `tests/` and fails on `#include <Jolt/` or `physics/internal/` outside
+  `src/saiga/engine/physics/`. §5.2 rule 2 is amended ("only in `.cpp` files" → "only in `engine/physics/*.cpp` and
+  `engine/physics/internal/`"): several translation units (world, terrain, compound cells, vehicles) need the same
+  Jolt glue.
+
+- **P5 Job system: Jolt's own `JobSystemThreadPool`, not a `JobPool` adapter.** `PhysicsWorld` creates
+  `JPH::JobSystemThreadPool(cMaxPhysicsJobs, cMaxPhysicsBarriers, workerThreads - 1)` lazily (the caller participates
+  in Jolt's barrier, so the total equals `WorldSetup::workerThreads`), `JobSystemSingleThreaded` for 1 thread, and
+  follows `World::setWorkerThreads` (`SetNumThreads`). Reasons: (1) the physics system is exclusive (S26c): while Jolt
+  runs, the frame `JobPool`'s workers are idle (blocked on its condition variable), so two thread sets never compete;
+  (2) a `JobSystemWithBarrier` adapter needs a non-blocking submit with dependency-driven re-queues on `JobPool`, whose
+  design is one `parallelFor` job at a time with serialized callers (§8.5); adding a task queue to the core pool for
+  one consumer is more risk than Jolt's tested pool; (3) Jolt's pool sleeps on a semaphore when idle. Cost: a second
+  set of idle threads per World that has physics (none for the many test worlds without bodies: created on first use).
+  §8.5 and R-PAR-1 are amended (Jolt jobs on Jolt's pool, sized by the world's worker count); the S26c plan's remark
+  that S28 adds a submit/wait API to `JobPool` is void (a DAG executor would add it with its own consumer).
+
+- **P6 One `JPH::PhysicsSystem` per space, created on first use.** A space gets its system when it gets its first body,
+  terrain collider, floor plane or static collider. `PhysicsConfig` (in `WorldConfig::physics`) sets the capacities
+  (`maxBodies` 65536, `maxBodyPairs` 65536, `maxContactConstraints` 16384), gravity, `collisionSteps` (1) and the
+  temp allocator (16 MiB, one per World, lazily). Object layers: `NonMoving` (static and frozen bodies, terrain, floor,
+  cells), `Moving` (dynamic and kinematic), `Character` (reserved for S29), `Trigger` (sensors: contacts only); broad
+  phase layers `NonMoving`, `Moving`. The Jolt process state (default allocator, `Factory`, `RegisterTypes`, the
+  trace and assert handlers) is initialized once per process (`std::call_once`, never torn down: one copy of Jolt in
+  `saiga_engine`, §5.2).
+
+- **P7 Bodies are entities with `Collider` + `RigidBody`, on the host.** Created and destroyed from the structural log
+  (the physics consumer reads it at the start of phase 5: adds in log order, removals incl. `unloaded`), never at load
+  time: a loaded world's `save()` equals the loaded bytes (the save/load variant's check) and the bodies appear in
+  the first phase 5 after the load with the saved velocities. The entity -> body table is internal (a vector by
+  entity index with the generation); the design's `RigidBody::body` field is dropped (a field outside `visit` is lost
+  by every copy path: saves, replication, entity groups; a design-doc amendment). `Collider` is immutable while the
+  body exists (a change is `remove<Collider>` + `add<Collider>`). Children: a child with `Collider` + `RigidBody` must
+  be `Kinematic` (another type: no body, one log line per entity); it is moved in phase 5 to its parent's pose of this
+  step composed with its `LocalTransform`. Client-owned roots get a kinematic body on the host whatever their type,
+  moved to the pose `ownerPoseSystem` wrote (§13.3). Clients create no bodies in S28 (proxies are S29); `Collider` is
+  `Replicate::HostReliable` and `RigidBody` `Replicate::Host`, so S29's proxies have their data.
+
+- **P8 Motion state follows components.** At the start of phase 5, per body in entity-index order: the body's space
+  follows `Transform::space()` (a moved entity leaves one system and enters the other with its velocities); a pose that
+  differs from the pose physics last wrote is a game move: dynamic bodies are set there (`SetPositionAndRotation`,
+  activated), kinematic bodies move there with `MoveKinematic` over the step (a `teleport()` sets the pose directly);
+  `RigidBody` velocities that differ from the last written ones are pushed. `PhysicsWorld::addImpulse(e, J)` is
+  `linearVelocity += J / mass` on the component and `setVelocity` writes it (Jolt's centre-of-mass impulse is exactly
+  that velocity change), so a declared system calls them with `writes<RigidBody>()` and needs no physics resource.
+  **Frozen and held bodies**: a body whose entity is not `Simulated`, or (streaming worlds) whose bounds touch a chunk
+  without a built collider, is switched to `EMotionType::Static` (created with `mAllowDynamicOrKinematic`) and back,
+  in entity order; its velocities stay in `RigidBody` (§11, and the "host bodies there stay frozen" rule of §12.3).
+  After the step, active non-static bodies write `Transform` (setters) and `RigidBody` velocities in entity-index
+  order (never in `GetActiveBodies()` order, which is not deterministic).
+
+- **P9 Contacts.** A `ContactListener` collects `OnContactAdded` (begin of a contact, not persisted contacts) of pairs
+  with at least one entity body into a mutex-protected vector (contacts are rare against steps); after the update the
+  list is sorted by (entity index a, entity index b, sub-shape 1, sub-shape 2) with `a.index < b.index` (a world
+  collider is `Entity{}`, sorted last as b) and emitted as `ContactEvent {a, b, point (the first manifold point in
+  world coordinates), normal (from a to b)}`; readable in the next step (phase 2 delivers it to both game objects;
+  `deliver` skips `Entity{}`). Sensors (`CollisionLayer::Trigger`) produce the same event. A begin-only event keeps
+  the event count proportional to new contacts; "still touching" is a query (S29 adds ground contacts for
+  characters).
+
+- **P10 Determinism.** `CROSS_PLATFORM_DETERMINISTIC` stays OFF: only scenarios must be reproducible, with one binary
+  (§8.6, §20); host and clients never need equal physics (clients receive poses). Jolt is deterministic for the same
+  binary and the same API call order; the engine calls it in a fixed order (log order, entity order, `ChunkId` order
+  for colliders, `SpaceId` order for updates, sorted contacts, sorted query results). The physics scenarios run the
+  repeat variant with `varyThreads` and `compareSchedules` (Jolt with 1 and 3 threads); Jolt's results are expected to
+  be independent of the thread count (its own performance test hashes the final state per thread count). If that
+  fails, the scenarios turn `varyThreads` off and §11's "may depend on the thread count (accepted)" stays (Risk 2).
+  The save/load variant runs without `strictContinuation`: body IDs, sleeping and contact caches start fresh after a
+  load (§11), so the checks use tolerances; the bytes check (load then save) is exact (P7).
+
+- **P11 Terrain colliders: one `HeightFieldShape` per chunk, exact samples, patched in place.**
+  - Samples: the chunk's closed `(N + 1)^2` grid (N = 256 / baseSpacing; borders shared with the neighbours) from the
+    `ChunkBase` heights plus the deltas (`terrainSample`), as floats relative to the chunk's reference height `ref`
+    (the minimum height of the base): `(h - ref) * kHeightUnit` is exact in float (|h - ref| < 2^24 units, a
+    power-of-two scale). The body sits at `(chunkOrigin.x, ref * kHeightUnit, chunkOrigin.z)` in double (`RVec3`),
+    the shape's scale is `(baseSpacing, 1, baseSpacing)`, offset 0: positions are exact in double, the shape stays
+    local.
+  - The diagonal matches §12.2 without a rotation (verified above); the CI test of P17 checks it on saddle cells.
+  - `mBlockSize = PhysicsConfig::terrainBlockSize` (4), `mBitsPerSample = terrainBitsPerSample` (8): 257 samples are
+    padded to 260 by Jolt with `cNoCollisionValue` (no triangles beyond the chunk), so the border samples 256 lie in a
+    patchable block. `mMinHeightValue = min - margin`, `mMaxHeightValue = max + margin` (relative to `ref`) with
+    `margin = SpaceTemplate::terrainEditMargin` (64 m). Quantization bound (the accuracy test uses it): per block
+    `(blockMax - blockMin) / (2^bits - 1)` plus the shape's 16-bit step `(max - min + 2 margin) / 65534`, plus 1e-4 m
+    float error; 1-2 cm on steep 1 m terrain, millimetres on gentle terrain. Memory: about 70 KB per 1 m chunk.
+  - Edits (P13) patch with `SetHeights` on the block-aligned rectangle that contains the changed samples grown by one
+    block on every side (exact values from `terrainSample` for the whole rectangle: Jolt's own recompression of the
+    negative-side ring then only re-encodes blocks whose range did not change, so repeated edits do not drift; checked
+    by the 600-edit test), then `NotifyShapeChanged` and `ActivateBodiesInAABox` over the patched box. A changed value
+    outside the shape's range (the edit margin exhausted) or a rectangle covering more than half of the chunk rebuilds
+    the chunk's shape synchronously (`SetShape` with a new shape); counted as `terrainRebuilds`.
+  - Bit depth: 8 bits (Jolt's default, the design's value) unless the accuracy test's bound is not met on the test
+    generator's steepest chunk; 16 bits doubles the memory (Open question 4).
+
+- **P12 Which chunks have colliders (streaming and not).**
+  - **Streaming worlds**: `PartColliders = 8` through `ChunkResidency::addPart` on every peer: wanted for a chunk of a
+    space with terrain, or with tier-1 slots that have collision assets, or with static parts with collision assets
+    (`PhysicsConfig::terrainColliders` false turns it off for worlds that never use physics). The request submits a
+    pool job (the chunk's priority) that gets the `ChunkBase` and `ChunkPlacement` through its `ContentSource` (cached;
+    D8's in-flight rule) and builds the shapes (height field and compound cells from base content; Jolt shapes are
+    reference counted and may be created off the main thread); `done()` on the main thread (phase 7) adds the bodies
+    and applies the modification state as it is now: when the chunk's terrain sequence changed since the request, it
+    patches the deltas' bounding rectangle and rebuilds the cells of changed tombstones (G6's "results apply when
+    ready; edits never wait"). Synchronous mode builds inline. `drop` removes the bodies. So arrivals, complete points,
+    the client's mover hold and loading screens wait for colliders as §12.3 and §12.4 state. Clients build them too
+    (queries, S29's characters), gated like every part by the client's modification gate.
+  - **Worlds without streaming** (nothing is resident there): a **collision set** per space owned by `PhysicsWorld`,
+    centred on the roots with a non-static `RigidBody` (S29's characters are such bodies): chunks within
+    `PhysicsConfig::requiredMargin` (32 m) of a centre body's bounds are required and built synchronously at the start
+    of phase 5 (in `ChunkId` order) if missing; chunks within `prefetchRadius` (192 m) are prefetched as pool jobs
+    (inline with the World's synchronous mode, `setStreamingSynchronous`, which `ScenarioWorld` sets on every world, so
+    scenarios stay reproducible); chunks beyond `prefetchRadius + 64` m of every centre are dropped. Static bodies
+    and players without bodies are not centres, so worlds without physics (most tests, `game_world`) build no
+    colliders and evaluate no chunk bases.
+  - **Terrain-less spaces** (flat and enclosed, `terrainHeight` = 0): one static `PlaneShape` at y = 0 with the
+    space's half extent, so the collision floor equals `terrainHeight` everywhere (§12.2, §12.4). Enclosed spaces
+    collide additionally with the static parts of their authored prefabs (P14).
+
+- **P13 Edit patches are synchronous and every peer patches.** `World::onTerrainChanged` calls
+  `PhysicsWorld::terrainChanged(space, box)` (load changes too): every built chunk collider whose closed range
+  intersects the box is patched in the requesting step (at the phase flush, or at once between steps), on the host
+  and on clients, before the step continues: an edit on a chunk corner patches the four chunks (the shared border
+  samples in each) and rebuilds none. `TerrainEditedEvent` and the re-snap queue are unchanged. Tier-1 `ReSnapOnEdit`
+  instances in the box grown by one sample change their y: the compound cells containing them are rebuilt in the same
+  call (P14). A rebuild of a pending collider (job in flight) is not needed: its result is patched when applied (P12).
+  The patch cost counts in the edit's time (`terrain_edit_ms` of the terraforming benchmark).
+
+- **P14 Compound colliders of tier 1 and prefab static parts.** Per chunk a grid of `cellsPerChunkSide`^2 cells
+  (8 x 8 of 32 m); each non-empty cell is one static body with a `StaticCompoundShape` of its sub-shapes. Sources:
+  - tier-1 instances of the chunk's placement at its effective version, without tombstones, of slots that are not
+    `Cosmetic` (§17.9), whose mesh name (`GeneratorSlot::meshes[meshSlot]`) has a collision asset of the same name;
+    pose from the instance's integers (x, z in 1/256 m, y in height units or `tierOnePosition` for re-snapped ones,
+    yaw by `contentRotation` (the TrigTable half angle), uniform scale `scale / 1024` as a `ScaledShape`);
+  - static parts of the plan (`staticList(chunk)`) whose mesh name has a collision asset (enclosed spaces' authored
+    geometry, the ruins of flight).
+  A tombstone (`onRecordChanged`) rebuilds the cells that held the removed keys (diff against the tombstones the cell
+  was built with); a re-snap rebuilds the affected cells (P13). The choice `StaticCompoundShape` vs
+  `MutableCompoundShape` is measured in S28a (`test_engine_physics_benchmark`, 10^4 boxes per chunk: ray and sphere
+  query cost, cell rebuild cost) and the faster for queries is kept, as §11 asks; the default and the expectation is
+  static (it has a bounding tree; rebuilds of a 32 m cell are small). The mapping "mesh name = collision asset name"
+  needs no change of slots, prefabs or their hashes; a game that wants another shape registers the asset under the
+  mesh's name.
+
+- **P15 Collision assets come from the setup, with the World.** `WorldSetup::collisionAssets` becomes
+  `void (*collisionAssets)(CollisionAssetList& list, const World& world)` (deviation from §7.9's
+  `(CollisionAssetList&)`: a game builds its assets from its context or data files, as `renderAssets` does; the racing
+  track mesh comes from `RacingContext`). Called once at the end of the World constructor after `renderAssets`.
+  `CollisionAssetList::add(const char* name, const CollisionMeshData&)` registers a named asset (parts: box, sphere,
+  capsule, cylinder, convex hull, triangle mesh; integer vertices and extents in `kHeightUnit` = 1/1024 m, R-CONTENT-1:
+  exact conversion to float by a power-of-two scale); `addStatic(SpaceId, const char* name, const Vec3& position,
+  const Quat& rotation)` places setup geometry (a level, a track) as a static body in every World of the setup, on
+  every peer, never saved (like the context). Validation at construction (fatal in every build, naming the asset):
+  unique non-empty names, finite extents > 0, valid indices, at most 2^20 triangles, a static placement only of a
+  known asset; a `Collider::mesh` naming an unknown asset or a triangle mesh on a dynamic body gives no body and one
+  log line per entity (data errors are not fatal at run time).
+
+- **P16 Queries and the physics resource.** `raycast` and `overlapSphere` read Jolt only through
+  `NarrowPhaseQuery` with all-hit collectors whose results are sorted ((fraction, kind, entity index, sub-shape) for
+  rays; entity index for overlaps, entities only), so results do not depend on Jolt's broad-phase order. Queries are
+  const and allowed in any phase and in declared systems with `SystemAccess::reads(SystemResource::Physics)`
+  (validated like the other resources); nothing mutates Jolt during a level (bodies, patches and builds happen in the
+  exclusive physics system, at flushes and in phase 7). Before the first phase 5 after a spawn the new body is not
+  there yet (documented).
+
+- **P17 Tests verify the surface rule and the corner edit in CI.** `PhysicsTerrain.DiagonalMatchesSurfaceRule`
+  (saddle cells whose two possible diagonals give heights 1 m apart: raycasts at points on both sides of the diagonal
+  equal `terrainSurfaceDouble` within the bound) and `PhysicsTerrain.CornerEditPatchesWithoutRebuild` run in every CI
+  job (stage table).
+
+- **P18 `ownerImpulse` for host-owned roots in S28, client-owned in S29.** `World::ownerImpulse(e, J)`: host only; for
+  a host-owned root `physics().addImpulse(e, J)`; for a client-owned root it is refused (assert, a log line in release)
+  until S29, where owners simulate their own bodies (the character movers) and the `OwnerCommand` kind exists to
+  apply it. In S28 no owner simulates a body, so the client branch would deliver to nothing.
+
+- **P19 Wheeled vehicles in the engine (S28b).** Jolt's `VehicleConstraint` with a `WheeledVehicleController` behind
+  the engine component `WheeledVehicle` (settings, input, written-back state; `Saved`, `Replicate::Never`): settings
+  per wheel (position, radius, width, suspension min / max length, frequency, damping, max steer angle, brake and
+  hand-brake torque, driven) and per vehicle (engine torque, rpm range, gear ratios, reverse ratio, differential ratio,
+  anti-roll stiffness, max pitch / roll angle); input `forward, right, brake, handBrake` (written by the game in
+  phase 4); state (engine rpm, gear, per wheel angular velocity, rotation angle, steer angle, suspension length,
+  contact) written back after the step and restored when the constraint is created (load, chunk reload), so a loaded
+  car keeps its gear and wheel spin. The constraint is created with the body (an entity with `Collider`, `RigidBody`
+  `Dynamic` and `WheeledVehicle`), its collision tester casts cylinders against `NonMoving` and `Moving`. Changed
+  settings: `remove` + `add` of the component. Vehicles are host-owned (§13.3), so only the host steps them.
+
+- **P20 The racing demo on Jolt (S28b).** The car is `Collider` (the chassis box, centre of mass lowered by
+  `rollCenterDepth`) + `RigidBody` (`Dynamic`, `mass`) + `WheeledVehicle` (from `VehicleParameters`, version 2 with
+  Jolt's parameters, `data/racing/vehicle_parameters.json`); `vehicleSystem` (phase 4) maps `VehicleControls` to the
+  vehicle input; a new `vehicleVisualSystem` (phase 5, after the engine's physics system, host) copies the wheel state
+  into `VehicleState` (`spin`, `compression`, `contact`, `steerAngle`; still `Replicate::Host` for the clients'
+  wheels) and updates `upsideDown`; `lapTimerSystem` moves to phase 5 after it (the pose changes in phase 5 now). The
+  track is a collision asset "racing/track" built from the track surface mesh (one builder `Track::surfaceMesh`
+  shared with `RacingRender`, vertices quantized to 1/1024 m relative to the track's start) placed with
+  `addStatic`; off the asphalt the car drives on the terrain height field (racing's world has no streaming: P12's
+  collision set around the cars). The transitional `Vehicle` model is removed (§18.4's table: done). The scenario
+  numbers (`accelerates_on_track`, the AI's 61.57 s lap) are re-recorded; the AI's `DriverModel` is retuned only if it
+  no longer completes a lap.
+
+## API (public headers; sketches become [exists] in the design doc)
+
+```cpp
+// engine/physics/PhysicsTypes.h
+enum class MotionType : uint8_t { Static, Kinematic, Dynamic };            // EnumNames for visit
+enum class ShapeType : uint8_t { Box, Sphere, Capsule, Cylinder, Mesh };   // Mesh: a collision asset by name
+enum class CollisionLayer : uint8_t { Auto, Character, Trigger };          // Auto: NonMoving / Moving by motion type
+enum class HitKind : uint8_t { None, Body, Terrain, Floor, Cell, SetupStatic };
+struct RayHit { Entity entity; HitKind kind = HitKind::None; Vec3 point = Vec3::Zero(), normal = Vec3::Zero();
+                double distance = 0; ChunkId chunk; };                       // entity only for HitKind::Body
+struct PhysicsConfig                                                         // WorldConfig::physics
+{
+    Vec3 gravity = Vec3(0, -9.81, 0);
+    uint32_t maxBodies = 65536, maxBodyPairs = 65536, maxContactConstraints = 16384;
+    int collisionSteps = 1;  size_t tempAllocatorBytes = size_t(16) << 20;
+    int terrainBitsPerSample = 8, terrainBlockSize = 4;  int cellsPerChunkSide = 8;
+    double requiredMargin = 32, prefetchRadius = 192;    // worlds without streaming (P12)
+    bool terrainColliders = true;                        // streaming worlds: PartColliders (P12)
+};
+struct PhysicsStats { uint32_t spaces, bodies, active, frozen, held, terrainColliders, cells; uint64_t patches,
+                      rebuilds, cellRebuilds, contacts; double stepMs; };
+
+// engine/components/Collider.h (EngineComponent::Collider, Saved, Replicate::HostReliable)
+struct Collider { ShapeType shape = ShapeType::Box; Vec3 halfExtents = Vec3::Zero();   // sphere: x; capsule and
+                  std::string mesh; Vec3 offset = Vec3::Zero();                        // cylinder: x radius, y half
+                  uint8_t layer = 0; double friction = 0.5, restitution = 0; };        // height; layer: CollisionLayer
+// engine/components/RigidBody.h (EngineComponent::RigidBody, Saved, Replicate::Host)
+struct RigidBody { MotionType type = MotionType::Dynamic; double mass = 1;
+                   Vec3 linearVelocity = Vec3::Zero(), angularVelocity = Vec3::Zero();
+                   double linearDamping = 0.05, angularDamping = 0.05, gravityFactor = 1;
+                   bool continuous = false; };                                  // Jolt's LinearCast motion quality
+
+// engine/physics/PhysicsWorld.h (World::physics(); pimpl, no Jolt type)
+class SAIGA_ENGINE_API PhysicsWorld
+{
+   public:
+    bool raycast(SpaceId space, const Vec3& from, const Vec3& to, RayHit& hit) const;           // P16
+    std::vector<Entity> overlapSphere(SpaceId space, const Vec3& center, double radius) const;  // sorted by index
+    void addImpulse(Entity e, const Vec3& impulse);   // RigidBody::linearVelocity += impulse / mass (dynamic)
+    void setVelocity(Entity e, const Vec3& v);
+    Vec3 velocity(Entity e) const;
+    bool collisionReady(SpaceId space, double x, double z) const;   // the chunk's collider is built (true: no terrain)
+    const PhysicsStats& stats() const;
+    // engine-internal: terrainChanged(space, box), recordChanged(chunk), step (the physics system), the residency part,
+    // setWorkerThreads, afterLoad (the collision sets and the frozen state reset)
+};
+
+// engine/physics/CollisionAssets.h
+struct CollisionPart { enum class Kind : uint8_t { Box, Sphere, Capsule, Cylinder, ConvexHull, TriangleMesh } kind;
+                       std::array<int32_t, 3> centre{}; uint16_t yaw = 0;     // 1/1024 m; 65536 = one turn
+                       std::array<int32_t, 3> extents{};                      // box half extents; sphere [0] radius;
+                                                                              // capsule / cylinder [0] r, [1] half h
+                       std::vector<std::array<int32_t, 3>> vertices; std::vector<uint32_t> indices; };
+struct CollisionMeshData { std::vector<CollisionPart> parts; };   // a TriangleMesh part: static / kinematic only
+class SAIGA_ENGINE_API CollisionAssetList
+{
+   public:
+    void add(const char* name, const CollisionMeshData& data);
+    void addStatic(SpaceId space, const char* name, const Vec3& position, const Quat& rotation);
+};
+
+// world/World.h
+PhysicsWorld& physics(); const PhysicsWorld& physics() const;   // §11
+void ownerImpulse(Entity e, const Vec3& impulse);                  // host; host-owned roots (P18)
+// world/SystemAccess.h: SystemResource::Physics (read: queries)
+
+// S28b, engine/components/WheeledVehicle.h (EngineComponent::WheeledVehicle, Saved, Replicate::Never)
+struct VehicleWheel { Vec3 position = Vec3::Zero(); double radius = 0.36, width = 0.28, suspensionMinLength = 0.1,
+                      suspensionMaxLength = 0.4, suspensionFrequency = 1.5, suspensionDamping = 0.5,
+                      maxSteerAngle = 0, maxBrakeTorque = 1500, maxHandBrakeTorque = 0; bool driven = false;
+                      double angularVelocity = 0, rotationAngle = 0, steerAngle = 0, suspensionLength = 0;
+                      bool contact = false; };                                 // the last six: written back
+struct WheeledVehicle { std::vector<VehicleWheel> wheels;                      // driven wheels pair as (2k, 2k + 1)
+                        double maxEngineTorque = 500, minRpm = 1000, maxRpm = 6000;
+                        std::vector<double> gearRatios = {2.66, 1.78, 1.3, 1.0, 0.74};
+                        double reverseGearRatio = -2.9, differentialRatio = 3.42, antiRollStiffness = 1000,
+                               maxPitchRollAngle = 3.1416;
+                        double forward = 0, right = 0, brake = 0, handBrake = 0;   // input (phase 4)
+                        double engineRpm = 0; int32_t gear = 1; };                 // written back
+```
+
+`ContactEvent` keeps its fields (version 1); its comment gains P9's semantics. The registered engine IDs append
+`Collider`, `RigidBody` (S28a) and `WheeledVehicle` (S28b) after `IslandState`; `data/tests/engine/schema.json` is
+regenerated (AGENTS.md recipe) in a dedicated commit per part.
+
+## Algorithms
+
+### The physics system (phase 5, host, exclusive; registered after `owner_pose`)
+
+1. `ensure`: create the space systems, the job system and the temp allocator on first need.
+2. Consume the structural log: removals (also `unloaded`) remove bodies at once; adds of `Collider` / `RigidBody` /
+   `WheeledVehicle` / `Parent` / `NetOwner` mark the entity for (re)creation, created in log order after the pass
+   (`AddBodiesPrepare` / `AddBodiesFinalize` per space for batches).
+3. Worlds without streaming: update the collision sets (centres, required builds in `ChunkId` order, prefetch
+   submissions, drained completions applied).
+4. Per body in entity-index order: space, frozen / held state, game moves, kinematic targets, velocity pushes (P8);
+   vehicles: input into the controller.
+5. Per space with non-sleeping bodies in `SpaceId` order: `PhysicsSystem::Update(stepDt, collisionSteps, temp, jobs)`.
+6. Write-back in entity-index order (`Transform`, `RigidBody`, the last written pose and velocities; vehicles'
+   state), then the sorted contacts as `ContactEvent`s. Profiler scopes `physics/sync`, `physics/update`,
+   `physics/writeback`; counters `physics/bodies`, `physics/active`, `physics/contacts`.
+
+### Terrain collider of a chunk (`physics/TerrainCollider.cpp`)
+
+`buildHeightField(base, deltas?)`: `(N + 1)^2` floats relative to `ref`, `HeightFieldShapeSettings` (P11) →
+`Create()`; on the pool from the base only, on the main thread with `terrainSample` when deltas exist. `patch(rect)`:
+local rectangle → aligned to `terrainBlockSize`, grown by one block, clipped to the padded count → values from
+`terrainSample` (padding: `cNoCollisionValue`) → range check → `SetHeights` + `NotifyShapeChanged` +
+`ActivateBodiesInAABox` (or the rebuild).
+
+### Compound cells (`physics/ColliderCells.cpp`)
+
+From the placement (minus tombstones, P14) and the static list, sub-shapes binned by the 32 m cell of their position;
+one `StaticCompoundShapeSettings` per non-empty cell; a cell keeps the keys it was built from (for the tombstone diff)
+and its body ID. Collision asset shapes are created once per asset (`RefConst<Shape>`, shared by all spaces).
+
+### Queries
+
+`raycast`: `NarrowPhaseQuery::CastRay` with `AllHitCollisionCollector`, sorted (P16), the first hit returned with its
+kind from the body's user data (entity bodies: entity index + generation; chunk colliders: a tag and the `ChunkId`
+index). `overlapSphere`: `CollideShape` with a `SphereShape`, entity bodies only, unique, sorted by index.
+
+## Scope
+
+### S28a: Physics core
+
+1. CMake (P2, P3), the Jolt process state, the lint (P4), `sample_vulkan_jolt` adapted to `JPH_DOUBLE_PRECISION`
+   (`RMat44` is a `DMat44` without `operator()`: read `GetRotation()` and `GetTranslation()`).
+2. Types, `Collider`, `RigidBody`, `PhysicsConfig`, collision assets (P15), `SystemResource::Physics`.
+3. `PhysicsWorld` (P5-P10, P16): spaces, bodies from the log, the phase-5 system, frozen and held bodies, children,
+   client-owned kinematic bodies, contacts, queries, `ownerImpulse` (P18), `world_status.physics`, the Engine tab's
+   Physics line, `setWorkerThreads`.
+4. Terrain colliders (P11-P13): build, patches, rebuild, floor planes, the collision sets of worlds without streaming,
+   `PartColliders`, client patches; `chunk_info`'s parts list names "colliders".
+5. Compound cells (P14), setup statics, enclosed spaces; the static vs mutable measurement.
+6. Scenarios and the speed check of the affected binaries.
+
+### S28b: Vehicles and the racing demo
+
+7. `WheeledVehicle` (P19) with its unit tests and an engine vehicle scenario.
+8. The racing demo on Jolt (P20); its scenarios re-recorded; `--demo` screenshot reviewed (local).
+9. The terraforming benchmark with collider patches: `TerraformBenchmark` places four kinematic marker bodies at the
+   chunk corners (collision-set centres, so the 3 x 3 chunks around the corners have colliders before the measured
+   frames), the JSON gains `collider_patches`, `collider_rebuilds` (asserted 0), `collider_patch_samples`; the patch
+   time is inside `terrain_edit_ms` (budget p95 <= 1 ms, §17.10). `tests/test_engine_terrain_benchmark.cpp` gains the
+   headless form (`TerrainEditBenchmark.ColliderPatches`, non-gating, prints the patch time per edit).
+
+## Out of scope
+
+- S29: `CharacterVirtual` movers, client proxy bodies, `PushImpulse`, owners simulating their bodies, the client
+  branch of `ownerImpulse`, the mover's hold on `collisionReady`. S30: placed pieces (their cells reuse P14's), the
+  synchronous cell rebuild measurement at 10^4 pieces. S31: promotion. S39: buoyancy. S40: `RideFrame`. S35: camera
+  collision.
+- Constraints other than the vehicle (joints, ragdolls), soft bodies, debug drawing of colliders, physics materials
+  per terrain cell, Jolt snapshots / rollback, cross-platform determinism.
+- `terrainHeight` of enclosed spaces stays 0 (a height query, not a ray cast against the authored geometry); the
+  kinematic mover is unchanged until S29.
+
+## Tests
+
+New binaries (all in `if (MODULE_ENGINE)`, `saiga_test(... "saiga_engine")`), expected runtime alone on lavapipe's
+machine (no GPU is used):
+
+- `tests/test_engine_physics.cpp` (~0.6 s): `Jolt.ProcessStateAndDoublePrecision`, `PhysicsLint.JoltOnlyInPhysics`;
+  `PhysicsBodies.CreatedFromTheLog` (spawn, destroy, remove + add, unload / reload through `unloadNow`),
+  `MotionTypes`, `ChildMustBeKinematic`, `GameMoveTeleportsAndKinematicMoves`, `VelocitiesWrittenBack`,
+  `FallsOntoTheFloorPlane` (rests at half extent within 1 mm), `FrozenWhenNotSimulated` (streaming world: the body is
+  static outside the simulation radius and resumes with its velocity), `MovesBetweenSpaces`,
+  `ClientOwnedRootIsKinematic`, `ContactEventsSortedAndDelivered` (two runs equal; `onContact` of both),
+  `TriggerReportsContacts`, `RaycastAndOverlapSorted`, `DeclaredSystemQueriesAndImpulses` (access validation:
+  missing `reads(SystemResource::Physics)` fails with the S26c message), `CollisionAssetValidation` (death tests),
+  `UnknownAssetGivesNoBody`, `SaveLoadRecreatesBodies` (save right after load equals; velocities kept),
+  `ThreadCountIndependent` (120 steps of a 50-box pile with 1 and 3 threads: equal `world.hash()`), `OwnerImpulseHost`.
+- `tests/test_engine_physics_terrain.cpp` (~1 s; 2 m hook worlds of `terrain_test_hooks.h`, one 1 m chunk):
+  `DiagonalMatchesSurfaceRule` (P17), `AccuracyWithinQuantization` (1000 seeded points incl. cell diagonals and chunk
+  borders, the bound of P11), `CornerEditPatchesWithoutRebuild` (P17: 4 patches, 0 rebuilds, heights within the bound
+  in all four chunks, a resting box on the corner wakes and settles into the crater), `BorderSamplesPatched`,
+  `EditBeyondMarginRebuilds`, `RepeatedEditsDoNotDrift` (600 corner edits of the benchmark's schedule on a 2 m world),
+  `ClientMessagePatches` (a host + client pair over loopback), `LoadRebuildsColliders`, `StreamingPartColliders`
+  (synchronous mode: resident only with colliders; unload drops the bodies; an edit between request and delivery is
+  applied: `appliedAfterModification`), `CollisionSetWithoutStreaming` (required built synchronously, prefetch, drop
+  beyond the radius; no colliders without a non-static body), `FloorPlaneOfTerrainlessSpaces`.
+- `tests/test_engine_physics_content.cpp` (~1 s; the content test setup with one shared `ContentCache`, collision
+  assets for `test/tree_a`, `test/rock` and `test/pillar`, the static mesh of every test prefab):
+  `TierOneCellsFromPlacement` (sub-shape count = non-cosmetic instances with assets), `TombstoneRebuildsItsCell`,
+  `ReSnapRebuildsCells`, `StaticPartsCollide` (a ray hits a shrine pillar), `EnclosedSpaceCollides` (the dungeon rooms'
+  pillars and the floor), `SetupStaticsInEveryWorld`.
+- `tests/test_engine_physics_scenarios.cpp` (~1.5 s; `runScenarios` with every variant: plain, repeat with
+  `varyThreads` and `compareSchedules`, save/load without `strictContinuation`, `HostClient`, `HostClientDelay`,
+  `HostClientAsync`): `box_falls_and_rests` (on a hook terrain), `stack_settles`, `impulse_from_action` (a declared
+  game system applies `addImpulse` on an `ActionEvent`), `contact_reaches_game_object`, `box_falls_into_crater` (a
+  corner edit under a resting box), `body_waits_for_colliders` (streaming: a body held on a chunk whose collider is
+  pending), `slides_across_chunk_border` (speed kept within 5 %: seam check, Risk 4), S28b: `vehicle_drives` (an
+  engine test vehicle accelerates, steers and stops). Each at most 240 steps.
+- `tests/test_engine_physics_benchmark.cpp` (non-gating, ~0.3 s; `SAIGA_PHYSICS_BENCHMARK=full`: the local form):
+  chunk collider build at 1 m and 2 m, patch cost per brush radius, static vs mutable compound queries and rebuilds
+  at 10^4 boxes per chunk (P14's measurement), the step of 10^3 dynamic boxes on a height field.
+- S28b `tests/test_engine_vehicle.cpp` (~0.5 s): `CreatedWithTheBody`, `InputDrivesAndBrakes`, `StateWrittenBack`,
+  `LoadRestoresGearAndWheelSpin`, `SettingsChangeRecreates`.
+
+Changed tests: `test_engine_save` (`SaveFormat.EngineSchemaIsCommitted` after the schema regeneration),
+`test_engine_world` (phase-5 registration list), `test_engine_world_api` / `test_engine_app` (`world_status.physics`,
+the `chunk_info` parts), `test_engine_scenarios` if its engine scenario list counts systems. The streaming binaries
+(`test_engine_streaming*`, `test_engine_unload`, `test_engine_world_net`, `test_engine_far_*`, `test_engine_spaces`)
+are measured before and after `PartColliders`; a binary that leaves its AGENTS.md budget sets
+`PhysicsConfig::terrainColliders = false` in its setups that do not test physics (with the reason in a comment).
+
+CI: every test above runs in all three jobs (the Windows job runs them too: they need no Vulkan driver); the gtest
+XML skip check applies. The racing scenarios and the terraforming benchmark are local (games are not tested in CI).
+
+## Benchmarks (R-TEST-2)
+
+- Before / after S28a: `test_engine_ecs_benchmark` (the idle step with the physics consumer and an empty phase-5
+  system), `SAIGA_STREAMING_BENCHMARK=full ./build-bench/tests/test_engine_streaming_benchmark` (the step with
+  `PartColliders`; 0 stalls), `game_flight --headless --benchmark crossing` (colliders of the resident chunks on the
+  pool: stalls stay 0).
+- S28b: `game_world --benchmark terraform` with collider patches (window, Open question 1), against the committed
+  baseline: `terrain_edit_ms` p95 <= 1 ms incl. the patches, `collider_rebuilds` 0; the headless
+  `TerrainEditBenchmark.ColliderPatches` numbers in Results.
+- `SAIGA_PHYSICS_BENCHMARK=full ./build-bench/tests/test_engine_physics_benchmark` (P14's choice recorded).
+
+## Done when
+
+- The engine builds and links Jolt in all three CI jobs with `SAIGA_WARNINGS_AS_ERRORS`, no default option changed by
+  hand; the static configuration configures.
+- All new tests pass in CI, incl. P17's two; every binary within its budget.
+- The physics scenarios pass in every variant (repeat with varying threads, save/load, host + client).
+- Racing drives on Jolt: its scenarios pass with re-recorded numbers, `--demo` screenshot reviewed (local).
+- Terraforming benchmark re-run with collider patches within §17.10 (local, or the headless numbers if Open question 1
+  says so).
+- `docs/engine_design.md` and `AGENTS.md` updated (below).
+
+## Verification
+
+```shell
+# CI recipe (AGENTS.md "Build (Linux)"); an existing build directory needs -DSAIGA_WITH_JOLT=ON once
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSAIGA_BUILD_SAMPLES=OFF -DSAIGA_ARCHNATIVE=OFF \
+  -DSAIGA_WRITE_PROJECT_DIR_TO_HEADER=ON -DSAIGA_WARNINGS_AS_ERRORS=ON -DSAIGA_WITH_JOLT=ON
+cmake --build build --parallel -- -k 0
+(cd build && ctest --output-on-failure --parallel 4)
+./build/tests/test_engine_physics_terrain --gtest_print_time=1        # and the other physics binaries
+# Clang with samples (sample_vulkan_jolt, the games) and SAIGA_CONTENT_UBSAN=ON as the Clang job
+# static configuration: cmake -S . -B build-static -DSAIGA_BUILD_SHARED=OFF ... (configure must succeed)
+# schema (dedicated commit): SAIGA_UPDATE_GOLDEN=1 ./build/tests/test_engine_save \
+#   --gtest_filter='SaveFormat.EngineSchemaIsCommitted'
+# games (local): ./build/samples/games/game_racing --scenarios; SAIGA_SCREENSHOT=/tmp/racing.png
+#   ./build/samples/games/game_racing --demo --headless; game_flight --scenarios (colliders in a streaming game)
+# benchmarks: the AGENTS.md bench recipe; SAIGA_PHYSICS_BENCHMARK=full ./build-bench/tests/test_engine_physics_benchmark
+```
+
+The Windows MSVC job is the check of the DLL build (P2, P3); if it fails only there, reproduce the export and
+visibility settings with a shared MSVC build before changing the design.
+
+## Implementation steps
+
+S28a (each step builds and passes the tests that exist at that point):
+
+1. **CMake and the Jolt runtime.** `cmake/Dependencies_jolt.cmake` (P2 options, URL + hash, visibility, system
+   include directories, PCH under a launcher, static export), root `CMakeLists.txt` (the option default),
+   `cmake/Dependencies_engine.cmake` (`JOLT_FOUND`), `src/saiga/engine/CMakeLists.txt` (the object library of P3, the
+   main glob without `physics/`), root `install(DIRECTORY)` exclusion; `src/saiga/engine/physics/JoltRuntime.cpp`
+   (process state, `#error` check), `physics/internal/JoltIncludes.h`; `samples/vulkan/sample_vulkan_jolt.cpp`
+   (double precision); `tests/test_engine_physics.cpp` with the runtime and lint tests; `tests/CMakeLists.txt`.
+   Measure the cold build of Jolt with and without PCH (Results).
+2. **Types and components.** `physics/PhysicsTypes.h`, `physics/PhysicsConfig.h`, `components/Collider.h`,
+   `components/RigidBody.h`, `EngineIds.h`, `EngineComponents.cpp` (registration, replication modes),
+   `physics/CollisionAssets.h/.cpp` (list, validation), `world/World.h` (`WorldConfig::physics`,
+   `WorldSetup::collisionAssets`), `world/SystemAccess.h` (`Physics`); schema regeneration (own commit).
+3. **`PhysicsWorld` and the phase-5 system.** `physics/PhysicsWorld.h/.cpp`, `physics/internal/SpaceSystem.h` +
+   `physics/SpaceSystem.cpp` (layers, filters, listener), `physics/BodySync.cpp` (log, frozen, moves, write-back),
+   `physics/PhysicsQueries.cpp`, `physics/PhysicsSystem.cpp` (the system function, registered in
+   `world/TransformSystem.cpp`'s engine list after `owner_pose`), `world/World.h/.cpp` (`physics()`, `ownerImpulse`,
+   `setWorkerThreads`, the floor planes), `world/Events.h` (comment), `api/WorldApi.cpp` (`world_status.physics`),
+   `app/EngineAppDebugUi.cpp` (Physics line); tests of step 3.
+4. **Terrain colliders and the collision sets.** `physics/TerrainCollider.cpp`, `physics/CollisionSet.cpp`,
+   `physics/ColliderPart.cpp` (the residency part), `streaming/ChunkResidency.h` (`PartColliders = 8`),
+   `world/World.cpp` (`onTerrainChanged` → `physics().terrainChanged`, load hook), `api/WorldApi.cpp` (part name);
+   `tests/test_engine_physics_terrain.cpp`; measure the streaming binaries.
+5. **Compound cells.** `physics/ColliderCells.cpp`, `physics/CollisionAssets.cpp` (shape creation),
+   `world/World.cpp` (`onRecordChanged` → `physics().recordChanged`); `tests/test_engine_physics_content.cpp`,
+   `tests/test_engine_physics_benchmark.cpp`; decide static vs mutable (Results).
+6. **Scenarios.** `tests/test_engine_physics_scenarios.cpp` (+ `tests/physics_test_setup.h`: the setups and the test
+   game objects); `docs/engine_design.md` and `AGENTS.md` for S28a; the S28a benchmarks.
+
+S28b:
+
+7. **Wheeled vehicles.** `components/WheeledVehicle.h`, `physics/VehicleBodies.cpp`, registration, schema (own
+   commit); `tests/test_engine_vehicle.cpp`; the `vehicle_drives` scenario.
+8. **Racing.** `samples/games/racing/Vehicle.*` → `VehicleParameters.h` (version 2), `RacingWorld.*` (components on
+   the car, the systems of P20, `collisionAssets`), `Track.*` (`surfaceMesh`), `RacingRender.cpp` (the shared mesh,
+   wheels from `VehicleState`), `DriverModel.*` (speeds from `RigidBody`), `data/racing/vehicle_parameters.json`;
+   scenarios re-recorded; the local screenshot.
+9. **Terraforming benchmark.** `samples/games/world/TerraformBenchmark.*`, `src/saiga/vulkan/world/WorldBenchmark.*`
+   (the new keys), `tests/test_engine_terrain_benchmark.cpp`; the local run, `data/tests/benchmarks.json` if accepted.
+10. **Docs** for S28b; Results.
+
+## Files
+
+New (S28a): `src/saiga/engine/physics/{PhysicsTypes.h, PhysicsConfig.h, PhysicsWorld.h, PhysicsWorld.cpp,
+CollisionAssets.h, CollisionAssets.cpp, JoltRuntime.cpp, SpaceSystem.cpp, BodySync.cpp, PhysicsQueries.cpp,
+PhysicsSystem.cpp, TerrainCollider.cpp, CollisionSet.cpp, ColliderPart.cpp, ColliderCells.cpp, Systems.h}`,
+`physics/internal/{JoltIncludes.h, SpaceSystem.h, Convert.h, TerrainCollider.h, ColliderCells.h}`,
+`src/saiga/engine/components/{Collider.h, RigidBody.h}`, `tests/{test_engine_physics.cpp,
+test_engine_physics_terrain.cpp, test_engine_physics_content.cpp, test_engine_physics_scenarios.cpp,
+test_engine_physics_benchmark.cpp, physics_test_setup.h}`. (S28b): `src/saiga/engine/components/WheeledVehicle.h`,
+`src/saiga/engine/physics/VehicleBodies.cpp`, `physics/internal/VehicleBodies.h`, `tests/test_engine_vehicle.cpp`,
+`samples/games/racing/VehicleParameters.h`.
+
+Changed: `CMakeLists.txt`, `cmake/Dependencies_jolt.cmake`, `cmake/Dependencies_engine.cmake`,
+`src/saiga/engine/CMakeLists.txt`, `samples/vulkan/sample_vulkan_jolt.cpp`, `tests/CMakeLists.txt`,
+`src/saiga/engine/components/{EngineIds.h, EngineComponents.cpp}`, `world/{World.h, World.cpp, SystemAccess.h,
+Events.h, TransformSystem.cpp}`, `streaming/ChunkResidency.h`, `api/WorldApi.cpp`, `app/EngineAppDebugUi.cpp`,
+`data/tests/engine/schema.json`, affected tests (above), `docs/engine_design.md`, `AGENTS.md`; S28b:
+`samples/games/racing/{RacingWorld.h, RacingWorld.cpp, Track.h, Track.cpp, RacingRender.cpp, DriverModel.h,
+DriverModel.cpp, RacingIds.h}` (removed: `Vehicle.h`, `Vehicle.cpp`), `data/racing/vehicle_parameters.json`,
+`samples/games/world/TerraformBenchmark.*`, `src/saiga/vulkan/world/WorldBenchmark.*`,
+`tests/test_engine_terrain_benchmark.cpp`, `data/tests/benchmarks.json`.
+
+## Risks
+
+1. **Jolt's flags in a DLL build on MSVC** (P2, P3): the object library, `/arch:AVX2` confined to it, the dynamic
+   runtime, ccache with `/Z7`. Mitigation: step 1 lands alone and goes through all three CI jobs before the rest.
+2. **Thread-count dependence** (P10): if the repeat variant with `varyThreads` differs, first check the engine's own
+   order (log, write-back, contacts); if Jolt itself differs, `varyThreads` goes off for the physics scenarios and
+   `ThreadCountIndependent` becomes a check of one thread count, with the design text unchanged.
+3. **Quantization** (P11): 8 bits may exceed a useful bound on steep 1 m chunks; then 16 bits (memory x2, Open
+   question 4). Repeated patches could drift if Jolt's ring recompression changes ranges (the 600-edit test catches
+   it; mitigation: grow the patch by two blocks, or rebuild after N patches on the pool).
+4. **Seams between chunk height fields**: Jolt's active-edge detection works inside one shape, so a sliding box can
+   bump at a chunk border. Mitigation: `mEnhancedInternalEdgeRemoval` on dynamic bodies; the
+   `slides_across_chunk_border` scenario measures it. Wheels use cylinder casts and are not affected.
+5. **Test speed of streaming binaries** with `PartColliders` (P12): the inline build per 2 m chunk (129^2 samples,
+   estimated 0.3 ms) times the resident chunks; measured in step 4, opted out where needed.
+6. **Racing AI and lap time**: Jolt's tire model differs from the old one; the AI may need retuning (S28b effort
+   unknown). The scenario tolerance may need widening between GCC and Clang (Jolt is not cross-compiler
+   deterministic), recorded with a comment.
+7. **Download in CI**: the tarball's hash (GitHub archives are stable since 2023); a network failure fails the
+   configure (as a submodule fetch would). Fallback: back to the git clone.
+
+## Open questions (with the chosen defaults)
+
+1. **The windowed terraforming benchmark** (`game_world --benchmark terraform` needs a window; windows are opened
+   only when the user asks): run it locally once for the stage row's acceptance, or accept the headless
+   `TerrainEditBenchmark.ColliderPatches` numbers? Default: ask before running; the headless numbers are always
+   reported.
+2. **Racing behaviour changes** (P20): lap times and the feel of the car change; the scenarios are re-recorded rather
+   than tuned to the old numbers. Default: re-record.
+3. **AVX2 baseline for physics** (P2): Jolt's default ISA (x86-64-v3) for Jolt and the physics sources only. Default:
+   keep (Jolt is noticeably faster with AVX2; every target CPU has it); alternative: SSE4.2 only.
+4. **Height-field bit depth** (P11): 8 bits (design) unless the accuracy test fails, then 16. Default: 8.
+5. **`SAIGA_WITH_JOLT=OFF` with the engine requested**: a warning and no engine (the repository's convention for
+   missing dependencies) or a configure error. Default: warning (CI fails through its module check).
+
+## Design-doc amendments (R-DOC-2, with the implementation)
+
+- **§3**: the Jolt row ("optional ... not in CI, no saiga library links it") → "required by the engine
+  (`SAIGA_WITH_JOLT` defaults to the engine option), FetchContent tarball v5.6.0, static PIC with hidden symbols inside
+  `saiga_engine`, all CI jobs"; new rows "Physics core (S28a)" and "Wheeled vehicles (S28b)" with their files.
+- **§5.2 rule 2**: P4's wording; **§5.3**: S28's decisions (P2, P3) replace "decided in S28"; `MODULE_ENGINE` only with
+  `JOLT_FOUND` [exists].
+- **§7.9**: `WorldConfig::physics` (`PhysicsConfig`); `collisionAssets(CollisionAssetList&, const World&)` with
+  `addStatic` (P15); `terrainEditMargin` [exists]; the paragraph "Collision geometry does not come from the sink"
+  gains the mesh-name rule of P14. **§7.10**: `physics()` [exists], `ownerImpulse` [exists: S28 host-owned; S29
+  client-owned] (P18); `terrainHeight`'s "0 in an enclosed space (its floor) until S28" → "0 (its floor plane; the
+  physics floor equals it, S28)".
+- **§8.1**: phase 5 as implemented (the order of P8 / the algorithm); **§8.2**: the `physics` registration; declared
+  systems and `SystemResource::Physics`. **§8.5**: Jolt on its own `JobSystemThreadPool` sized by the world's worker
+  count (P5) instead of "S28 adds a non-blocking submit/barrier API to `JobPool` ... or uses Jolt's
+  `JobSystemThreadPool`"; **R-PAR-1** "Jolt" → "Jolt's pool (P5)". **§8.6**: physics in the repeat variant (P10).
+- **§9.3**: `ContactEvent`'s semantics (begin-only, sorted, `Entity{}` for world colliders; P9).
+- **§11** as implemented: the components (no `RigidBody::body`, P7; `Collider::offset`, `layer` as `CollisionLayer`,
+  friction / restitution; `RigidBody` damping, gravity factor, `continuous`), the layers (P6), the job system (P5),
+  determinism (P10), "Jolt's results may depend on the thread count (accepted)" → the tested result; terrain: "S28
+  confirms that Jolt splits cells along it" → confirmed, no rotation (P11), the bits, block size and bound, "API to be
+  confirmed in S28" → P11's patch and rebuild rules; the collision sets of worlds without streaming and the floor
+  planes (P12); tier 1: the cell decision with the measured numbers (P14); contacts (P9); vehicles (P19);
+  `ownerImpulse` (P18); [planned: S28] → [exists: S28a/S28b], S29 parts stay planned.
+- **§12.2**: "Collider patches [S28]" → P13; the terrain surface bullet: the physics bound. **§12.3**: the table's
+  "(S28: colliders)" and the heading's "planned: S28 colliders" → exists (P12); the interfaces paragraph:
+  `PartColliders` [exists]. **§12.4**: "its colliders come in S28" → exists (P14); enclosed `terrainHeight` stays 0.
+- **§17.7**: the terraforming benchmark's collider keys and marker bodies; the physics benchmark binary. **§17.10**:
+  `terrain_edit_ms` includes the collider patches. **§17.11**/AGENTS: the new binaries' budgets.
+- **§18.4**: the racing car on Jolt; the transitional table's "racing `Vehicle` → Jolt's vehicle constraint" done.
+- **§20 / §21**: §21's "Jolt: height quantization, static compound cell size and rebuild cost" → answered for
+  quantization and cells (P11, P14), the 10^4-pieces rebuild cost stays with S30.
+- **§22**: row S28 status (done, the parts).
+
+## AGENTS.md changes
+
+- Project overview: the engine links Jolt (static, private, FetchContent).
+- Repository layout, `engine/`: `physics/` (S28: `PhysicsWorld`, bodies from `Collider` / `RigidBody`, the phase-5
+  system, terrain height fields per chunk with edit patches, compound cells, collision assets, `PartColliders`, the
+  collision sets of worlds without streaming; S28b `WheeledVehicle`; Jolt only in `physics/*.cpp` and
+  `physics/internal/`); the test files.
+- Build options table: `SAIGA_WITH_JOLT` "default: the value of `SAIGA_MODULE_ENGINE`; required by the engine; Jolt
+  v5.6.0 with `DOUBLE_PRECISION`, ..." (replacing "OFF ... no saiga library links it").
+- Build (Linux): the configure downloads Jolt (network; offline: `-DFETCHCONTENT_SOURCE_DIR_JOLTPHYSICS=<dir>`); a
+  build directory configured before S28 needs `-DSAIGA_WITH_JOLT=ON` once (Gotchas too); the test count (101 + the new
+  binaries) and "Core + Opengl + Vulkan + Engine".
+- Test speed: the budgets of the new binaries; changed budgets of streaming binaries if any.
+- Benchmarks: `SAIGA_PHYSICS_BENCHMARK=full ./build-bench/tests/test_engine_physics_benchmark`; the terraforming
+  benchmark's collider keys.
+- Game engine: racing on Jolt (S28b).
