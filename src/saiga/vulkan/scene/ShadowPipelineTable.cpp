@@ -120,6 +120,10 @@ void ShadowPipelineTable::createVariant(int klass, Variant v)
     p->addDescriptorSetLayout(SceneCulling::setLayout(), 0);
     p->addDescriptorSetLayout(SceneLightingSet::shadowLayout(), 1);
     if (e.impostorSet) p->addDescriptorSetLayout(ImpostorAtlas::layout(), 2);
+    // The push constants of every registered class: a shader may declare only the first members of ShadowPush (e.g.
+    // viewProj). create() checks that the range covers what each stage declares.
+    p->addPushConstantRange(
+        {vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, 0, sizeof(ShadowPush)});
     // S36b, the atlas variant: ATLAS_DEPTH (the linear depth of the fragment shader; atlas_depth.frag for a class
     // without a fragment shader), D16
     const std::string defines = atlas ? "#define ATLAS_DEPTH\n" : v == Variant::Card ? "#define IMPOSTOR_CARD\n" : "";
@@ -132,9 +136,6 @@ void ShadowPipelineTable::createVariant(int klass, Variant v)
     RenderingFormats formats;
     formats.depth = atlas ? kAtlasFormat : kDepthFormat;
     p->create(formats, info);
-    // The push constant blocks of the stages have different names (Push, AtlasPush)
-    SAIGA_ASSERT(p->reflection().pushConstants, "ShadowPipelineTable: the shadow shaders have no push constants");
-    p->checkBlockSize(p->reflection().pushConstants->block.blockName, sizeof(ShadowPush));
     (atlas ? atlasPipelines : v == Variant::Card ? cardPipelines : pipelines)[size_t(klass)] = std::move(p);
     creations++;
 }

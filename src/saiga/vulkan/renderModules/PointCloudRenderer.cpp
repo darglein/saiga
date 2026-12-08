@@ -30,8 +30,10 @@ void PointCloudRenderer::destroy()
 }
 bool PointCloudRenderer::bind(vk::CommandBuffer cmd)
 {
+    // The pipeline first: binding it applies a shader reload, which may change the layout the set must have.
+    if (!Pipeline::bind(cmd)) return false;
     bindDescriptorSet(cmd, descriptorSet);
-    return Pipeline::bind(cmd);
+    return true;
 }
 
 void PointCloudRenderer::pushModel(VkCommandBuffer cmd, mat4 model)

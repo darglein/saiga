@@ -173,6 +173,8 @@ void ImGuiVulkanRenderer::render(vk::CommandBuffer commandBuffer, size_t frameIn
     vk::CommandBuffer cmd = commandBuffer;
 
     if (!Pipeline::bind(commandBuffer)) return;
+    // After a reload that changed the layout (the sets of addTexture are raw: their layout never changes)
+    descriptorSet.refresh();
     vk::DescriptorSet fontSet = descriptorSet;
     vk::DescriptorSet bound   = fontSet;
     cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipelineLayout, 0, bound, nullptr);

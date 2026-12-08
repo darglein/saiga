@@ -187,7 +187,9 @@ DescriptorSetLayout sharedDescriptorSetLayout(const std::vector<std::pair<std::s
         SAIGA_ASSERT(!spirv.empty(), "sharedDescriptorSetLayout: " + file + " does not compile");
         ShaderReflection reflection;
         std::string error;
-        SAIGA_ASSERT(reflectSPIRV(spirv, reflection, &error), "sharedDescriptorSetLayout: " + file + ": " + error);
+        // Not inside the assertion: SAIGA_ASSERT doesn't evaluate its expression without SAIGA_ASSERTS.
+        const bool reflected = reflectSPIRV(spirv, reflection, &error);
+        SAIGA_ASSERT(reflected, "sharedDescriptorSetLayout: " + file + ": " + error);
 
         for (auto& [binding, b] : descriptorBindings(reflection, set))
         {

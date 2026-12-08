@@ -26,8 +26,10 @@ void AssetRenderer::destroy()
 }
 bool AssetRenderer::bind(vk::CommandBuffer cmd)
 {
-    bindDescriptorSet(cmd, descriptorSet, 0);
-    return Pipeline::bind(cmd);
+    // The pipeline first: binding it applies a shader reload, which may change the layout the set must have.
+    if (!Pipeline::bind(cmd)) return false;
+    bindDescriptorSet(cmd, descriptorSet);
+    return true;
 }
 
 void AssetRenderer::pushModel(VkCommandBuffer cmd, mat4 model)
