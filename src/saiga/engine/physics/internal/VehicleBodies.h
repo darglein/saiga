@@ -33,6 +33,9 @@ struct VehicleEntry
 
 // The settings of a WheeledVehicle are usable (false: error names the problem)
 bool validVehicle(const WheeledVehicle& v, std::string& error);
+// The automatic gearbox's shift points (Jolt's 4000 / 2000 rpm, or 75 % / 35 % of a range they do not fit); false if
+// the float values break Jolt's rules
+bool shiftPoints(const WheeledVehicle& v, float& up, float& down);
 
 }  // namespace PhysicsDetail
 }  // namespace Engine

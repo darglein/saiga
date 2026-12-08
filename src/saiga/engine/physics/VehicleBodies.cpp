@@ -64,6 +64,22 @@ const JPH::Vec3 kUp(0, 1, 0);
 
 namespace PhysicsDetail
 {
+bool shiftPoints(const WheeledVehicle& v, float& up, float& down)
+{
+    // Jolt's defaults, valid for the usual ranges
+    up               = 4000;
+    down             = 2000;
+    const float maxF = float(v.maxRpm), minF = float(v.minRpm);
+    if (!(up < maxF) || !(down > minF))
+    {
+        const float range = float(v.maxRpm - v.minRpm);
+        up                = minF + 0.75f * range;
+        down              = minF + 0.35f * range;
+    }
+    // Jolt's asserts on the final float values (CodeRabbit: a range of 0.001 rpm at 6000 rounded up to maxRpm)
+    return std::isfinite(up) && std::isfinite(down) && down > 0 && up < maxF && up > down;
+}
+
 bool validVehicle(const WheeledVehicle& v, std::string& error)
 {
     if (v.wheels.empty() || v.wheels.size() > 64)
@@ -131,9 +147,20 @@ bool validVehicle(const WheeledVehicle& v, std::string& error)
         error = "values that stay finite (and positive where required) as float";
         return false;
     }
+    float up = 0, down = 0;
+    if (!shiftPoints(v, up, down))
+    {
+        error = "an rpm range wide enough for the gearbox's shift points (as float)";
+        return false;
+    }
     return true;
 }
 }  // namespace PhysicsDetail
+
+bool validateWheeledVehicle(const WheeledVehicle& v, std::string& error)
+{
+    return PhysicsDetail::validVehicle(v, error);
+}
 
 const WheeledVehicle* PhysicsWorld::Impl::vehicleOf(Entity e, const BodyEntry& b)
 {
@@ -204,13 +231,7 @@ void PhysicsWorld::Impl::createVehicle(BodyEntry& b, const WheeledVehicle& v)
     // The automatic gearbox shifts at Jolt's 4000 / 2000 rpm; Jolt asserts shiftUp < maxRpm, so an engine with a lower
     // maxRpm shifts at 75 % / 35 % of its range (review round 3: maxRpm <= 4000 aborted); so does an engine whose
     // minRpm is at or above the down-shift rpm (CodeRabbit: Jolt clamps the rpm to minRpm, it never shifted down)
-    if (!(controller->mTransmission.mShiftUpRPM < controller->mEngine.mMaxRPM) ||
-        !(controller->mTransmission.mShiftDownRPM > controller->mEngine.mMinRPM))
-    {
-        const float range                       = float(v.maxRpm - v.minRpm);
-        controller->mTransmission.mShiftUpRPM   = float(v.minRpm) + 0.75f * range;
-        controller->mTransmission.mShiftDownRPM = float(v.minRpm) + 0.35f * range;
-    }
+    shiftPoints(v, controller->mTransmission.mShiftUpRPM, controller->mTransmission.mShiftDownRPM);
     // One differential per driven pair (2k, 2k + 1) = (left, right); a driven wheel without its pair alone
     for (size_t i = 0; i < v.wheels.size(); i += 2)
     {

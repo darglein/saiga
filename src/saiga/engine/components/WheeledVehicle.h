@@ -10,7 +10,9 @@
 #include "saiga/engine/components/EngineIds.h"
 #include "saiga/engine/ecs/Ids.h"
 #include "saiga/engine/ecs/Visit.h"
+#include "saiga/export.h"
 
+#include <string>
 #include <vector>
 
 namespace Saiga
@@ -114,6 +116,11 @@ struct WheeledVehicle
         v("gear", gear);
     }
 };
+
+// The settings the engine accepts for a vehicle (finite, in range, also after the conversion to Jolt's float; at least
+// one driven wheel; shift points inside the rpm range): an invalid WheeledVehicle gets no vehicle and a log line. For
+// data files, to refuse what the engine would not apply
+SAIGA_ENGINE_API bool validateWheeledVehicle(const WheeledVehicle& v, std::string& error);
 
 }  // namespace Engine
 }  // namespace Saiga

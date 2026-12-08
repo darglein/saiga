@@ -276,10 +276,19 @@ TEST(Vehicle, JoltAssertsAreDataErrors)
     WheeledVehicle tinyWheel   = testVehicle();
     tinyWheel.wheels[1].radius = 1e-46;
     const Entity d             = spawnVehicle(w, Vec3(160, kVehicleDropHeight, 100), tinyWheel);
+    // CodeRabbit: an rpm range whose shift points round onto maxRpm as float
+    WheeledVehicle narrowRpm = testVehicle();
+    narrowRpm.minRpm         = 6000;
+    narrowRpm.maxRpm         = 6000.001;
+    const Entity f           = spawnVehicle(w, Vec3(180, kVehicleDropHeight, 100), narrowRpm);
+    std::string error;
+    EXPECT_FALSE(validateWheeledVehicle(narrowRpm, error));
+    EXPECT_TRUE(validateWheeledVehicle(testVehicle(), error)) << error;
     w.step(30);
     EXPECT_FALSE(w.physics().hasVehicle(a));
     EXPECT_FALSE(w.physics().hasVehicle(b));
     EXPECT_FALSE(w.physics().hasVehicle(d));
+    EXPECT_FALSE(w.physics().hasVehicle(f));
     ASSERT_TRUE(w.physics().hasVehicle(c));
     setInput(w, c, 1);
     w.step(120);

@@ -259,6 +259,15 @@ void CarBase::placeOnTrack(double s)
     state                                          = VehicleState();
     state.model                                    = model;
     state.previousPosition                         = position;
+    // The wheels at full droop below their mounts (the spawn geometry) until the first physics step writes them
+    // (CodeRabbit: a frame before it drew them at the body origin)
+    const Engine::WheeledVehicle& applied = read<Engine::WheeledVehicle>();
+    for (size_t i = 0; i < 4 && i < applied.wheels.size(); ++i)
+    {
+        const Engine::VehicleWheel& wheel = applied.wheels[i];
+        state.wheelCenter[i]              = wheel.position - Vec3(0, wheel.suspensionMaxLength, 0);
+        state.wheelRadius                 = wheel.radius;
+    }
     if (has<DriverState>()) write<DriverState>().progress = -1;
 }
 

@@ -103,6 +103,14 @@ struct VehicleParameters
                 ">= 0; minRpm < maxRpm; reverseGearRatio < 0";
             return false;
         }
+        // What the engine applies (the float conversion, the shift points; CodeRabbit: a wheelRadius of 1e-46 passed
+        // here and gave no vehicle at the respawn)
+        std::string engineError;
+        if (!Engine::validateWheeledVehicle(wheeledVehicle(), engineError))
+        {
+            error = "the engine refuses the vehicle: " + engineError;
+            return false;
+        }
         return true;
     }
 
