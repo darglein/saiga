@@ -9,6 +9,8 @@
 #include "games/racing/RacingWorld.h"
 
 #include "saiga/engine/components/RenderInstance.h"
+#include "saiga/engine/physics/CollisionAssets.h"
+#include "saiga/engine/physics/PhysicsWorld.h"
 #include "saiga/engine/tools/ScenarioList.h"
 #include "saiga/engine/tools/ScenarioWorld.h"
 #include "saiga/vulkan/world/FoliageGenerator.h"
@@ -70,64 +72,67 @@ std::shared_ptr<const RacingContext> RacingContext::create(uint64_t seed)
     return c;
 }
 
+Vec3 RacingContext::trackOrigin() const
+{
+    // The track's start on the terrain, on the 1/1024 m grid (the asset's integer vertices are exact relative to it)
+    const Vec3 p = track.position(0);
+    auto grid    = [](double v) { return std::round(v * 1024.0) / 1024.0; };
+    return Vec3(grid(p(0)), grid(terrain(p(0), p(2))), grid(p(2)));
+}
+
 namespace
 {
-VehicleKinematics kinematicsOf(const Transform& t, const VehicleState& s)
+// Phase Gameplay (host): the controls of every car's seat (a client's driver: the latest received; no live driver:
+// neutral) as the input of its WheeledVehicle (the brake while the car still rolls forward, then reverse); the
+// position before the step's physics for the lap timer
+void vehicleSystem(World& w, double)
 {
-    VehicleKinematics k;
-    k.position        = t.position();
-    k.orientation     = t.rotation();
-    k.velocity        = s.velocity;
-    k.angularVelocity = s.angularVelocity;
-    k.compression     = s.compression;
-    k.contact         = s.contact;
-    k.spin            = s.spin;
-    k.steerAngle      = s.steerAngle;
-    return k;
-}
-
-void store(const VehicleKinematics& k, Transform& t, VehicleState& s, bool teleport)
-{
-    if (teleport)
-        t.teleport(k.position, k.orientation);
-    else
-    {
-        t.setPosition(k.position);
-        t.setRotation(k.orientation);
-    }
-    s.velocity        = k.velocity;
-    s.angularVelocity = k.angularVelocity;
-    s.compression     = k.compression;
-    s.contact         = k.contact;
-    s.spin            = k.spin;
-    s.steerAngle      = k.steerAngle;
-}
-
-// Phase Gameplay (host): the vehicle model of every car (after the AI wrote its controls in phase Behaviour), with the
-// controls of its seat's driver (a client's driver: the latest received; no live driver: neutral)
-void vehicleSystem(World& w, double dt)
-{
-    const RacingContext* ctx = &w.context<RacingContext>();
-    w.view<Transform, VehicleState>().each(
-        [&](Entity e, Transform& t, VehicleState& s)
+    w.view<const Transform, VehicleState, WheeledVehicle>().each(
+        [&](Entity e, const Transform& t, VehicleState& s, WheeledVehicle& v)
         {
             const VehicleControls* driven = seatControls<VehicleControls>(w, e);
             const VehicleControls c       = driven ? *driven : VehicleControls();
-            double hint                   = s.surfaceHint;
-            Vehicle car;
-            car.params         = w.data(s.model);
-            car.state          = kinematicsOf(t, s);
-            car.ground         = [ctx, &hint](double x, double z) { return ctx->carGround(x, z, hint); };
+            const double throttle         = clampd(c.throttle, -1, 1);
+            const RigidBody* body         = w.tryRead<RigidBody>(e);
+            const double speed            = body ? body->linearVelocity.dot(forwardOf(t.rotation())) : 0.0;
+            v.forward                     = throttle;
+            v.brake                       = 0;
+            if (throttle < 0 && speed > 1.0)
+            {
+                v.forward = 0;
+                v.brake   = -throttle;
+            }
+            v.right = clampd(c.steer, -1, 1);
+            // Parked: without throttle at walking speed the hand brake holds the car (on a slope too)
+            v.handBrake        = (throttle == 0 && std::abs(speed) < 1.0) ? 1.0 : 0.0;
             s.previousPosition = t.position();
-            car.step(c, dt);
-            store(car.state, t, s, false);
-            s.surfaceHint = hint;
-            // Stuck on the roof: the Car game object puts it back on the track after 2 s
-            s.upsideDown = car.up()(1) < 0.3 ? s.upsideDown + dt : 0;
         });
 }
 
-// Phase Gameplay, after vehicleSystem: the gates the cars crossed in this step
+// Phase Physics, after the engine's physics system (host): the body's velocities and the wheels into VehicleState (the
+// drivers and the clients' wheels read it), the time on the roof
+void vehicleVisualSystem(World& w, double dt)
+{
+    w.view<const Transform, VehicleState, const WheeledVehicle, const RigidBody>().each(
+        [&](Entity, const Transform& t, VehicleState& s, const WheeledVehicle& v, const RigidBody& body)
+        {
+            s.velocity        = body.linearVelocity;
+            s.angularVelocity = body.angularVelocity;
+            for (size_t i = 0; i < 4 && i < v.wheels.size(); ++i)
+            {
+                const VehicleWheel& wheel = v.wheels[i];
+                s.compression[i]          = std::max(0.0, wheel.suspensionMaxLength - wheel.suspensionLength);
+                s.contact[i]              = wheel.contact;
+                s.spin[i] += wheel.angularVelocity * dt;
+            }
+            // Jolt's steer angle is positive to the left
+            if (!v.wheels.empty()) s.steerAngle = -v.wheels[0].steerAngle;
+            // Stuck on the roof: the Car game object puts it back on the track after 2 s
+            s.upsideDown = upOf(t.rotation())(1) < 0.3 ? s.upsideDown + dt : 0;
+        });
+}
+
+// Phase Physics, after vehicleVisualSystem: the gates the cars crossed in this step
 void lapTimerSystem(World& w, double dt)
 {
     const Track& track = w.context<RacingContext>().track;
@@ -150,25 +155,53 @@ void racingDemoPilotSystem(World& w, double)
                 if (w.read<Transform>(d.vehicle).wasTeleported()) pilot.progress = -1;
                 DriverModel driver;
                 driver.progress = pilot.progress;
-                c               = driver.controls(vehicleOf(w, d.vehicle), track);
+                c               = driver.controls(carView(w, d.vehicle), track);
                 pilot.progress  = driver.progress;
             });
 }
+
+// The track's collision mesh (WorldSetup::collisionAssets): Track::surfaceMesh quantized to 1/1024 m relative to the
+// track origin, every triangle facing up; a static body at the origin in the racing space
+void racingCollisionAssets(CollisionAssetList& list, const World& w)
+{
+    const RacingContext& ctx         = w.context<RacingContext>();
+    const Vec3 origin                = ctx.trackOrigin();
+    const Track::SurfaceMesh surface = ctx.track.surfaceMesh([&ctx](double x, double z) { return ctx.terrain(x, z); });
+    CollisionPart part;
+    part.kind = CollisionPart::Kind::TriangleMesh;
+    auto q    = [&](const Vec3& p)
+    {
+        const Vec3 r = (p - origin) * 1024.0;
+        return std::array<int32_t, 3>{int32_t(std::lround(r(0))), int32_t(std::lround(r(1))),
+                                      int32_t(std::lround(r(2)))};
+    };
+    for (size_t t = 0; t + 2 < surface.vertices.size(); t += 3)
+    {
+        const Vec3 &a = surface.vertices[t], &b = surface.vertices[t + 1], &c = surface.vertices[t + 2];
+        const bool up = (b - a).cross(c - a)(1) >= 0;
+        for (const Vec3* v : {&a, up ? &b : &c, up ? &c : &b})
+        {
+            part.indices.push_back(uint32_t(part.vertices.size()));
+            part.vertices.push_back(q(*v));
+        }
+    }
+    CollisionMeshData data;
+    data.parts.push_back(std::move(part));
+    list.add(RacingContext::kTrackAsset, data);
+    list.addStatic(0, RacingContext::kTrackAsset, origin, Quat::Identity());
+}
 }  // namespace
 
-Vehicle vehicleOf(const World& w, Entity e)
+CarView carView(const World& w, Entity e)
 {
-    const RacingContext* ctx = &w.context<RacingContext>();
-    const VehicleState& s    = w.read<VehicleState>(e);
-    Vehicle car;
-    car.params = w.data(s.model);
-    car.state  = kinematicsOf(w.read<Transform>(e), s);
-    car.ground = [ctx](double x, double z)
-    {
-        double hint = -1;
-        return ctx->carGround(x, z, hint);
-    };
-    return car;
+    const Transform& t    = w.read<Transform>(e);
+    const VehicleState& s = w.read<VehicleState>(e);
+    CarView c;
+    c.position    = t.position();
+    c.orientation = t.rotation();
+    c.velocity    = s.velocity;
+    for (bool contact : s.contact) c.wheelsOnGround += contact ? 1 : 0;
+    return c;
 }
 
 void CarBase::onSpawn()
@@ -190,25 +223,41 @@ void CarBase::onSpawn()
 
 void CarBase::placeOnTrack(double s)
 {
-    const RacingContext* ctx = &world().context<RacingContext>();
-    // Regression: the track search starts at the hint; a stale hint from the crash site missed the asphalt lift and the
-    // car spawned 0.15 m too low (it hopped)
-    double hint = -1;
-    Vehicle car;
-    car.params = world().data(read<VehicleState>().model);
-    car.ground = [ctx, &hint](double x, double z) { return ctx->carGround(x, z, hint); };
+    const RacingContext* ctx   = &world().context<RacingContext>();
+    const VehicleParameters& p = world().data(read<VehicleState>().model);
     // The slot's place in the grid: 8 m behind per row, 3 m left or right of the center line
     const int slot = has<VehicleSeat>() ? std::max(0, read<VehicleSeat>().slot) : 0;
     if (slot > 0) s -= 8.0 * ((slot + 1) / 2);
     const Vec3 tangent = ctx->track.tangent(s);
     const Vec3 right(-tangent(2), 0, tangent(0));
-    const Vec3 p = ctx->track.position(s) + right * (slot == 0 ? 0.0 : (slot % 2 ? 3.0 : -3.0));
-    car.resetOnGround(p(0), p(2), headingOf(tangent));
-    VehicleState& state = write<VehicleState>();
-    store(car.state, transformWrite(), state, true);
-    state.surfaceHint      = hint;
-    state.upsideDown       = 0;
-    state.previousPosition = car.state.position;
+    Vec3 position       = ctx->track.position(s) + right * (slot == 0 ? 0.0 : (slot % 2 ? 3.0 : -3.0));
+    const Quat rotation = yawRotation(headingOf(tangent));
+    // The wheels at most at full droop above the surface under them (the car drops onto its wheels; a wheel spawned
+    // at its hard point on the sloped track threw the car over)
+    position(1) = -1e300;
+    for (const Vec3& mount : p.wheelMounts)
+    {
+        const Vec3 m = position + rotation * mount;
+        position(1) =
+            std::max(position(1), ctx->surface(m(0), m(2)) - mount(1) + p.suspensionMaxLength + p.wheelRadius + 0.02);
+    }
+    transformWrite().teleport(position, rotation);
+    // The body anew from the parameters (a reload_data applies here), at rest; the WheeledVehicle remove + add
+    // recreates the body with the settings (S28b P19)
+    // (a Collider is immutable while its body exists: remove + add)
+    if (has<Collider>()) remove<Collider>();
+    add<Collider>(p.collider());
+    if (has<RigidBody>())
+        write<RigidBody>() = p.rigidBody();
+    else
+        add<RigidBody>(p.rigidBody());
+    if (has<WheeledVehicle>()) remove<WheeledVehicle>();
+    add<WheeledVehicle>(p.wheeledVehicle());
+    VehicleState& state                            = write<VehicleState>();
+    const Engine::DataRef<VehicleParameters> model = state.model;
+    state                                          = VehicleState();
+    state.model                                    = model;
+    state.previousPosition                         = position;
     if (has<DriverState>()) write<DriverState>().progress = -1;
 }
 
@@ -240,8 +289,8 @@ void RaceDriver::update(double dt)
 {
     CarBase::update(dt);
     DriverModel driver;
-    driver.progress          = read<DriverState>().progress;
-    write<VehicleControls>() = driver.controls(vehicleOf(world(), entity()), world().context<RacingContext>().track);
+    driver.progress               = read<DriverState>().progress;
+    write<VehicleControls>()      = driver.controls(carView(world(), entity()), world().context<RacingContext>().track);
     write<DriverState>().progress = driver.progress;
 }
 
@@ -268,12 +317,17 @@ WorldSetup racingWorldSetup(std::shared_ptr<const RacingContext> context)
     };
     s.systems = [](SystemList& l)
     {
-        // S26c: declared systems (the access of their bodies and helpers: seatControls, vehicleOf)
+        // S26c: declared systems (the access of their bodies and helpers: seatControls, carView)
         l.add(Phase::Gameplay, "racingDemoPilot", racingDemoPilotSystem, RunOn::Client,
               SystemAccess().view<VehicleControls, DemoPilot, const Driver>().reads<Transform, VehicleState>());
         l.add(Phase::Gameplay, "vehicle", vehicleSystem, RunOn::Host,
-              SystemAccess().view<Transform, VehicleState>().reads<VehicleSeat, VehicleControls>());
-        l.add(Phase::Gameplay, "lapTimer", lapTimerSystem, RunOn::Host,
+              SystemAccess()
+                  .view<const Transform, VehicleState, WheeledVehicle>()
+                  .reads<RigidBody, VehicleSeat, VehicleControls>());
+        // S28b: after the engine's physics system (the pose and the wheels of this step)
+        l.add(Phase::Physics, "vehicleVisual", vehicleVisualSystem, RunOn::Host,
+              SystemAccess().view<const Transform, VehicleState, const WheeledVehicle, const RigidBody>());
+        l.add(Phase::Physics, "lapTimer", lapTimerSystem, RunOn::Host,
               SystemAccess().view<const Transform, const VehicleState, LapState>());
         l.add(Phase::Gameplay, "driverPose", driverPoseSystem, RunOn::Both, driverPoseAccess());
     };
@@ -292,6 +346,7 @@ WorldSetup racingWorldSetup(std::shared_ptr<const RacingContext> context)
         for (const std::string& model : w.dataNames<VehicleParameters>())
             wheelMesh(w, w.data<VehicleParameters>(model).wheelRadius);
     };
+    s.collisionAssets = racingCollisionAssets;
     s.setContext(std::move(context));
     return s;
 }
@@ -328,16 +383,39 @@ void racingScenarios(ScenarioList& list)
             const Track& track = w.world().context<RacingContext>().track;
             w.check(w.stepUntil([&] { return track.closest(w.world().read<Transform>(car).position()) > 25; }, 60 * 6),
                     "reaches 25 m along the track");
-            const Vehicle v = vehicleOf(w.world(), car);
+            const CarView v = carView(w.world(), car);
             // Straight ahead from the start line (the track curves away after a few seconds)
-            const double progress = track.closest(v.state.position);
+            const double progress = track.closest(v.position);
             w.check(v.forwardSpeed() > 12, "accelerates: " + std::to_string(v.forwardSpeed()) + " m/s");
             w.check(progress > 15 && progress < 40, "along the track: " + std::to_string(progress) + " m");
-            w.check(v.wheelsOnGround() == 4, "all wheels on the ground");
+            w.check(v.wheelsOnGround == 4, "all wheels on the ground");
             // The track of the default world, independent of SAIGA_WORLD_TREES (the renderer's tree count)
             w.check(std::abs(track.length() - 1479.23) < 0.01,
                     "the default track: " + std::to_string(track.length()) + " m");
         });
+    // S28b: the car stands on the track's collision mesh (the asphalt, lifted above the terrain) on its four wheels, at
+    // rest at its resting height
+    list.add("stands_on_track",
+             [](ScenarioWorld& w)
+             {
+                 const Driven d   = spawnDriven<Car>(w.world(), w.defaultPeer(), 0);
+                 const Entity car = d.vehicle;
+                 w.trace<VehicleState>(car);
+                 w.step(90);
+                 const CarView v          = carView(w.world(), car);
+                 const RacingContext& ctx = w.world().context<RacingContext>();
+                 w.check(v.wheelsOnGround == 4, "on its four wheels: " + std::to_string(v.wheelsOnGround));
+                 w.check(v.velocity.norm() < 0.05, "at rest: " + std::to_string(v.velocity.norm()) + " m/s");
+                 const double above = v.position(1) - ctx.surface(v.position(0), v.position(2));
+                 const double rest  = w.world().data(w.world().read<VehicleState>(car).model).restingHeight();
+                 w.check(std::abs(above - rest) < 0.15,
+                         "at its resting height above the asphalt: " + std::to_string(above) + " m");
+                 // Below the car body the track (a setup static), not the terrain
+                 RayHit hit;
+                 const bool found =
+                     w.world().physics().raycast(0, v.position - Vec3(0, 0.4, 0), v.position - Vec3(0, 3, 0), hit);
+                 w.check(found && hit.kind == HitKind::SetupStatic, "the track's collision mesh is below the car");
+             });
     // Regression: a nextCheckpoint set from outside (set_component) indexed the gates out of range (an abort, or
     // undefined behavior for a negative value); it wraps around. S16b: the car spawned as the host's player is its own
     // driver (onSpawn adds the links); the LapState edit is on the host (Host component)
@@ -354,8 +432,9 @@ void racingScenarios(ScenarioList& list)
                      w.check(n >= 0 && n < 10, "in range after " + std::to_string(bad) + ": " + std::to_string(n));
                  }
              });
-    // The AI's first lap takes 61.57 s (S13b: 62.07 s, the behavior before the port to the engine; S36: the track's
-    // site in the prototype area at the space's centre)
+    // The AI's first lap takes 61.08 s (S28b: on Jolt's vehicle constraint, re-recorded; the save/load variant, which
+    // continues equivalently but not bit-identically (§11), 60.98 s; S28a and before: 61.57 s on the transitional
+    // vehicle model, S13b: 62.07 s)
     list.add("ai_completes_a_lap",
              [](ScenarioWorld& w)
              {
@@ -364,7 +443,7 @@ void racingScenarios(ScenarioList& list)
                  w.check(w.stepUntil([&] { return w.world().read<LapState>(car).laps >= 1; }, 60 * 90),
                          "completes a lap");
                  const double t = w.world().read<LapState>(car).lastLapTime;
-                 w.check(std::abs(t - 61.57) < 0.5, "in 61.57 s: " + std::to_string(t));
+                 w.check(std::abs(t - 61.08) < 0.5, "in 61.08 s: " + std::to_string(t));
              });
 }
 

@@ -8,14 +8,16 @@
 
 #include "games/racing/DriverModel.h"
 
+#include "games/racing/RacingWorld.h"
+
 namespace Saiga
 {
 namespace Game
 {
-VehicleControls DriverModel::controls(const Vehicle& car, const Track& track)
+VehicleControls DriverModel::controls(const CarView& car, const Track& track)
 {
     VehicleControls c;
-    const auto& p = car.state.position;
+    const auto& p = car.position;
     progress      = track.closest(p, progress);
     double speed  = car.forwardSpeed();
 

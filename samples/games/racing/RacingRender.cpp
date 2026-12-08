@@ -69,34 +69,16 @@ MeshData RacingRender::levelMesh() const
 {
     const Track& track = context->track;
     MeshData m;
-    double half = track.width * 0.5, curb = track.curbWidth;
-    Vec3 asphalt(0.32, 0.32, 0.34), red(0.8, 0.15, 0.12), white(0.92, 0.92, 0.92);
-    int n = int(track.length() / 2.0);
-    // A point of the surface: lifted asphalt, the curbs' outer edges on the terrain (as Track::surfaceOffset)
-    auto edge = [&](double s, double offset, double lift)
+    const Vec3 asphalt(0.32, 0.32, 0.34), red(0.8, 0.15, 0.12), white(0.92, 0.92, 0.92);
+    // The surface the car drives on (S28b: the same builder as the collision asset racing/track)
+    const RacingContext* ctx         = context.get();
+    const Track::SurfaceMesh surface = track.surfaceMesh([ctx](double x, double z) { return ctx->terrain(x, z); });
+    for (size_t t = 0; t < surface.kinds.size(); ++t)
     {
-        Vec3 c = track.position(s), t = track.tangent(s);
-        Vec3 r(-t(2), 0, t(0));
-        Vec3 p = c + r * offset;
-        p(1)   = context->terrain(p(0), p(2)) + lift;
-        return p;
-    };
-    // The asphalt in 3 m wide strips, so it follows the terrain across the track like the car's ground does
-    const int strips = std::max(1, int(std::ceil(track.width / 3.0)));
-    for (int i = 0; i < n; ++i)
-    {
-        double s0 = track.length() * i / n, s1 = track.length() * (i + 1) / n;
-        for (int k = 0; k < strips; ++k)
-        {
-            double a = -half + track.width * k / strips, b = -half + track.width * (k + 1) / strips;
-            m.addQuad(edge(s0, a, track.lift), edge(s0, b, track.lift), edge(s1, b, track.lift),
-                      edge(s1, a, track.lift), asphalt);
-        }
-        Vec3 cc = (i / 2) % 2 ? red : white;
-        m.addQuad(edge(s0, -half - curb, 0), edge(s0, -half, track.lift), edge(s1, -half, track.lift),
-                  edge(s1, -half - curb, 0), cc);
-        m.addQuad(edge(s0, half, track.lift), edge(s0, half + curb, 0), edge(s1, half + curb, 0),
-                  edge(s1, half, track.lift), cc);
+        const Track::SurfaceMesh::Kind kind = Track::SurfaceMesh::Kind(surface.kinds[t]);
+        const Vec3 color =
+            kind == Track::SurfaceMesh::Asphalt ? asphalt : (kind == Track::SurfaceMesh::CurbRed ? red : white);
+        m.addTriangle(surface.vertices[3 * t], surface.vertices[3 * t + 1], surface.vertices[3 * t + 2], color);
     }
     // Cones at the gates, the banner at the start: two posts and a checkered bar
     for (auto& g : track.checkpoints())
@@ -194,8 +176,9 @@ void RacingRender::beforeRender(double alpha)
                 // Wheels at the suspension's current length, front wheels steered, spinning
                 const double compression = a.compression[i] + (b.compression[i] - a.compression[i]) * alpha;
                 const double spin        = a.spin[i] + (b.spin[i] - a.spin[i]) * alpha;
-                const double length      = p.restLength + p.wheelRadius - compression;
-                const Vec3 center        = p.wheelMounts[i] - Vec3(0, length - p.wheelRadius, 0);
+                // The wheel's centre at the suspension's length below its mount (Jolt's wheel position)
+                const double length = p.suspensionMaxLength - compression;
+                const Vec3 center   = p.wheelMounts[i] - Vec3(0, length, 0);
                 const Quat local  = (i < 2 ? yawRotation(-steer) : Quat::Identity()) * axisAngle(Vec3(1, 0, 0), -spin);
                 poses[i].position = body.position + body.rotation * (center * body.scale);
                 poses[i].rotation = (body.rotation * local).normalized();
@@ -218,7 +201,7 @@ void RacingRender::gui()
     const Entity e = focus();
     if (w.alive(e) && w.has<VehicleState>(e))
     {
-        const Vehicle car   = vehicleOf(w, e);
+        const CarView car   = carView(w, e);
         const LapState& lap = w.read<LapState>(e);
         const bool mine     = drivenVehicle(w, app->localPlayer()) == e;
         const bool ai       = w.has<VehicleSeat>(e) && w.read<VehicleSeat>(e).driver == e;
@@ -228,7 +211,7 @@ void RacingRender::gui()
                         int(w.registry().poolById(VehicleState::id)->size()));
         else
             ImGui::Text("%s", mine ? "player" : "demo (AI driver)");
-        ImGui::Text("speed %.0f km/h, wheels on the ground %d", car.forwardSpeed() * 3.6, car.wheelsOnGround());
+        ImGui::Text("speed %.0f km/h, wheels on the ground %d", car.forwardSpeed() * 3.6, car.wheelsOnGround);
         ImGui::Text("lap %d, time %.2f s, last %.2f s, best %.2f s", lap.laps + 1, lap.lapTime, lap.lastLapTime,
                     lap.bestLapTime);
         ImGui::Text("next checkpoint %d / %d, track %.0f m", lap.nextCheckpoint,

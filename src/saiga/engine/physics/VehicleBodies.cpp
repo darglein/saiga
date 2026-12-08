@@ -263,8 +263,8 @@ void PhysicsWorld::Impl::syncVehicles()
         const float brake = float(clamp(wv->brake, 0, 1)), handBrake = float(clamp(wv->handBrake, 0, 1));
         JPH::WheeledVehicleController* c = static_cast<JPH::WheeledVehicleController*>(v.constraint->GetController());
         c->SetDriverInput(forward, right, brake, handBrake);
-        // Input wakes a sleeping vehicle
-        if (forward != 0 || right != 0 || brake != 0 || handBrake != 0)
+        // Throttle and steering wake a sleeping vehicle (the brakes hold a resting one: it may sleep)
+        if (forward != 0 || right != 0)
         {
             JPH::BodyInterface& bi = s->system->GetBodyInterfaceNoLock();
             if (!bi.IsActive(b.id)) bi.ActivateBody(b.id);
