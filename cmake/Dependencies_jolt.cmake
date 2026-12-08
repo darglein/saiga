@@ -66,15 +66,20 @@ if (SAIGA_JOLT_X64 AND DEFINED USE_AVX2 AND NOT USE_AVX2)
     message(FATAL_ERROR "Jolt: USE_AVX2=OFF is not supported; saiga's engine needs an x86-64-v3 CPU (AVX2)")
 endif ()
 
-set(SAIGA_JOLT_COMMIT e77f175595e64cb44218cc9d9d56fc365ad0e36a)  # v5.6.0
+# v5.7.0 plus the height-field fixes of 2026-11 (S28a: HeightFieldShape::SetHeights of v5.6.0 corrupted the range block
+# hierarchy of a height field whose block count is not a power of 2, #2119 / #2200, and a flat one collided beyond its
+# edges, #2234; the terrain colliders' patches depend on them)
+set(SAIGA_JOLT_COMMIT 46d7ecd3ae48566c1202ffe044ee17f76f517bc5)
+# The extracted files get the extraction time (not the archive's): a new commit's headers are newer than the objects
+# built with the old ones, so they rebuild (the archive's timestamps would be older and leave stale objects)
 set(SAIGA_JOLT_TIMESTAMP)
 if (CMAKE_VERSION VERSION_GREATER_EQUAL 3.24)
-    set(SAIGA_JOLT_TIMESTAMP DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    set(SAIGA_JOLT_TIMESTAMP DOWNLOAD_EXTRACT_TIMESTAMP FALSE)
 endif ()
 FetchContent_Declare(
         JoltPhysics
         URL https://github.com/jrouwe/JoltPhysics/archive/${SAIGA_JOLT_COMMIT}.tar.gz
-        URL_HASH SHA256=1f32328fb763135de10a244568d6ccb2ed9b1e6593fafe6dc6db5b2719d330bd
+        URL_HASH SHA256=37e7ce6a2092b3eb8c43d2352d03fcdb14f7d4ad8865f158805c5a31adca635b
         ${SAIGA_JOLT_TIMESTAMP}
         SOURCE_SUBDIR Build
 )
@@ -100,7 +105,7 @@ if (TARGET Jolt)
                                                JPH_USE_TZCNT JPH_USE_F16C JPH_USE_FMADD)
     endif ()
     set(JOLT_FOUND 1)
-    message(STATUS "Package Jolt                       Yes, FetchContent v5.6.0 (double precision)")
+    message(STATUS "Package Jolt                       Yes, FetchContent v5.7.0+ 46d7ecd3ae (double precision)")
 else ()
     message(WARNING "SAIGA_WITH_JOLT is ON, but the Jolt target was not created.")
 endif ()

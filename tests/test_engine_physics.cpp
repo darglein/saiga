@@ -36,7 +36,7 @@ TEST(Jolt, ProcessStateAndDoublePrecision)
     const PhysicsBuildInfo info = physicsBuildInfo();
     EXPECT_TRUE(info.processStateUp);
     EXPECT_TRUE(info.doublePrecision);
-    EXPECT_EQ(info.joltVersion, "5.6.0");
+    EXPECT_EQ(info.joltVersion, "5.7.0");
     EXPECT_TRUE(info.cpuSupported);
     EXPECT_TRUE(physicsCpuSupported());
     checkPhysicsCpu();  // a no-op after the load-time check
