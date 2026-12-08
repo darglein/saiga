@@ -320,6 +320,28 @@ TEST(PhysicsContent, CollisionHashMismatchRejected)
     EXPECT_EQ(c.joinState(), JoinState::Rejected);
     EXPECT_NE(c.joinRejection().find("collision"), std::string::npos) << c.joinRejection();
     EXPECT_NE(collisionHash(*n.host), collisionHash(c));
+    // CodeRabbit round 2: another asset for a mesh used only by prefab static parts (test/pillar) is refused too (the
+    // prefab collision hash of the generation info, compared over the client's plans)
+    NetPeers pillar(contentPhysicsSetup(), 1, {},
+                    [](WorldSetup& s, int peer)
+                    {
+                        if (peer == 1)
+                            s.collisionAssets = [](CollisionAssetList& l, const World&)
+                            {
+                                CollisionMeshData tree;
+                                CollisionPart trunk;
+                                trunk.kind    = CollisionPart::Kind::Cylinder;
+                                trunk.extents = {307, 3072, 0};
+                                trunk.centre  = {0, 3072, 0};
+                                tree.parts.push_back(trunk);
+                                l.add("test/tree_a", tree);
+                                l.add("test/rock", CollisionMeshData{{boxPart(512, 512, 512, 512)}});
+                                l.add("test/pillar", CollisionMeshData{{boxPart(1024, 2048, 1024, 2048)}});
+                            };
+                    });
+    pillar.step(6);
+    EXPECT_NE(pillar.client().joinState(), JoinState::Joined);
+    EXPECT_NE(pillar.client().joinRejection().find("prefab"), std::string::npos) << pillar.client().joinRejection();
     // The same assets join
     NetPeers same(contentPhysicsSetup(), 1);
     ASSERT_TRUE(same.stepUntil([&] { return same.allJoined(); }));

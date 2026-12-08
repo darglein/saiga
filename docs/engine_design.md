@@ -2666,8 +2666,9 @@ class PhysicsWorld
   their colliders: `collisionHash` (the terrain collider parameters, the setup statics with their assets and, per
   generator and slot of the slot table's prefix, the slot's mesh names with an asset and the assets' integer data)
   travels in `JoinRequest` and the generation info (protocol 4); a client of the same build with another hash gets
-  `JoinReject::CollisionMismatch`, a newer client recomputes it over the host's slot prefix. Prefab static-part meshes
-  are not in the hash (S28a).
+  `JoinReject::CollisionMismatch`, a newer client recomputes it over the host's slot prefix. The prefab static parts' assets are
+  covered by `prefabCollisionHash` over the host's plans (generation info), which a client compares over the plans it
+  adopts or has; `JoinRequest` also carries the static collision hash (no slots) for worlds without generation info.
 - **`ownerImpulse`** (P18): host-owned roots in S28a (`physics().addImpulse`); a client-owned root is refused until S29.
 - **Characters**: `JPH::CharacterVirtual` for players and important characters (this is `characterMoveSystem`; with
   `RideFrame` it uses the platform pose written by this step's Jolt update; after the step, entity order,

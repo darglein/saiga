@@ -513,13 +513,14 @@ std::vector<RecordedContact> contactRun()
 // both game objects; the same in a second run
 namespace
 {
-bool g_abortArmed = false;
-// Phase 6 (after the physics step): throws once in the step whose physics emitted the first contact
+int g_abortsLeft = 0;
+// Phase 6 (after the physics step): throws in the steps from the one whose physics emitted the first contact on, until
+// g_abortsLeft is used up
 void abortAfterContactSystem(World& w, double)
 {
-    if (g_abortArmed && w.physics().stats().contacts > 0)
+    if (g_abortsLeft > 0 && w.physics().stats().contacts > 0)
     {
-        g_abortArmed = false;
+        g_abortsLeft--;
         throw std::runtime_error("abort after the contact");
     }
 }
@@ -531,32 +532,36 @@ void abortingSystems(SystemList& l)
 }  // namespace
 
 // Regression (CodeRabbit): a step aborted after the physics phase drops its emitted events while the pair stays
-// touching; the next physics step emits the begin again, so the handler receives it exactly once
+// touching; the next physics step emits the begin again, so the handler receives it exactly once, also after two
+// consecutive aborts of the same step (round 2)
 TEST(PhysicsContacts, BeginSurvivesAnAbortedStep)
 {
-    recordedContacts().clear();
-    WorldSetup s = flatPhysicsSetup();
-    s.systems    = abortingSystems;
-    World w(s);
-    const Entity a = spawnToucher(w, Vec3(10, 1, 10));
-    g_abortArmed   = true;
-    int aborts     = 0;
-    for (int i = 0; i < kSettleSteps; ++i)
+    for (int abortsWanted : {1, 2})
     {
-        try
+        recordedContacts().clear();
+        WorldSetup s = flatPhysicsSetup();
+        s.systems    = abortingSystems;
+        World w(s);
+        const Entity a = spawnToucher(w, Vec3(10, 1, 10));
+        g_abortsLeft   = abortsWanted;
+        int aborts     = 0;
+        for (int i = 0; i < kSettleSteps; ++i)
         {
-            w.step();
+            try
+            {
+                w.step();
+            }
+            catch (const std::runtime_error&)
+            {
+                aborts++;
+            }
         }
-        catch (const std::runtime_error&)
-        {
-            aborts++;
-        }
+        EXPECT_EQ(aborts, abortsWanted);
+        int aFloor = 0;
+        for (const RecordedContact& r : recordedContacts())
+            if (r.a == a && !r.b.valid()) aFloor++;
+        EXPECT_EQ(aFloor, 1) << abortsWanted << " aborts";
     }
-    EXPECT_EQ(aborts, 1);
-    int aFloor = 0;
-    for (const RecordedContact& r : recordedContacts())
-        if (r.a == a && !r.b.valid()) aFloor++;
-    EXPECT_EQ(aFloor, 1);
 }
 
 TEST(PhysicsContacts, ContactEventsSortedAndDelivered)

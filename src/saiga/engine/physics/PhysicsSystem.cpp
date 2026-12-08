@@ -53,11 +53,13 @@ void PhysicsWorld::step(double dt)
     const bool host = m.w.isHost();
     {
         Profiler::Timer timer(p, m.scopeSync);
-        // The contact begins of an aborted step (the step index did not advance since they were emitted)
+        // The contact begins of an aborted step (the step index did not advance since they were emitted) are emitted
+        // again and kept: processContacts adds this step's new ones, so a second abort replays both (CodeRabbit)
         if (m.lastContactsStep == m.w.stepIndex())
             for (const ContactEvent& ev : m.lastContacts) m.w.events.emit(ev);
-        m.lastContactsStep = ~uint64_t(0);
-        m.lastContacts.clear();
+        else
+            m.lastContacts.clear();
+        m.lastContactsStep = m.w.stepIndex();
         m.consumeLog();
         m.retryIncomplete();
         m.createMarked();
@@ -295,8 +297,6 @@ void PhysicsWorld::Impl::processContacts()
     // index: a later phase of this step may abort it (the world stays usable, the step index does not advance, its
     // emitted events are dropped), then the next physics step emits them again before its own (CodeRabbit: the begin
     // was lost while the pair stayed in touching)
-    lastContacts.clear();
-    lastContactsStep = w.stepIndex();
     uint64_t emitted = 0;
     for (const auto& [key, info] : batch)
     {

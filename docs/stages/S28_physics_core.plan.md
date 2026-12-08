@@ -990,8 +990,10 @@ sphere 1.44 us, cell rebuild 0.11 ms, chunk build 4.6 ms; `MutableCompoundShape`
    checks that a moved body is never below the terrain and never simulated without colliders. The held state is tested
    in `PhysicsTerrain.DeliveredWithPriorDeltas` (an asynchronous streaming world with a latched height hook).
 9. **Collision hash**: the terrain collider parameters, the setup statics with their assets and the slot meshes with
-   assets; prefab static-part meshes are not in it (their set depends on the plans, which a client adopts after the
-   check). A same-build client is checked by the host (`JoinRequest`), a newer one at the adoption (generation info).
+   assets. A same-build client is checked by the host (`JoinRequest`), a newer one at the adoption (generation info).
+   The prefab static parts' assets depend on the plans, so they have their own `prefabCollisionHash` over the host's
+   plans in the generation info, compared by the client over the plans it adopts (CodeRabbit round 2); worlds without
+   generation info (legacy) compare a static collision hash in `JoinRequest` (CodeRabbit round 1).
 10. **`ContactPairsNotSubShapes`** slides over a compound setup static (four tiles) and the floor plane, not over a
     height field and a cell; Jolt 5.7 did not report sleep-caused removals in the test (the retained-pair rule is in
     place but not exercised by it). `PlacementVersionChangeRebuildsCells` changes the version by a test record and by a

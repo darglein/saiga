@@ -292,9 +292,13 @@ void PhysicsWorld::Impl::retryIncomplete()
         incompleteChunks.erase(c);
         auto it = chunkColliders.find(c);
         if (it == chunkColliders.end() || !it->second.incomplete) continue;
+        // The retry's own teardown frees the bodies it then needs again: it does not count as freed capacity
+        // (CodeRabbit: an over-capacity chunk was rebuilt every step)
         dropChunk(c);
+        capacityFreed = false;
         buildChunkNow(c);
     }
+    capacityFreed = false;
 }
 
 void PhysicsWorld::Impl::dropChunk(const ChunkId& chunk)

@@ -315,6 +315,14 @@ void PhysicsWorld::Impl::recordChanged(const ChunkId& chunk)
     if (pending != pendingChunks.end()) pending->second.recordChanged = true;
     auto built = chunkColliders.find(chunk);
     if (built == chunkColliders.end() || !spaceHasCells(chunk.space)) return;
+    // An incomplete build (a body could not be created) is built again against the changed record: its readiness is
+    // recomputed (CodeRabbit: a tombstone of the failed cell's only instance left the chunk incomplete for ever)
+    if (built->second.incomplete)
+    {
+        dropChunk(chunk);
+        buildChunkNow(chunk);
+        return;
+    }
     ChunkColliders& c        = built->second;
     const ChunkRecord record = w.effectiveRecord(chunk);
     if (record.placementVersion != c.placementVersion)

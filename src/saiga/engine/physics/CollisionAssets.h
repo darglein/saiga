@@ -105,6 +105,11 @@ class SAIGA_ENGINE_API CollisionAssetList
 // prefix (slotPrefix: the slot count per generator, null: every slot), the slot's mesh names that have a collision
 // asset with the asset's integer data. Host and clients must agree on it (the handshake, protocol 4). Not saved
 SAIGA_ENGINE_API uint64_t collisionHash(const World& world, const std::vector<uint32_t>* slotPrefix = nullptr);
+struct GenerationPlans;
+// The collision assets of the plans' prefab static parts (per space, the sorted static-part mesh names that have an
+// asset, with the asset's data): the host sends it in the generation info, a client compares it over the plans it
+// adopts (CodeRabbit: the prefab content hash covers the mesh names, not their collision assets)
+SAIGA_ENGINE_API uint64_t prefabCollisionHash(const CollisionAssetList& assets, const GenerationPlans& plans);
 
 }  // namespace Engine
 }  // namespace Saiga

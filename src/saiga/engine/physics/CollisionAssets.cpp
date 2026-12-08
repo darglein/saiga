@@ -14,7 +14,9 @@
 
 #include "saiga/core/util/assert.h"
 #include "saiga/engine/content/ContentConvert.h"
+#include "saiga/engine/content/GenerationPipeline.h"
 #include "saiga/engine/content/GeneratorList.h"
+#include "saiga/engine/content/Prefab.h"
 #include "saiga/engine/core/Hash.h"
 #include "saiga/engine/core/Log.h"
 #include "saiga/engine/physics/CollisionAssets.h"
@@ -321,6 +323,30 @@ uint64_t collisionHash(const World& world, const std::vector<uint32_t>* slotPref
                 x.pod(uint8_t(a ? 1 : 0));
                 if (a) x.asset(*a);
             }
+        }
+    }
+    return x.h;
+}
+
+uint64_t prefabCollisionHash(const CollisionAssetList& assets, const GenerationPlans& plans)
+{
+    CollisionHasher x;
+    x.pod(uint64_t(plans.spaces.size()));
+    for (const auto& space : plans.spaces)
+    {
+        std::vector<std::string> names;
+        if (space)
+            for (const auto& prefab : space->prefabs)
+                if (prefab)
+                    for (const PrefabStatic& st : prefab->statics)
+                        if (assets.find(st.mesh)) names.push_back(st.mesh);
+        std::sort(names.begin(), names.end());
+        names.erase(std::unique(names.begin(), names.end()), names.end());
+        x.pod(uint64_t(names.size()));
+        for (const std::string& m : names)
+        {
+            x.str(m);
+            x.asset(*assets.find(m));
         }
     }
     return x.h;
