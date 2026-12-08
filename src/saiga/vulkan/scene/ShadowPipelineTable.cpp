@@ -133,6 +133,16 @@ void ShadowPipelineTable::createVariant(int klass, Variant v)
         e.fragmentShader.empty() && atlas ? std::string("vulkan/scene/lighting/atlas_depth.frag") : e.fragmentShader;
     if (!fragment.empty()) modules.emplace_back(fragment, vk::ShaderStageFlagBits::eFragment, defines);
     p->shaderPipeline.loadGLSL(base->device, modules);
+    {
+        // bind() and bindAtlas() bind sets 0 and 1 (and 2, the impostor atlas): a shader must not use more.
+        ShaderReflection shaders;
+        const uint32_t bound = e.impostorSet ? 3 : 2;
+        if (p->shaderPipeline.reflection(shaders))
+            SAIGA_ASSERT(shaders.setCount() <= bound,
+                         "ShadowPipelineTable: the shaders of a class use descriptor set " +
+                             std::to_string(shaders.setCount() - 1) + ", the table binds the sets up to " +
+                             std::to_string(bound - 1));
+    }
     RenderingFormats formats;
     formats.depth = atlas ? kAtlasFormat : kDepthFormat;
     p->create(formats, info);
