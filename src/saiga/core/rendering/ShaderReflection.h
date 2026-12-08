@@ -149,6 +149,8 @@ struct SAIGA_CORE_API ShaderResource
 // may start after 0).
 struct SAIGA_CORE_API ShaderPushConstants
 {
+    // The name of the variable (of the instance, else of the block)
+    std::string name;
     ShaderBlock block;
     GLSLStageFlags stages = 0;
 };

@@ -627,7 +627,7 @@ struct Reflector
                         error = "SPIR-V: two push constant blocks";
                         return false;
                     }
-                    r.pushConstants = ShaderPushConstants{res.block, stage};
+                    r.pushConstants = ShaderPushConstants{res.name, res.block, stage};
                     continue;
                 }
                 res.kind = buffer ? ShaderResourceKind::StorageBlock : ShaderResourceKind::UniformBlock;

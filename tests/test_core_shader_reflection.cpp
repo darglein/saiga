@@ -229,6 +229,7 @@ TEST(ShaderReflection, PushConstants)
     auto r = Reflect(resources, GLSLStage::Fragment);
     ASSERT_TRUE(r.pushConstants);
     EXPECT_EQ(r.pushConstants->stages, glslStageBit(GLSLStage::Fragment));
+    EXPECT_EQ(r.pushConstants->name, "pc");
     ExpectMember(r.pushConstants->block, "Push.model", 0, "mat4");
     ExpectMember(r.pushConstants->block, "Push.id", 64, "uint");
     EXPECT_EQ(r.pushConstants->block.size, 68u);
