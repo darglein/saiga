@@ -1,7 +1,7 @@
 # S28: Physics core
 
-Status: plan (written 2026-12-08 on branch `stage-s28`, based on `master` at 1324e2739 with S26c, S19d and S27f
-merged); review rounds 1 and 2 (Fable) applied; round 1: 16-bit height fields (measured drift at 8 bits), the object library's export
+Status: S28a implemented (see "Results (S28a)" at the end; S28b open). Plan written 2026-12-08 on branch `stage-s28`,
+based on `master` at 1324e2739 with S26c, S19d and S27f merged; review rounds 1 and 2 (Fable) applied; round 1: 16-bit height fields (measured drift at 8 bits), the object library's export
 define, contacts as entity-pair begin events, the collider delivery rule and the reset paths, the collision hash in the
 handshake, client colliders in worlds without streaming, the body-sync details.
 
@@ -919,3 +919,101 @@ DriverModel.cpp, RacingIds.h}` (removed: `Vehicle.h`, `Vehicle.cpp`), `data/raci
 - Benchmarks: `SAIGA_PHYSICS_BENCHMARK=full ./build-bench/tests/test_engine_physics_benchmark`; the terraforming
   benchmark's collider keys.
 - Game engine: racing on Jolt (S28b).
+
+## Results (S28a)
+
+S28a (plan steps 1-6) is implemented on `stage-s28`; S28b (steps 7-10: vehicles, racing, the terraforming benchmark)
+is not part of it. Measurements on the 24-thread desktop (GCC 15, RelWithDebInfo with asserts unless noted).
+
+**Build time (step 1).** Jolt's cold build at `-j 4`: 19.6 s wall / 65 s CPU with its precompiled header, 33.6 s /
+116 s without (a compiler launcher set: `DISABLE_PRECOMPILE_HEADERS`); `libJolt.a` 107 MB. The Windows job's ccache hit
+rate with Jolt's `/MP` was not checked (no Windows machine; CI's second run shows it).
+
+**Tests** (gtest totals, alone, min of 3 runs; no GPU used): `test_engine_physics` 0.10 s (22 tests),
+`test_engine_physics_terrain` 0.28 s (14), `test_engine_physics_content` 0.27 s (8), `test_engine_physics_scenarios`
+0.39 s (7 scenarios x 6 variants), `test_engine_physics_benchmark` 0.19 s (quick form). Full `ctest --parallel 4`: 118
+of 118 pass. Local game scenarios (Clang build): `game_flight --scenarios` 39 passed, `game_racing` 18,
+`game_platformer` 48. The Clang 19 build with samples, `SAIGA_WARNINGS_AS_ERRORS` and `SAIGA_CONTENT_UBSAN` builds the
+engine, the physics sources, `sample_vulkan_jolt` and the games without warnings; the physics binaries pass there.
+
+**Streaming binaries before / after `PartColliders`** (P12, Risk 5; s): `test_engine_streaming` 1.34 / 1.67,
+`test_engine_streaming_scenarios` 0.47 / 0.74, `test_engine_world_net` 0.99 / 1.08, `test_engine_scenarios` 1.19 /
+1.37, `test_engine_unload` 0.03 / 0.03, `test_engine_far_content` 1.62 / 1.62, `test_engine_far_net` 0.79 / 0.79,
+`test_engine_spaces` 0.07 / 0.07: all within their budgets, no opt-out needed (one residency counting test,
+`Residency.StaleResultDropped`, runs without the part because it counts the dropped deliveries of the parts).
+
+**Benchmarks** (RelWithDebInfo with asserts, the same build options before and after; the plan's release recipe was
+not built): `test_engine_ecs_benchmark` full: `World::step` idle at 10^5 entities 0.31 / 0.25 ms, at 10^6 6.53 / 5.87
+ms (noise), an empty world with 100 systems 2.95 / 3.10 us per step (the physics system's log consumer).
+`SAIGA_STREAMING_BENCHMARK=full`: step median 3.09 / 3.11 ms (second runs of both; a first run of the new build
+measured 4.0 ms with every subsystem slower: machine noise), 0 stalls; the load's residency rebuild 4.2 / 51 ms (it now
+builds the colliders of the required chunks inline). `SAIGA_PHYSICS_BENCHMARK=full`: terrain collider build 0.61 ms per
+2 m chunk, 2.52 ms per 1 m chunk; collider patch per edit at 1 m 0.017 / 0.033 / 0.083 / 0.245 ms for brush radii 4 /
+8 / 16 / 32 m (no rebuilds); 1000 boxes on a 2 m height field 0.50 ms per step with 4 threads.
+
+**Flight crossing** (`game_flight --headless --benchmark crossing`, the Clang build with asserts and
+`SAIGA_CONTENT_UBSAN`, RTX 5080 laptop GPU; not the release recipe, no baseline comparison): with the colliders part as
+first implemented (requested with the chunk, its job generating the base through the cache, prefetch priority) 1213,
+then (required priority) 3 and 156 streaming stalls; without the part (`terrainColliders` false) 0. With the part
+requested after the core parts and built from the delivered base (deviation 14): 0 and 0 stalls, frame interval median
+4.10 / 4.12 ms (4.18 ms without the part), p99 5.8 ms, 0 frames over 33 ms.
+
+**P14's measurement (static vs mutable cells).** 10^4 boxes per chunk (64 cells): `StaticCompoundShape` ray 0.41 us,
+sphere 1.44 us, cell rebuild 0.11 ms, chunk build 4.6 ms; `MutableCompoundShape` ray 0.50 us, sphere 1.48 us, rebuild
+0.10 ms, build 4.5 ms. Static is faster for rays and equal otherwise: kept as the default (`mutableCells` false).
+
+**Deviations from the plan** (smallest sensible decisions; the design doc follows the implementation):
+
+1. **Jolt v5.7.0 plus the height-field fixes (commit 46d7ecd3ae) instead of v5.6.0.** v5.6.0's
+   `HeightFieldShape::SetHeights` corrupted the range block hierarchy of a height field whose block count is not a
+   power of 2 (a chunk's 257 samples at block size 4 give 65 blocks): after a patch that lowered samples below the old
+   range, convex collision (and rays starting below the old surface) missed the patched area and a box fell through a
+   crater (reproduced with Jolt alone; upstream #2119, #2200; the commit also has #2234, a flat height field colliding
+   beyond its edges). No API change affected saiga. `DOWNLOAD_EXTRACT_TIMESTAMP` is `FALSE` (the plan said `TRUE`): with
+   the archive's timestamps a version bump left the physics objects stale (Jolt's "Mismatching define" at startup).
+2. **CMake linking of the object library.** `target_sources($<TARGET_OBJECTS:...>)` plus `$<LINK_ONLY:Jolt>` in
+   `LINK_LIBRARIES` still gave every engine source Jolt's `-mavx2 -mfma` and definitions (the CMake policy level of the
+   project); `saiga_engine` links the object library instead (its private Jolt becomes `$<LINK_ONLY:Jolt>`). The static
+   configuration installs the object library (objects) and Jolt's archive into the export set; it configures.
+3. **CPU check** reads `cpuid` / `xgetbv` directly (GCC / Clang `<cpuid.h>`, MSVC `__cpuidex` / `_xgetbv`) instead of
+   `__builtin_cpu_supports` (LZCNT and F16C are not available there on every compiler version).
+4. **Resting height.** Jolt's penetration slop (2 cm) is kept: a resting box sinks up to 2 cm into its support, so the
+   tests use 2 cm + 1 mm instead of the plan's 1 mm (`FallsOntoTheFloorPlane`, the scenarios).
+5. **Write-back** of dynamic bodies active before *or after* the update (a body woken by a collision writes its pose in
+   the same step); a type change re-sets the body to its `Transform` and clears a kinematic body's velocity.
+6. **Enhanced internal edge removal** on dynamic bodies (`mEnhancedInternalEdgeRemoval`): a box sliding over the tiles
+   of one compound hopped at their seams (2 events instead of 1 in `ContactPairsNotSubShapes`).
+7. **Chunk border slide (Risk 4).** Measured: over 12 m across a chunk border a box loses 4.14 m/s against 3.24 m/s
+   inside a chunk (+28 %): the scenario's tolerance is +35 % (the plan's 5 % does not hold); the contact-listener
+   mitigation is a follow-up.
+8. **`body_waits_for_colliders`**: scenario worlds are synchronous, so a collider is never pending there; the scenario
+   checks that a moved body is never below the terrain and never simulated without colliders. The held state is tested
+   in `PhysicsTerrain.DeliveredWithPriorDeltas` (an asynchronous streaming world with a latched height hook).
+9. **Collision hash**: the terrain collider parameters, the setup statics with their assets and the slot meshes with
+   assets; prefab static-part meshes are not in it (their set depends on the plans, which a client adopts after the
+   check). A same-build client is checked by the host (`JoinRequest`), a newer one at the adoption (generation info).
+10. **`ContactPairsNotSubShapes`** slides over a compound setup static (four tiles) and the floor plane, not over a
+    height field and a cell; Jolt 5.7 did not report sleep-caused removals in the test (the retained-pair rule is in
+    place but not exercised by it). `PlacementVersionChangeRebuildsCells` changes the version by a test record and by a
+    load (not by a client record message). `ClientOwnedRootIsKinematic` uses `setOwner` on a host without transport.
+11. **Additions**: `PhysicsStats::resets` and `overflows`; `validatePhysicsConfig`; `PhysicsWorld::hasBody` /
+    `bodyMotionType` / `bodyActive` / `spaceCreated` / `colliderBuilt` / `colliderPending` / `cellMembers` for tests;
+    `World::checkResourceAccess` (the queries' resource check), `World::physicsForUpdate`; the private header
+    `physics/internal/PhysicsWorldImpl.h` (the pimpl shared by the physics sources); the collision sets drain the
+    streaming pool at the start of phase 5 (prefetch completions).
+12. **Goldens.** The schema changed (two engine components): the re-saved S27d goldens (`save_s27d.bin`,
+    `save_dir_s27d`) were rewritten for it (in the registration commit); `save_dir_s25` keeps its format-1 index
+    (`Retirement.Index1Reads`), so `SaveDirectory.CommittedDirectoryOpens` compares the opened world with the reference
+    beyond the schema of its stored groups.
+13. **Residency tests**: `Residency.StaleResultDropped` runs without `PartColliders`; `ResidentVersionChange` and
+    `WorldTools.StreamingTools` expect the colliders part.
+14. **The colliders part waits for the core parts** (`ResidencyPartInfo::afterCore`, `ChunkResidency::heldBase`): the plan
+    requested added parts with the chunk and let the job get the base through its `ContentSource`; in the flight
+    crossing that generated bases a second time (evicted from the cache, or before the residency's own job) and stalled
+    the player (above). The part is requested once the base and placement are delivered and builds from them, and the
+    collider jobs run at the required priority class by distance (a prefetch request is not re-prioritized when its
+    chunk becomes required). A chunk becomes `Resident` one asynchronous job after its core parts
+    (`Residency.AsyncAppliesInPhase7`, which tests the core parts' timing, runs without the part); synchronous mode is
+    unchanged. The pending-edit patch of P12 is tested on the collision sets' pool path
+    (`PhysicsTerrain.PendingEditPatchedOnDelivery`); in streaming worlds an edit while the core parts are pending is in
+    the job's snapshot.
