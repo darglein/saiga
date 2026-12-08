@@ -1,14 +1,17 @@
 # S28: Physics core
 
 Status: plan (written 2026-12-08 on branch `stage-s28`, based on `master` at 1324e2739 with S26c, S19d and S27f
-merged); not reviewed yet.
+merged); review round 1 (Fable) applied: 16-bit height fields (measured drift at 8 bits), the object library's export
+define, contacts as entity-pair begin events, the collider delivery rule and the reset paths, the collision hash in the
+handshake, client colliders in worlds without streaming, the body-sync details.
 
 Sections follow the stage plan template of S05; "Current state", "Interfaces used", "Decisions", "API", "Algorithms",
 "Implementation steps", "Files", "Risks", "Open questions", "Design-doc amendments" and "AGENTS.md changes" are added
 as in S24-S27 and S36. Decision IDs use the letter **P** (unused by earlier plans).
 
 **Split (P1).** One plan, two parts, each its own PR, opened as stacked PRs (AGENTS.md "Pull Requests"); every commit
-builds without warnings on GCC, Clang and MSVC and passes CI:
+builds without warnings on GCC, Clang and MSVC, and every PR passes CI (a component registration and the regenerated
+schema land in the same commit, so `SaveFormat.EngineSchemaIsCommitted` never fails in between):
 
 - **S28a: Physics core (about 60 files).** Jolt required by the engine (CMake, all three CI jobs), `PhysicsWorld`
   (one `JPH::PhysicsSystem` per space, phase 5, bodies from the structural log, queries, contacts), the collision
@@ -73,10 +76,13 @@ static parts, tombstones, re-snaps), S26c (the parallel schedule: declared syste
   `vehicleSystem` (phase 4, declared) on a copy of `VehicleState` + `Transform`; `lapTimerSystem` reads
   `VehicleState::previousPosition` in phase 4. The track is drawn by `RacingRender` from a mesh built inline
   (`RacingRender.cpp:70-95`); it has no collision representation besides `surfaceOffset`.
-- Verified in the Jolt v5.6.0 sources (`HeightFieldShape.cpp:908-925`, `GetTrianglesNext`): a height-field cell (x, y)
+- Verified in the Jolt v5.6.0 sources (`HeightFieldShape.cpp:908-925`, `ProjectOntoSurface`; the triangle split of
+  the collision code is the same): a height-field cell (x, y)
   is split into (x, y)-(x, y+1)-(x+1, y+1) and (x, y)-(x+1, y+1)-(x+1, y), i.e. along (x, y)-(x+1, y+1), with the
   local position `(x, h, y)`: x along +X and y along +Z. That is the diagonal of §12.2 ((i, k)-(i+1, k+1), k along z).
-  `SetHeights` needs block-aligned rectangles and recompresses one block ring on the negative sides; values outside
+  `SetHeights` needs block-aligned rectangles and always decompresses and re-quantizes the one-block ring on the
+  negative sides of the rectangle, recomputing its range from the decompressed values (`HeightFieldShape.cpp:1004-1011`,
+  `:1093-1130`; review round 1 measured the drift, P11); values outside
   `[GetMinHeightValue(), GetMaxHeightValue()]` are clamped (fixed at creation by `mMinHeightValue` / `mMaxHeightValue`);
   the sample count is rounded up to the block size with `cNoCollisionValue` padding by Jolt itself.
 - Jolt's CMake puts its ISA flags on the target as **PUBLIC** compile options (`Jolt.cmake:1004`: `-mavx2 -mbmi
@@ -108,7 +114,9 @@ scopes and counters; `WorldApi::worldStatus`.
   tech-demo port.
 
 - **P2 CMake: Jolt is part of every engine build.**
-  - `SAIGA_WITH_JOLT` defaults to the value of `SAIGA_MODULE_ENGINE` (ON by default); `Dependencies_engine.cmake` sets
+  - `SAIGA_WITH_JOLT` defaults to the value of `SAIGA_MODULE_ENGINE` (ON by default); `Dependencies_jolt.cmake` is
+    included only when the engine can be built (`SAIGA_MODULE_ENGINE AND MODULE_VULKAN`) or when `SAIGA_WITH_JOLT` was
+    set explicitly (the samples), so AGENTS.md's core-only Eigen recipe does not download or build Jolt; `Dependencies_engine.cmake` sets
     `MODULE_ENGINE` only with `JOLT_FOUND` and prints `message(WARNING "The engine module needs Jolt: configure with
     -DSAIGA_WITH_JOLT=ON")` when the engine was requested without it (a build directory configured before S28 has
     `SAIGA_WITH_JOLT=OFF` cached and would silently lose the engine otherwise; the CI's `grep -q "define
@@ -118,18 +126,24 @@ scopes and counters; `WorldApi::worldStatus`.
     `CROSS_PLATFORM_DETERMINISTIC OFF` (P10), `USE_ASSERTS ${SAIGA_ASSERTS}` (Jolt's asserts follow saiga's; the
     handler prints and aborts like `SAIGA_ASSERT`), `DEBUG_RENDERER_IN_DEBUG_AND_RELEASE OFF`,
     `PROFILER_IN_DEBUG_AND_RELEASE OFF`, `ENABLE_OBJECT_STREAM OFF` (no debug drawing, Jolt profiler or serialization is
-    used; less to compile), `GENERATE_DEBUG_SYMBOLS OFF` (the build type's flags decide; Jolt's own `/Zi` would write
+    used; less to compile; Jolt still defines `JPH_DEBUG_RENDERER` / `JPH_PROFILE_ENABLED` for the Debug and Release
+    configurations (`Jolt.cmake:917`, `:929`): `Dependencies_jolt.cmake` removes them from the target's
+    `COMPILE_DEFINITIONS` / `INTERFACE_COMPILE_DEFINITIONS`, so the Release `build-bench` runs the same Jolt as CI's
+    RelWithDebInfo), `GENERATE_DEBUG_SYMBOLS OFF` (the build type's flags decide; Jolt's own `/Zi` would write
     a shared PDB that ccache cannot cache on MSVC), the existing static / PIC / warnings / MSVC runtime / LTO / GPU
     settings unchanged. The ISA options keep Jolt's defaults (SSE4.2, AVX, AVX2, FMA, F16C, LZCNT, TZCNT): Jolt and the
     physics sources require an x86-64-v3 CPU (the Steam Deck and the CI runners qualify; Open question 3).
   - The download becomes the release tarball (`URL https://github.com/jrouwe/JoltPhysics/archive/<commit>.tar.gz`,
-    the same commit e77f1755) with `URL_HASH SHA256=<computed in step 1>` instead of a full git clone with history
+    the same commit e77f1755) with `URL_HASH SHA256=<computed in step 1>` and `DOWNLOAD_EXTRACT_TIMESTAMP TRUE` (CMP0135)
+    instead of a full git clone with history
     (`GIT_SHALLOW FALSE` today; every CI job downloads it at configure); `FETCHCONTENT_SOURCE_DIR_JOLTPHYSICS` keeps
     working for offline builds (AGENTS.md).
   - `set_target_properties(Jolt PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)` (Jolt's symbols
     stay inside `libsaiga_engine.so`, as glslang's inside `saiga_core`; `JPH_EXPORT` is empty for a static Jolt) and
     `DISABLE_PRECOMPILE_HEADERS ON` when `CMAKE_CXX_COMPILER_LAUNCHER` is set (ccache does not cache translation units
-    that use a precompiled header; measured cost of a cold build without PCH in step 1).
+    that use a precompiled header; measured cost of a cold build without PCH in step 1). Jolt adds `/MP` to its MSVC
+    flags (`Build/CMakeLists.txt:158`, unverified against ccache): step 1 checks the Windows job's ccache hit rate on
+    its second run and strips `/MP` from the target if it defeats the cache.
   - Shared saiga (all three CI jobs, incl. Windows MSVC with `SAIGA_BUILD_SHARED=ON`): the static, position-independent
     `Jolt` is linked privately into `saiga_engine` (P3); `saiga_engine.dll` exports nothing of Jolt. Static saiga
     (`SAIGA_BUILD_SHARED=OFF`): `install(TARGETS Jolt EXPORT ${LIB_EXPORT} ARCHIVE DESTINATION ${INSTALL_LIB})` (the
@@ -143,13 +157,18 @@ scopes and counters; `WorldApi::worldStatus`.
     `sample_vulkan_jolt` with `-Werror` (P3 makes Jolt's include directory a system directory).
 
 - **P3 Jolt is confined to the physics sources.** `src/saiga/engine/physics/*.cpp` are compiled as an object library
-  `saiga_engine_physics` (`add_library(... OBJECT)`, PIC, `SAIGA_DLL_EXPORTS`, the engine's private flags and include
+  `saiga_engine_physics` (`add_library(... OBJECT)`, PIC, `SAIGA_DLL_EXPORTS` and `saiga_engine_EXPORTS` (CMake
+  defines the latter only for the shared target's own sources; without it `export.h:56-60` makes `SAIGA_ENGINE_API`
+  dllimport in the physics sources and the MSVC DLL build fails at `/WX`), the engine's private flags and include
   directories, `target_link_libraries(saiga_engine_physics PRIVATE Jolt ${ENGINE_TARGETS})`), whose objects are part
   of `saiga_engine` (`target_sources(saiga_engine PRIVATE $<TARGET_OBJECTS:saiga_engine_physics>)`), and `saiga_engine`
   links `$<LINK_ONLY:Jolt>` privately. So only the physics translation units get Jolt's definitions
   (`JPH_DOUBLE_PRECISION`, ...), its include directory (as `SYSTEM`: `INTERFACE_SYSTEM_INCLUDE_DIRECTORIES` set on
   `Jolt`, so `-Werror` / `/WX` do not apply to Jolt's headers) and its ISA flags; every other engine source keeps the CI
-  codegen (no AVX2, no FMA contraction, which matters for the exact double conversions of R-CONTENT-1). `ENGINE_SRC`
+  codegen (no AVX2, no FMA contraction, which matters for the exact double conversions of R-CONTENT-1). The physics
+  sources also get `-ffp-contract=off` (GCC / Clang; MSVC's default `/fp:precise` does not contract): inline and
+  template functions of saiga headers that they emit as weak symbols must not be FMA-contracted copies the linker could
+  pick for the whole engine; content code does not call into `physics/` and keeps its own lint. `ENGINE_SRC`
   excludes `physics/*.cpp` from the main glob. Every physics `.cpp` starts with `#ifndef JPH_DOUBLE_PRECISION #error`.
 
 - **P4 Where Jolt types may appear.** Public headers (`physics/PhysicsWorld.h`, `PhysicsTypes.h`, `CollisionAssets.h`,
@@ -172,6 +191,8 @@ scopes and counters; `WorldApi::worldStatus`.
   set of idle threads per World that has physics (none for the many test worlds without bodies: created on first use).
   §8.5 and R-PAR-1 are amended (Jolt jobs on Jolt's pool, sized by the world's worker count); the S26c plan's remark
   that S28 adds a submit/wait API to `JobPool` is void (a DAG executor would add it with its own consumer).
+  `PhysicsConfig::jobThreads` (0: follow the world's worker count) sizes Jolt's pool independently when set (P10's
+  fallback).
 
 - **P6 One `JPH::PhysicsSystem` per space, created on first use.** A space gets its system when it gets its first body,
   terrain collider, floor plane or static collider. `PhysicsConfig` (in `WorldConfig::physics`) sets the capacities
@@ -189,40 +210,67 @@ scopes and counters; `WorldApi::worldStatus`.
   entity index with the generation); the design's `RigidBody::body` field is dropped (a field outside `visit` is lost
   by every copy path: saves, replication, entity groups; a design-doc amendment). `Collider` is immutable while the
   body exists (a change is `remove<Collider>` + `add<Collider>`). Children: a child with `Collider` + `RigidBody` must
-  be `Kinematic` (another type: no body, one log line per entity); it is moved in phase 5 to its parent's pose of this
-  step composed with its `LocalTransform`. Client-owned roots get a kinematic body on the host whatever their type,
+  be `Kinematic` (another type: no body, one log line per entity). After the write-back of the roots (algorithm step 6)
+  a child body is set directly (`SetPositionAndRotation`, no `MoveKinematic`) to its root's new pose composed with its
+  `LocalTransform` chain, i.e. the pose `transformSystem` will write in phase 6; children are exempt from P8's move
+  detection (their `Transform` is written by phase 6 every step). Their contacts are those of a body that teleports,
+  which is enough for S28 (no consumer pushes against a child). Client-owned roots get a kinematic body on the host whatever their type,
   moved to the pose `ownerPoseSystem` wrote (§13.3). Clients create no bodies in S28 (proxies are S29); `Collider` is
-  `Replicate::HostReliable` and `RigidBody` `Replicate::Host`, so S29's proxies have their data.
+  `Replicate::HostReliable` (clients centre their collision sets on it, P12) and `RigidBody` is `Replicate::Never`
+  until S29 (no client consumer; sending both velocities of every active body each step would cost bandwidth for
+  nothing; S29 decides its proxies' mode, §11 derives proxy velocities from the interpolation buffer).
 
 - **P8 Motion state follows components.** At the start of phase 5, per body in entity-index order: the body's space
   follows `Transform::space()` (a moved entity leaves one system and enters the other with its velocities); a pose that
-  differs from the pose physics last wrote is a game move: dynamic bodies are set there (`SetPositionAndRotation`,
+  differs from the pose physics last wrote is a game move (the "last written pose" is the value read back from
+  `Transform` after the setters, i.e. Jolt's float rotation widened to double and re-normalized by the setter, so an
+  untouched body compares equal and can sleep): dynamic bodies are set there (`SetPositionAndRotation`,
   activated), kinematic bodies move there with `MoveKinematic` over the step (a `teleport()` sets the pose directly);
-  `RigidBody` velocities that differ from the last written ones are pushed. `PhysicsWorld::addImpulse(e, J)` is
+  `RigidBody` velocities that differ from the last written ones are pushed. Other `RigidBody` fields are compared with
+  the values the body was created or last updated with and applied in place: `type` (`SetMotionType`, the body is
+  created with `mAllowDynamicOrKinematic`), `mass` (new `MassProperties`: Jolt computes the shape's inertia scaled to the
+  mass, `EOverrideMassProperties::CalculateInertia` with `mMassPropertiesOverride.mMass`), damping and `gravityFactor`
+  (`MotionProperties` setters), `continuous` (`SetMotionQuality`); `Collider` stays immutable (shape changes are
+  remove + add). `PhysicsWorld::addImpulse(e, J)` is
   `linearVelocity += J / mass` on the component and `setVelocity` writes it (Jolt's centre-of-mass impulse is exactly
   that velocity change), so a declared system calls them with `writes<RigidBody>()` and needs no physics resource.
   **Frozen and held bodies**: a body whose entity is not `Simulated`, or (streaming worlds) whose bounds touch a chunk
   without a built collider, is switched to `EMotionType::Static` (created with `mAllowDynamicOrKinematic`) and back,
-  in entity order; its velocities stay in `RigidBody` (§11, and the "host bodies there stay frozen" rule of §12.3).
+  in entity order; its velocities stay in `RigidBody` (§11, and the "host bodies there stay frozen" rule of §12.3). A
+  frozen vehicle keeps its `VehicleConstraint`, disabled (`SetEnabled(false)`) while frozen (S28b).
   After the step, active non-static bodies write `Transform` (setters) and `RigidBody` velocities in entity-index
   order (never in `GetActiveBodies()` order, which is not deterministic).
 
-- **P9 Contacts.** A `ContactListener` collects `OnContactAdded` (begin of a contact, not persisted contacts) of pairs
-  with at least one entity body into a mutex-protected vector (contacts are rare against steps); after the update the
-  list is sorted by (entity index a, entity index b, sub-shape 1, sub-shape 2) with `a.index < b.index` (a world
-  collider is `Entity{}`, sorted last as b) and emitted as `ContactEvent {a, b, point (the first manifold point in
-  world coordinates), normal (from a to b)}`; readable in the next step (phase 2 delivers it to both game objects;
-  `deliver` skips `Entity{}`). Sensors (`CollisionLayer::Trigger`) produce the same event. A begin-only event keeps
-  the event count proportional to new contacts; "still touching" is a query (S29 adds ground contacts for
-  characters).
+- **P9 Contacts: begin events per entity pair.** Jolt reports `OnContactAdded` / `OnContactRemoved` per body pair
+  *and sub-shape pair* (`ContactListener.h:75`): every height-field triangle and every compound child is its own
+  sub-shape (a review run of 200 boxes gave 7453 `OnContactAdded` calls), and a body going to sleep gets
+  `OnContactRemoved` (`:104-105`). So the listener does not emit Jolt's callbacks; it records them (mutex-protected
+  vectors of added and removed `SubShapeIDPair`s with the other body's user data) and after the update the physics
+  system keeps a **touching set per pair key** (entity a, other = entity b or a collider key: kind `Terrain` /
+  `Floor` / `Cell` / `SetupStatic` + `ChunkId` + cell index; sorted map of key → set of sub-shape pairs): an added
+  pair is inserted (idempotent), a removed pair is erased, except when, checked on the main thread after the update,
+  both bodies still exist and one of them is inactive (a removal caused by sleeping: the pair stays). An event is
+  emitted only when a key's set goes from empty to non-empty, so a resting stack emits nothing when it wakes and the
+  re-added pairs of a woken body are no-ops. The events of a step are sorted by the total key (entity
+  index a, entity index b or the collider key) with `a.index < b.index` (world colliders sort after entities as b) and
+  emitted as `ContactEvent {a, b, point (the first manifold point of the first sub-shape pair in world coordinates),
+  normal (from a to b)}`; readable in the next step (phase 2 delivers it to both game objects; `deliver` skips
+  `Entity{}`). Sensors (`CollisionLayer::Trigger`) produce the same event. "Still touching" is a query (S29 adds ground
+  contacts for characters). **Re-emission (documented in §9.3):** the counts are derived state; they start empty after
+  a load, a chunk reload of the entity, an unfreeze (Static → Dynamic) and a rebuild of the collider it touches, so a
+  resting contact fires once more there. `contact_reaches_game_object` counts the first contact, not the total, and the
+  save/load variant compares only state, not contact counts.
 
 - **P10 Determinism.** `CROSS_PLATFORM_DETERMINISTIC` stays OFF: only scenarios must be reproducible, with one binary
   (§8.6, §20); host and clients never need equal physics (clients receive poses). Jolt is deterministic for the same
   binary and the same API call order; the engine calls it in a fixed order (log order, entity order, `ChunkId` order
-  for colliders, `SpaceId` order for updates, sorted contacts, sorted query results). The physics scenarios run the
-  repeat variant with `varyThreads` and `compareSchedules` (Jolt with 1 and 3 threads); Jolt's results are expected to
-  be independent of the thread count (its own performance test hashes the final state per thread count). If that
-  fails, the scenarios turn `varyThreads` off and §11's "may depend on the thread count (accepted)" stays (Risk 2).
+  for colliders, `SpaceId` order for updates, sorted contacts, sorted query results). `compareSchedules` is on by default and runs the second repeat run at `max(3, threads)` threads
+  (`tools/ScenarioRunner.cpp:219-226`), so every repeat variant with bodies compares Jolt at 1 and 3 threads whether or
+  not `varyThreads` is set. Review round 1 measured it: 200 boxes on a height field for 600 steps with
+  `JobSystemSingleThreaded` and pools of 3 and 8 threads give an identical state hash, so thread-count independence is
+  the tested expectation (`ThreadCountIndependent`). Fallback if a scenario differs (Risk 2):
+  `PhysicsConfig::jobThreads`, which `ScenarioWorld` pins to 1, decouples Jolt's pool from `workerThreads` (turning
+  `varyThreads` off would change nothing).
   The save/load variant runs without `strictContinuation`: body IDs, sleeping and contact caches start fresh after a
   load (§11), so the checks use tolerances; the bytes check (load then save) is exact (P7).
 
@@ -234,41 +282,60 @@ scopes and counters; `WorldApi::worldStatus`.
     the shape's scale is `(baseSpacing, 1, baseSpacing)`, offset 0: positions are exact in double, the shape stays
     local.
   - The diagonal matches §12.2 without a rotation (verified above); the CI test of P17 checks it on saddle cells.
-  - `mBlockSize = PhysicsConfig::terrainBlockSize` (4), `mBitsPerSample = terrainBitsPerSample` (8): 257 samples are
+  - `mBlockSize = PhysicsConfig::terrainBlockSize` (4), `mBitsPerSample = terrainBitsPerSample` (**16**, decided by
+    review round 1's measurement, below): 257 samples are
     padded to 260 by Jolt with `cNoCollisionValue` (no triangles beyond the chunk), so the border samples 256 lie in a
     patchable block. `mMinHeightValue = min - margin`, `mMaxHeightValue = max + margin` (relative to `ref`) with
     `margin = SpaceTemplate::terrainEditMargin` (64 m). Quantization bound (the accuracy test uses it): per block
     `(blockMax - blockMin) / (2^bits - 1)` plus the shape's 16-bit step `(max - min + 2 margin) / 65534`, plus 1e-4 m
-    float error; 1-2 cm on steep 1 m terrain, millimetres on gentle terrain. Memory: about 70 KB per 1 m chunk.
+    float error; about 0.1 mm at 16 bits on steep 1 m terrain. Memory: about 200 KB per 1 m chunk at 16 bits (132 KB
+    at 8), build about 1.7 ms per 1 m chunk either way (review measurement, Jolt asserts off; CI's asserts add to it).
   - Edits (P13) patch with `SetHeights` on the block-aligned rectangle that contains the changed samples grown by one
-    block on every side (exact values from `terrainSample` for the whole rectangle: Jolt's own recompression of the
-    negative-side ring then only re-encodes blocks whose range did not change, so repeated edits do not drift; checked
-    by the 600-edit test), then `NotifyShapeChanged` and `ActivateBodiesInAABox` over the patched box. A changed value
+    block on every side (exact values from `terrainSample` for the whole rectangle). Jolt re-quantizes the one-block
+    ring on the negative sides from its decompressed values on every call, so that ring drifts with the quantization
+    step per patch; review round 1 measured 600 patches of one 5 x 5 area on steep 1 m terrain: 8 bits grown by one
+    block 1.6 cm → 18 cm, grown by two blocks 1.6 cm → 2.8 m, **16 bits 0.1 mm → 0.1 mm**. Hence 16 bits; the
+    600-edit test `RepeatedEditsDoNotDrift` checks the bound after the edits. Then `NotifyShapeChanged` and `ActivateBodiesInAABox` over the patched box. A changed value
     outside the shape's range (the edit margin exhausted) or a rectangle covering more than half of the chunk rebuilds
     the chunk's shape synchronously (`SetShape` with a new shape); counted as `terrainRebuilds`.
-  - Bit depth: 8 bits (Jolt's default, the design's value) unless the accuracy test's bound is not met on the test
-    generator's steepest chunk; 16 bits doubles the memory (Open question 4).
+  - Bit depth: 16 bits (a deviation from the design's 8, which drifts under patches; §11 amended).
 
 - **P12 Which chunks have colliders (streaming and not).**
   - **Streaming worlds**: `PartColliders = 8` through `ChunkResidency::addPart` on every peer: wanted for a chunk of a
     space with terrain, or with tier-1 slots that have collision assets, or with static parts with collision assets
-    (`PhysicsConfig::terrainColliders` false turns it off for worlds that never use physics). The request submits a
-    pool job (the chunk's priority) that gets the `ChunkBase` and `ChunkPlacement` through its `ContentSource` (cached;
-    D8's in-flight rule) and builds the shapes (height field and compound cells from base content; Jolt shapes are
-    reference counted and may be created off the main thread); `done()` on the main thread (phase 7) adds the bodies
-    and applies the modification state as it is now: when the chunk's terrain sequence changed since the request, it
-    patches the deltas' bounding rectangle and rebuilds the cells of changed tombstones (G6's "results apply when
-    ready; edits never wait"). Synchronous mode builds inline. `drop` removes the bodies. So arrivals, complete points,
+    (`PhysicsConfig::terrainColliders` false turns it off for worlds that never use physics). The request snapshots the
+    chunk's modification state on the main thread (a copy of its terrain delta block if any, its terrain sequence, its
+    tombstone set and effective placement version) and submits a pool job (the chunk's priority) that gets the
+    `ChunkBase` and `ChunkPlacement` through its `ContentSource` (cached; D8's in-flight rule) and builds the shapes
+    from base + snapshot (height field and compound cells; Jolt shapes are reference counted and may be created off the
+    main thread). `done()` on the main thread (phase 7) adds the bodies and compares with the state now (§12.3:
+    "applied together with the chunk's modification state as it is at that moment"): a changed terrain sequence patches
+    the bounding rectangle of the deltas changed since the snapshot (P11's rebuild rule applies), changed tombstones
+    rebuild their cells (G6's "results apply when ready; edits never wait"). So a chunk edited earlier, loaded from a
+    save, or received in a client snapshot gets its deltas in the job, not a base collider plus a synchronous
+    main-thread rebuild. Synchronous mode builds inline. `drop` removes the bodies. **Reset paths:**
+    `ChunkResidency::dropAll()` does not call the parts' `drop` (`streaming/ChunkResidency.cpp:822-841`); it runs at a
+    load (`save/WorldLoad.cpp:1186`), at `replaceGeneration` (`world/World.cpp:284`) and at a client `Resync`
+    (`net/Replication.cpp:2483`). `PhysicsWorld::resetColliders()` is called on all three paths (next to `dropAll`): it
+    removes every chunk collider and cell, discards pending job results (a generation counter makes late pool results
+    stale), clears the collision sets and the contact sets of P9; tests cover the load, `Resync` and
+    `replaceGeneration` paths. So arrivals, complete points,
     the client's mover hold and loading screens wait for colliders as §12.3 and §12.4 state. Clients build them too
     (queries, S29's characters), gated like every part by the client's modification gate.
   - **Worlds without streaming** (nothing is resident there): a **collision set** per space owned by `PhysicsWorld`,
-    centred on the roots with a non-static `RigidBody` (S29's characters are such bodies): chunks within
+    centred, on the host, on the roots with a non-static `RigidBody` (S29's characters are such bodies) and, on a
+    client, on the replicated roots with a `Collider` plus the client's own players (`RigidBody` is not replicated in
+    S28, P7): chunks within
     `PhysicsConfig::requiredMargin` (32 m) of a centre body's bounds are required and built synchronously at the start
     of phase 5 (in `ChunkId` order) if missing; chunks within `prefetchRadius` (192 m) are prefetched as pool jobs
     (inline with the World's synchronous mode, `setStreamingSynchronous`, which `ScenarioWorld` sets on every world, so
     scenarios stay reproducible); chunks beyond `prefetchRadius + 64` m of every centre are dropped. Static bodies
-    and players without bodies are not centres, so worlds without physics (most tests, `game_world`) build no
-    colliders and evaluate no chunk bases.
+    and players without bodies are not centres on the host, so worlds without physics (most tests, `game_world`) build
+    no colliders and evaluate no chunk bases. **Roles:** the physics system of phase 5 runs on both roles: on a client
+    it consumes the log for centres, maintains the collision sets and builds and drops colliders, and skips bodies, the
+    update and contacts; collider patches (P13) and the residency part's deliveries (phase 7) are role-independent. So
+    client raycasts hit the terrain in streaming and non-streaming worlds (racing `--coop`), and `ClientMessagePatches`
+    runs on both setups.
   - **Terrain-less spaces** (flat and enclosed, `terrainHeight` = 0): one static `PlaneShape` at y = 0 with the
     space's half extent, so the collision floor equals `terrainHeight` everywhere (§12.2, §12.4). Enclosed spaces
     collide additionally with the static parts of their authored prefabs (P14).
@@ -292,11 +359,18 @@ scopes and counters; `WorldApi::worldStatus`.
     geometry, the ruins of flight).
   A tombstone (`onRecordChanged`) rebuilds the cells that held the removed keys (diff against the tombstones the cell
   was built with); a re-snap rebuilds the affected cells (P13). The choice `StaticCompoundShape` vs
-  `MutableCompoundShape` is measured in S28a (`test_engine_physics_benchmark`, 10^4 boxes per chunk: ray and sphere
+  `MutableCompoundShape` is measured in S28a through `PhysicsConfig::mutableCells` (default false; the benchmark
+  binary cannot use Jolt directly, P4) (`test_engine_physics_benchmark`, 10^4 boxes per chunk: ray and sphere
   query cost, cell rebuild cost) and the faster for queries is kept, as §11 asks; the default and the expectation is
   static (it has a bounding tree; rebuilds of a 32 m cell are small). The mapping "mesh name = collision asset name"
-  needs no change of slots, prefabs or their hashes; a game that wants another shape registers the asset under the
-  mesh's name.
+  needs no change of slots or prefabs; a game that wants another shape registers the asset under the mesh's name.
+  **Collision hash (R-CONTENT-1):** slot mesh names are presentation data, not hashed (`content/Generator.h:33-40`),
+  and the asset list is not in GENR or the content hashes, yet host and clients must agree on their colliders. So the
+  World computes a `collisionHash` (FNV-1a over the sorted asset names with their integer data, the `addStatic`
+  placements, and per generator version the sorted slot and static-part mesh names that resolve to an asset) after
+  `collisionAssets`; it joins the handshake: `JoinRequest` carries it, the host rejects a mismatch
+  (`JoinReject::CollisionMismatch` in `JoinCheck`), protocol version 4. It is not saved: colliders are derived, and a
+  save loads with the assets of the running build.
 
 - **P15 Collision assets come from the setup, with the World.** `WorldSetup::collisionAssets` becomes
   `void (*collisionAssets)(CollisionAssetList& list, const World& world)` (deviation from §7.9's
@@ -357,9 +431,9 @@ scopes and counters; `WorldApi::worldStatus`.
 
 ```cpp
 // engine/physics/PhysicsTypes.h
-enum class MotionType : uint8_t { Static, Kinematic, Dynamic };            // EnumNames for visit
-enum class ShapeType : uint8_t { Box, Sphere, Capsule, Cylinder, Mesh };   // Mesh: a collision asset by name
-enum class CollisionLayer : uint8_t { Auto, Character, Trigger };          // Auto: NonMoving / Moving by motion type
+enum class MotionType : uint8_t { Static, Kinematic, Dynamic, Count };            // Count: EnumNames (Visit.h)
+enum class ShapeType : uint8_t { Box, Sphere, Capsule, Cylinder, Mesh, Count };   // Mesh: a collision asset by name
+enum class CollisionLayer : uint8_t { Auto, Character, Trigger, Count };          // Auto: NonMoving / Moving by type
 enum class HitKind : uint8_t { None, Body, Terrain, Floor, Cell, SetupStatic };
 struct RayHit { Entity entity; HitKind kind = HitKind::None; Vec3 point = Vec3::Zero(), normal = Vec3::Zero();
                 double distance = 0; ChunkId chunk; };                       // entity only for HitKind::Body
@@ -367,8 +441,10 @@ struct PhysicsConfig                                                         // 
 {
     Vec3 gravity = Vec3(0, -9.81, 0);
     uint32_t maxBodies = 65536, maxBodyPairs = 65536, maxContactConstraints = 16384;
-    int collisionSteps = 1;  size_t tempAllocatorBytes = size_t(16) << 20;
-    int terrainBitsPerSample = 8, terrainBlockSize = 4;  int cellsPerChunkSide = 8;
+    int collisionSteps = 1;  size_t tempAllocatorBytes = size_t(16) << 20;   // TempAllocatorImplWithMallocFallback
+    int jobThreads = 0;                                  // 0: the world's worker count (P5, P10)
+    int terrainBitsPerSample = 16, terrainBlockSize = 4;  int cellsPerChunkSide = 8;
+    bool mutableCells = false;                           // P14's measurement
     double requiredMargin = 32, prefetchRadius = 192;    // worlds without streaming (P12)
     bool terrainColliders = true;                        // streaming worlds: PartColliders (P12)
 };
@@ -378,8 +454,9 @@ struct PhysicsStats { uint32_t spaces, bodies, active, frozen, held, terrainColl
 // engine/components/Collider.h (EngineComponent::Collider, Saved, Replicate::HostReliable)
 struct Collider { ShapeType shape = ShapeType::Box; Vec3 halfExtents = Vec3::Zero();   // sphere: x; capsule and
                   std::string mesh; Vec3 offset = Vec3::Zero();                        // cylinder: x radius, y half
-                  uint8_t layer = 0; double friction = 0.5, restitution = 0; };        // height; layer: CollisionLayer
-// engine/components/RigidBody.h (EngineComponent::RigidBody, Saved, Replicate::Host)
+                  CollisionLayer layer = CollisionLayer::Auto; double friction = 0.5,
+                  restitution = 0; };                                                  // height
+// engine/components/RigidBody.h (EngineComponent::RigidBody, Saved, Replicate::Never until S29, P7)
 struct RigidBody { MotionType type = MotionType::Dynamic; double mass = 1;
                    Vec3 linearVelocity = Vec3::Zero(), angularVelocity = Vec3::Zero();
                    double linearDamping = 0.05, angularDamping = 0.05, gravityFactor = 1;
@@ -397,7 +474,7 @@ class SAIGA_ENGINE_API PhysicsWorld
     bool collisionReady(SpaceId space, double x, double z) const;   // the chunk's collider is built (true: no terrain)
     const PhysicsStats& stats() const;
     // engine-internal: terrainChanged(space, box), recordChanged(chunk), step (the physics system), the residency part,
-    // setWorkerThreads, afterLoad (the collision sets and the frozen state reset)
+    // setWorkerThreads, resetColliders (load, replaceGeneration, Resync: P12), collisionHash (P14)
 };
 
 // engine/physics/CollisionAssets.h
@@ -434,13 +511,16 @@ struct WheeledVehicle { std::vector<VehicleWheel> wheels;                      /
                         double engineRpm = 0; int32_t gear = 1; };                 // written back
 ```
 
-`ContactEvent` keeps its fields (version 1); its comment gains P9's semantics. The registered engine IDs append
+`ContactEvent` keeps its fields (version 1); its comment gains P9's semantics. `JoinRequest` gains `collisionHash`,
+`JoinReject` the reason `CollisionMismatch`, `kProtocolVersion` 4 (P14). The registered engine IDs append
 `Collider`, `RigidBody` (S28a) and `WheeledVehicle` (S28b) after `IslandState`; `data/tests/engine/schema.json` is
 regenerated (AGENTS.md recipe) in a dedicated commit per part.
 
 ## Algorithms
 
 ### The physics system (phase 5, host, exclusive; registered after `owner_pose`)
+
+Runs on both roles; on a client only steps 2 (centres) and 3 (P12).
 
 1. `ensure`: create the space systems, the job system and the temp allocator on first need.
 2. Consume the structural log: removals (also `unloaded`) remove bodies at once; adds of `Collider` / `RigidBody` /
@@ -451,14 +531,16 @@ regenerated (AGENTS.md recipe) in a dedicated commit per part.
 4. Per body in entity-index order: space, frozen / held state, game moves, kinematic targets, velocity pushes (P8);
    vehicles: input into the controller.
 5. Per space with non-sleeping bodies in `SpaceId` order: `PhysicsSystem::Update(stepDt, collisionSteps, temp, jobs)`.
-6. Write-back in entity-index order (`Transform`, `RigidBody`, the last written pose and velocities; vehicles'
-   state), then the sorted contacts as `ContactEvent`s. Profiler scopes `physics/sync`, `physics/update`,
+6. Write-back in entity-index order of the roots (`Transform`, `RigidBody`, the last written pose and velocities as
+   read back; vehicles' state), then the kinematic children set to their root's new pose (P7), then the contact sets
+   updated and the new pair events emitted in key order (P9). Profiler scopes `physics/sync`, `physics/update`,
    `physics/writeback`; counters `physics/bodies`, `physics/active`, `physics/contacts`.
 
 ### Terrain collider of a chunk (`physics/TerrainCollider.cpp`)
 
 `buildHeightField(base, deltas?)`: `(N + 1)^2` floats relative to `ref`, `HeightFieldShapeSettings` (P11) →
-`Create()`; on the pool from the base only, on the main thread with `terrainSample` when deltas exist. `patch(rect)`:
+`Create()`; on the pool from the base plus the request's delta snapshot (P12), on the main thread (synchronous mode,
+collision sets, rebuilds) with `terrainSample`. `patch(rect)`:
 local rectangle → aligned to `terrainBlockSize`, grown by one block, clipped to the padded count → values from
 `terrainSample` (padding: `cNoCollisionValue`) → range check → `SetHeights` + `NotifyShapeChanged` +
 `ActivateBodiesInAABox` (or the rebuild).
@@ -525,13 +607,18 @@ machine (no GPU is used):
   `TriggerReportsContacts`, `RaycastAndOverlapSorted`, `DeclaredSystemQueriesAndImpulses` (access validation:
   missing `reads(SystemResource::Physics)` fails with the S26c message), `CollisionAssetValidation` (death tests),
   `UnknownAssetGivesNoBody`, `SaveLoadRecreatesBodies` (save right after load equals; velocities kept),
-  `ThreadCountIndependent` (120 steps of a 50-box pile with 1 and 3 threads: equal `world.hash()`), `OwnerImpulseHost`.
+  `ThreadCountIndependent` (120 steps of a 50-box pile with 1 and 3 threads: equal `world.hash()`), `OwnerImpulseHost`,
+  `RigidBodyFieldChangesApplied` (type, mass, damping, `continuous` in place), `ContactPairsNotSubShapes` (a box
+  sliding over a height field and a cell emits one event per pair; sleep and wake emit nothing),
+  `CollisionHashMismatchRejected` (a client with another asset list gets `CollisionMismatch`).
 - `tests/test_engine_physics_terrain.cpp` (~1 s; 2 m hook worlds of `terrain_test_hooks.h`, one 1 m chunk):
   `DiagonalMatchesSurfaceRule` (P17), `AccuracyWithinQuantization` (1000 seeded points incl. cell diagonals and chunk
   borders, the bound of P11), `CornerEditPatchesWithoutRebuild` (P17: 4 patches, 0 rebuilds, heights within the bound
   in all four chunks, a resting box on the corner wakes and settles into the crater), `BorderSamplesPatched`,
   `EditBeyondMarginRebuilds`, `RepeatedEditsDoNotDrift` (600 corner edits of the benchmark's schedule on a 2 m world),
-  `ClientMessagePatches` (a host + client pair over loopback), `LoadRebuildsColliders`, `StreamingPartColliders`
+  `ClientMessagePatches` (a host + client pair over loopback, on a streaming and on a non-streaming setup),
+  `LoadRebuildsColliders`, `ResyncAndReplaceGenerationResetColliders`, `DeliveredWithPriorDeltas` (a chunk edited,
+  unloaded and re-requested gets its deltas from the job: no synchronous rebuild), `StreamingPartColliders`
   (synchronous mode: resident only with colliders; unload drops the bodies; an edit between request and delivery is
   applied: `appliedAfterModification`), `CollisionSetWithoutStreaming` (required built synchronously, prefetch, drop
   beyond the radius; no colliders without a non-static body), `FloorPlaneOfTerrainlessSpaces`.
@@ -545,7 +632,8 @@ machine (no GPU is used):
   `HostClientAsync`): `box_falls_and_rests` (on a hook terrain), `stack_settles`, `impulse_from_action` (a declared
   game system applies `addImpulse` on an `ActionEvent`), `contact_reaches_game_object`, `box_falls_into_crater` (a
   corner edit under a resting box), `body_waits_for_colliders` (streaming: a body held on a chunk whose collider is
-  pending), `slides_across_chunk_border` (speed kept within 5 %: seam check, Risk 4), S28b: `vehicle_drives` (an
+  pending), `slides_across_chunk_border` (seam check, Risk 4: the speed loss across the border measured and bounded by an
+  explicit tolerance recorded in the scenario, 5 % unless the measurement says otherwise), S28b: `vehicle_drives` (an
   engine test vehicle accelerates, steers and stops). Each at most 240 steps.
 - `tests/test_engine_physics_benchmark.cpp` (non-gating, ~0.3 s; `SAIGA_PHYSICS_BENCHMARK=full`: the local form):
   chunk collider build at 1 m and 2 m, patch cost per brush radius, static vs mutable compound queries and rebuilds
@@ -675,17 +763,19 @@ DriverModel.cpp, RacingIds.h}` (removed: `Vehicle.h`, `Vehicle.cpp`), `data/raci
 
 1. **Jolt's flags in a DLL build on MSVC** (P2, P3): the object library, `/arch:AVX2` confined to it, the dynamic
    runtime, ccache with `/Z7`. Mitigation: step 1 lands alone and goes through all three CI jobs before the rest.
-2. **Thread-count dependence** (P10): if the repeat variant with `varyThreads` differs, first check the engine's own
-   order (log, write-back, contacts); if Jolt itself differs, `varyThreads` goes off for the physics scenarios and
-   `ThreadCountIndependent` becomes a check of one thread count, with the design text unchanged.
-3. **Quantization** (P11): 8 bits may exceed a useful bound on steep 1 m chunks; then 16 bits (memory x2, Open
-   question 4). Repeated patches could drift if Jolt's ring recompression changes ranges (the 600-edit test catches
-   it; mitigation: grow the patch by two blocks, or rebuild after N patches on the pool).
+2. **Thread-count dependence** (P10): measured independent in review round 1. If a repeat variant differs, first
+   check the engine's own order (log, write-back, contacts); if Jolt itself differs, `ScenarioWorld` pins
+   `PhysicsConfig::jobThreads` to 1 and §11's "may depend on the thread count (accepted)" stays.
+3. **Quantization** (P11): decided 16 bits after the measured drift at 8 bits; if a Jolt update changes the ring
+   recompression, `RepeatedEditsDoNotDrift` catches it (mitigation then: rebuild a chunk on the pool after N patches).
 4. **Seams between chunk height fields**: Jolt's active-edge detection works inside one shape, so a sliding box can
-   bump at a chunk border. Mitigation: `mEnhancedInternalEdgeRemoval` on dynamic bodies; the
-   `slides_across_chunk_border` scenario measures it. Wheels use cylinder casts and are not affected.
+   bump at a chunk border. `mEnhancedInternalEdgeRemoval` works within one body pair only and
+   does not help at a border between two chunk bodies. The border samples are shared exactly (no step), so the bump is
+   the ghost-edge contact only; `slides_across_chunk_border` measures it with an explicit tolerance. If it is
+   noticeable, the follow-up (not in S28) is a contact listener that drops contacts whose normal deviates from the
+   height field's face normal at chunk borders (Jolt's documented technique for adjacent shapes). Wheels use cylinder casts and are not affected.
 5. **Test speed of streaming binaries** with `PartColliders` (P12): the inline build per 2 m chunk (129^2 samples,
-   estimated 0.3 ms) times the resident chunks; measured in step 4, opted out where needed.
+   measured 0.5 ms without Jolt asserts, more with CI's) times the resident chunks; measured in step 4, opted out where needed.
 6. **Racing AI and lap time**: Jolt's tire model differs from the old one; the AI may need retuning (S28b effort
    unknown). The scenario tolerance may need widening between GCC and Clang (Jolt is not cross-compiler
    deterministic), recorded with a comment.
@@ -702,8 +792,8 @@ DriverModel.cpp, RacingIds.h}` (removed: `Vehicle.h`, `Vehicle.cpp`), `data/raci
    than tuned to the old numbers. Default: re-record.
 3. **AVX2 baseline for physics** (P2): Jolt's default ISA (x86-64-v3) for Jolt and the physics sources only. Default:
    keep (Jolt is noticeably faster with AVX2; every target CPU has it); alternative: SSE4.2 only.
-4. **Height-field bit depth** (P11): 8 bits (design) unless the accuracy test fails, then 16. Default: 8.
-5. **`SAIGA_WITH_JOLT=OFF` with the engine requested**: a warning and no engine (the repository's convention for
+
+4. **`SAIGA_WITH_JOLT=OFF` with the engine requested**: a warning and no engine (the repository's convention for
    missing dependencies) or a configure error. Default: warning (CI fails through its module check).
 
 ## Design-doc amendments (R-DOC-2, with the implementation)
@@ -722,11 +812,13 @@ DriverModel.cpp, RacingIds.h}` (removed: `Vehicle.h`, `Vehicle.cpp`), `data/raci
   systems and `SystemResource::Physics`. **§8.5**: Jolt on its own `JobSystemThreadPool` sized by the world's worker
   count (P5) instead of "S28 adds a non-blocking submit/barrier API to `JobPool` ... or uses Jolt's
   `JobSystemThreadPool`"; **R-PAR-1** "Jolt" → "Jolt's pool (P5)". **§8.6**: physics in the repeat variant (P10).
-- **§9.3**: `ContactEvent`'s semantics (begin-only, sorted, `Entity{}` for world colliders; P9).
+- **§9.3**: `ContactEvent`'s semantics (begin per entity pair or collider key, sorted, `Entity{}` for world
+  colliders, the re-emission after load / reload / unfreeze / rebuild; P9).
+- **§13 / R-CONTENT-1**: the collision hash in the handshake, protocol 4 (P14); clients build colliders (P12 roles).
 - **§11** as implemented: the components (no `RigidBody::body`, P7; `Collider::offset`, `layer` as `CollisionLayer`,
   friction / restitution; `RigidBody` damping, gravity factor, `continuous`), the layers (P6), the job system (P5),
   determinism (P10), "Jolt's results may depend on the thread count (accepted)" → the tested result; terrain: "S28
-  confirms that Jolt splits cells along it" → confirmed, no rotation (P11), the bits, block size and bound, "API to be
+  confirms that Jolt splits cells along it" → confirmed, no rotation (P11), 16 bits (not 8: the measured patch drift), block size and bound, "API to be
   confirmed in S28" → P11's patch and rebuild rules; the collision sets of worlds without streaming and the floor
   planes (P12); tier 1: the cell decision with the measured numbers (P14); contacts (P9); vehicles (P19);
   `ownerImpulse` (P18); [planned: S28] → [exists: S28a/S28b], S29 parts stay planned.
