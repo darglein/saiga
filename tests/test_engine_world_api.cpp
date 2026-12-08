@@ -249,6 +249,10 @@ TEST(WorldApi, DescribeStatusSpawnListInspect)
     ApiResult status = api.call("world_status", Json());
     ASSERT_TRUE(status.ok);
     EXPECT_EQ(status.value["game_objects"].number_value(), 1);
+    // S28a: the physics block (no bodies here)
+    ASSERT_TRUE(status.value["physics"].is_object());
+    EXPECT_EQ(status.value["physics"]["bodies"].number_value(), 0);
+    EXPECT_EQ(status.value["physics"]["overflows"].number_value(), 0);
 
     // list: class filter, component filter, near (grid: after a step), paging
     EXPECT_EQ(api.call("list_entities", obj(R"({"class": "Dummy"})")).value["count"].number_value(), 1);

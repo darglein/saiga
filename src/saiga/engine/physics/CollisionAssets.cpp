@@ -4,7 +4,8 @@
  * See LICENSE file for more information.
  */
 
-// CollisionAssetList: registration and validation (S28a P15).
+// CollisionAssetList: registration and validation (S28a P15); the Jolt shapes of the assets (created once per asset and
+// World, shared by its spaces), from the integer data by exact conversions (R-CONTENT-1).
 
 #include "saiga/engine/physics/internal/JoltIncludes.h"
 #ifndef JPH_DOUBLE_PRECISION
@@ -12,7 +13,12 @@
 #endif
 
 #include "saiga/core/util/assert.h"
+#include "saiga/engine/content/ContentConvert.h"
+#include "saiga/engine/core/Log.h"
 #include "saiga/engine/physics/CollisionAssets.h"
+#include "saiga/engine/physics/internal/Convert.h"
+#include "saiga/engine/physics/internal/PhysicsWorldImpl.h"
+#include "saiga/engine/world/World.h"
 
 #include <cmath>
 
@@ -121,6 +127,115 @@ void CollisionAssetList::validate(size_t spaceCount) const
             !std::isfinite(s.rotation.y()) || !std::isfinite(s.rotation.z()) || s.rotation.norm() < 0.5)
             SAIGA_EXIT_ERROR(what + "a non-finite pose");
     }
+}
+
+namespace
+{
+// 1/1024 m to metres: exact in float for |v| < 2^24 (validated)
+float metres(int32_t v)
+{
+    return float(v) * (1.0f / 1024.0f);
+}
+JPH::Vec3 metres(const std::array<int32_t, 3>& v)
+{
+    return JPH::Vec3(metres(v[0]), metres(v[1]), metres(v[2]));
+}
+
+// The shape of one part at its origin (null: Jolt refused it)
+JPH::RefConst<JPH::Shape> partShape(const CollisionPart& p)
+{
+    switch (p.kind)
+    {
+        case CollisionPart::Kind::Box:
+        {
+            const JPH::Vec3 h = metres(p.extents);
+            return new JPH::BoxShape(h, std::min(JPH::cDefaultConvexRadius, 0.5f * h.ReduceMin()));
+        }
+        case CollisionPart::Kind::Sphere:
+            return new JPH::SphereShape(metres(p.extents[0]));
+        case CollisionPart::Kind::Capsule:
+            return new JPH::CapsuleShape(metres(p.extents[1]), metres(p.extents[0]));
+        case CollisionPart::Kind::Cylinder:
+        {
+            const float r = metres(p.extents[0]), h = metres(p.extents[1]);
+            return new JPH::CylinderShape(h, r, std::min(JPH::cDefaultConvexRadius, 0.5f * std::min(r, h)));
+        }
+        case CollisionPart::Kind::ConvexHull:
+        {
+            JPH::Array<JPH::Vec3> points;
+            for (const auto& v : p.vertices) points.push_back(metres(v));
+            JPH::ConvexHullShapeSettings settings(points);
+            JPH::ShapeSettings::ShapeResult r = settings.Create();
+            return r.HasError() ? nullptr : r.Get();
+        }
+        case CollisionPart::Kind::TriangleMesh:
+        {
+            JPH::VertexList vertices;
+            for (const auto& v : p.vertices) vertices.push_back(JPH::Float3(metres(v[0]), metres(v[1]), metres(v[2])));
+            JPH::IndexedTriangleList triangles;
+            for (size_t i = 0; i + 2 < p.indices.size(); i += 3)
+                triangles.push_back(JPH::IndexedTriangle(p.indices[i], p.indices[i + 1], p.indices[i + 2]));
+            JPH::MeshShapeSettings settings(std::move(vertices), std::move(triangles));
+            JPH::ShapeSettings::ShapeResult r = settings.Create();
+            return r.HasError() ? nullptr : r.Get();
+        }
+    }
+    return nullptr;
+}
+
+JPH::RefConst<JPH::Shape> assetShapeOf(const CollisionMeshData& data, std::string& error)
+{
+    std::vector<JPH::RefConst<JPH::Shape>> shapes;
+    for (size_t i = 0; i < data.parts.size(); ++i)
+    {
+        JPH::RefConst<JPH::Shape> s = partShape(data.parts[i]);
+        if (!s)
+        {
+            error = "part " + std::to_string(i) + " is degenerate";
+            return nullptr;
+        }
+        shapes.push_back(s);
+    }
+    auto rotation = [](uint16_t yaw)
+    { return yaw == 0 ? JPH::Quat::sIdentity() : PhysicsDetail::toQ(contentRotation(yaw)); };
+    if (shapes.size() == 1)
+    {
+        const CollisionPart& p = data.parts[0];
+        if (p.yaw == 0 && p.centre == std::array<int32_t, 3>{}) return shapes[0];
+        return new JPH::RotatedTranslatedShape(metres(p.centre), rotation(p.yaw), shapes[0]);
+    }
+    JPH::StaticCompoundShapeSettings compound;
+    for (size_t i = 0; i < shapes.size(); ++i)
+        compound.AddShape(metres(data.parts[i].centre), rotation(data.parts[i].yaw), shapes[i]);
+    JPH::ShapeSettings::ShapeResult r = compound.Create();
+    if (r.HasError())
+    {
+        error = r.GetError().c_str();
+        return nullptr;
+    }
+    return r.Get();
+}
+}  // namespace
+
+const JPH::Shape* PhysicsWorld::Impl::assetShape(int index)
+{
+    if (index < 0 || size_t(index) >= w.collisionAssets().assets().size()) return nullptr;
+    if (assetShapes.size() <= size_t(index))
+    {
+        assetShapes.resize(size_t(index) + 1);
+        assetState.resize(size_t(index) + 1, 0);
+    }
+    if (assetState[size_t(index)] == 0)
+    {
+        initJoltProcess();
+        const CollisionAssetList::Asset& a = w.collisionAssets().assets()[size_t(index)];
+        std::string error;
+        assetShapes[size_t(index)] = assetShapeOf(a.data, error);
+        assetState[size_t(index)]  = assetShapes[size_t(index)] ? 1 : 2;
+        if (!assetShapes[size_t(index)])
+            SAIGA_LOG("physics", "the collision asset '%s' has no valid shape: %s", a.name.c_str(), error.c_str());
+    }
+    return assetState[size_t(index)] == 1 ? assetShapes[size_t(index)].GetPtr() : nullptr;
 }
 
 }  // namespace Engine

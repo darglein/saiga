@@ -1229,6 +1229,20 @@ void EngineApp::engineTab()
         else
             ImGui::TextDisabled("save: no save directory (--save <dir>)");
     }
+    // S28a: the physics in one line (bodies, Jolt systems, colliders, contacts, the last physics step)
+    {
+        const PhysicsStats& ps = gameWorld->physics().stats();
+        ImGui::Text(
+            "physics: %u bodies (%u active, %u frozen, %u held), %u spaces, %u terrain colliders, %u cells, "
+            "%llu contacts, %.2f ms",
+            ps.bodies, ps.active, ps.frozen, ps.held, ps.spaces, ps.terrainColliders, ps.cells,
+            (unsigned long long)ps.contacts, ps.stepMs);
+        if (ps.overflows > 0)
+        {
+            ImGui::SameLine();
+            ImGui::TextColored(ImVec4(1, 0.4f, 0.3f, 1), "%llu overflows", (unsigned long long)ps.overflows);
+        }
+    }
     if (ui->section("engine/Camera", "Camera and input", false))
     {
         // S19d: the camera tools. The command is a plain set_camera console line (notes, chat, the console); paste

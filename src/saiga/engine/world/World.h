@@ -34,6 +34,7 @@
 #include "saiga/engine/net/Transport.h"
 #include "saiga/engine/physics/CollisionAssets.h"
 #include "saiga/engine/physics/PhysicsConfig.h"
+#include "saiga/engine/physics/PhysicsWorld.h"
 #include "saiga/engine/save/LoadResult.h"
 #include "saiga/engine/save/MigrationList.h"
 #include "saiga/engine/save/SaveTypes.h"
@@ -991,6 +992,25 @@ class SAIGA_ENGINE_API World
 
     // The collision assets of WorldSetup::collisionAssets (constant after the construction)
     const CollisionAssetList& collisionAssets() const { return *collisionAssetList; }
+    // The rigid bodies, queries and contacts (§11). Queries in a declared system need reads(SystemResource::Physics)
+    // (checked by the query); addImpulse / setVelocity write RigidBody (writes<RigidBody>())
+    PhysicsWorld& physics() { return *physicsPtr; }
+    const PhysicsWorld& physics() const { return *physicsPtr; }
+    // Engine-internal: the physics system and the engine's collider paths (exclusive)
+    PhysicsWorld& physicsForUpdate()
+    {
+        exclusiveOnly("physicsForUpdate");
+        return *physicsPtr;
+    }
+    // Host (P18): an impulse on a root's body: for a host-owned root physics().addImpulse; a client-owned root is
+    // refused (asserts, a log line in release) until S29, where owners simulate their bodies
+    void ownerImpulse(Entity e, const Vec3& impulse);
+    // Engine-internal: the resource check of the validation mode for World services outside World (the physics
+    // queries)
+    void checkResourceAccess(SystemResource r, bool write, const char* operation) const
+    {
+        checkResource(r, write, operation);
+    }
 
     // ---- engine-internal -----------------------------------------------------------------------------------------
 
@@ -1542,8 +1562,10 @@ class SAIGA_ENGINE_API World
     NetSchema schemaOfNet;
     uint64_t schemaHashOfNet = 0;
     EnvironmentSetup envSetup;
-    // S28a: the collision assets (WorldSetup::collisionAssets)
+    // S28a: the collision assets (WorldSetup::collisionAssets) and the physics (its log consumer exists before any
+    // entity)
     std::shared_ptr<const CollisionAssetList> collisionAssetList;
+    std::unique_ptr<PhysicsWorld> physicsPtr;
     double accumulator    = 0;
     double scale          = 1;
     bool paused           = false;

@@ -108,7 +108,9 @@ std::vector<ToolSpec> toolSpecs()
          "generation state}, per space (spaces) the entity count and the players in it, streaming {enabled, resident "
          "and "
          "pending chunks, stalls, islands, simulated entities}, stored_bases {count, bytes, converted, remaining: the "
-         "stored bases of retired placement versions and their background conversion}; in an app with --coop (the "
+         "stored bases of retired placement versions and their background conversion}, physics {bodies, active, "
+         "frozen, held, spaces, terrain_colliders, cells, patches, rebuilds, cell_rebuilds, contacts, overflows, "
+         "step_ms}; in an app with --coop (the "
          "tools see the client world) also host: the hidden host world's step, time, paused, time scale, counts, "
          "dropped steps and hash. Changes nothing.",
          S::ObjectSchema({})},

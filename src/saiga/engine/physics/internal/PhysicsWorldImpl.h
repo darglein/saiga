@@ -1,0 +1,201 @@
+/**
+ * Copyright (c) 2021 Darius Rückert
+ * Licensed under the MIT License.
+ * See LICENSE file for more information.
+ */
+
+// The state of a PhysicsWorld (the pimpl of physics/PhysicsWorld.h), shared by the physics sources: the spaces' Jolt
+// systems, the entity bodies, the world colliders' table, the contact sets (P9), Jolt's job system and temp allocator.
+// Physics sources only (S28 P4).
+
+#pragma once
+
+#include "saiga/core/math/ChunkId.h"
+#include "saiga/core/math/Quaternion.h"
+#include "saiga/core/math/Types.h"
+#include "saiga/engine/ecs/Entity.h"
+#include "saiga/engine/physics/PhysicsConfig.h"
+#include "saiga/engine/physics/PhysicsTypes.h"
+#include "saiga/engine/physics/PhysicsWorld.h"
+#include "saiga/engine/physics/internal/JoltIncludes.h"
+#include "saiga/engine/physics/internal/SpaceSystem.h"
+
+#include <map>
+#include <memory>
+#include <set>
+#include <tuple>
+#include <vector>
+
+namespace Saiga
+{
+namespace Engine
+{
+class World;
+
+namespace PhysicsDetail
+{
+// A world collider (not an entity body): its kind (HitKind Terrain / Floor / Cell / SetupStatic), the chunk and the
+// cell (SetupStatic: cell = the static's index)
+struct ColliderKey
+{
+    HitKind kind  = HitKind::None;
+    SpaceId space = 0;
+    int32_t x = 0, z = 0;
+    uint32_t cell = 0;
+    bool operator<(const ColliderKey& o) const
+    {
+        return std::tie(kind, space, x, z, cell) < std::tie(o.kind, o.space, o.x, o.z, o.cell);
+    }
+    bool operator==(const ColliderKey& o) const
+    {
+        return kind == o.kind && space == o.space && x == o.x && z == o.z && cell == o.cell;
+    }
+    ChunkId chunk() const
+    {
+        ChunkId c;
+        c.space = space;
+        c.x     = x;
+        c.z     = z;
+        return c;
+    }
+};
+
+// The key of a touching pair (P9): entity a (the smaller index), then entity b or a world collider (after entities)
+struct PairKey
+{
+    uint32_t aIndex = 0, aGen = 0;
+    bool world      = false;
+    uint32_t bIndex = 0, bGen = 0;
+    ColliderKey collider;
+    bool operator<(const PairKey& o) const
+    {
+        return std::tie(aIndex, aGen, world, bIndex, bGen, collider) <
+               std::tie(o.aIndex, o.aGen, o.world, o.bIndex, o.bGen, o.collider);
+    }
+};
+
+struct PairState
+{
+    std::set<SubKey> subs;
+    // Sleep-caused removals keep the pair (P9) until a body of it is active again
+    bool retained = false;
+    SpaceId space = 0;
+    JPH::BodyID body1, body2;
+};
+
+// An entity body (P7, P8)
+struct BodyEntry
+{
+    Entity entity;
+    SpaceId space = 0;
+    JPH::BodyID id;
+    MotionType type      = MotionType::Dynamic;  // RigidBody::type as applied
+    bool forcedKinematic = false;                // a client-owned root (§13.3)
+    bool child           = false;
+    bool frozen          = false;  // not Simulated: Static in Jolt
+    bool held            = false;  // streaming: on a chunk without a built collider (Static in Jolt)
+    bool sensor          = false;
+    bool triangleMesh    = false;
+    CollisionLayer layer = CollisionLayer::Auto;
+    // The last written pose (read back from Transform) or the last kinematic target; the last written velocities
+    Vec3 lastPos = Vec3::Zero();
+    Quat lastRot = Quat::Identity();
+    Vec3 lastLin = Vec3::Zero(), lastAng = Vec3::Zero();
+    // The RigidBody fields the body was created or last updated with
+    double mass = 1, linearDamping = 0.05, angularDamping = 0.05, gravityFactor = 1;
+    bool continuous           = false;
+    bool kinematicMoving      = false;  // a MoveKinematic in the last step (its velocity is cleared when it stops)
+    bool activeBefore         = false;
+    JPH::EMotionType joltType = JPH::EMotionType::Static;  // the motion type set in Jolt
+
+    MotionType effectiveType() const
+    {
+        if (frozen || held) return MotionType::Static;
+        if (forcedKinematic) return MotionType::Kinematic;
+        return type;
+    }
+};
+
+}  // namespace PhysicsDetail
+
+struct PhysicsWorld::Impl
+{
+    using SpaceSystem = PhysicsDetail::SpaceSystem;
+    using BodyEntry   = PhysicsDetail::BodyEntry;
+    using ColliderKey = PhysicsDetail::ColliderKey;
+    using PairKey     = PhysicsDetail::PairKey;
+    using PairState   = PhysicsDetail::PairState;
+    using SubKey      = PhysicsDetail::SubKey;
+
+    Impl(World& world, PhysicsWorld& self);
+    ~Impl();
+
+    World& w;
+    PhysicsWorld& self;
+    PhysicsConfig cfg;
+    int consumer = -1;
+
+    // ---- spaces (PhysicsWorld.cpp)
+    std::vector<std::unique_ptr<SpaceSystem>> spaces;  // by SpaceId (null: no system yet)
+    SpaceSystem* space(SpaceId s) const { return s < spaces.size() ? spaces[s].get() : nullptr; }
+    // The space's system (created with its floor plane and setup statics on first use)
+    SpaceSystem& ensureSpace(SpaceId s);
+    JPH::JobSystem& jobSystem();
+    JPH::TempAllocator& tempAllocator();
+    std::unique_ptr<JPH::TempAllocator> temp;
+    std::unique_ptr<JPH::JobSystem> jobs;
+    int jobThreadsNow = 0;
+    int workerThreads = 1;
+
+    // ---- world colliders: the user data slots
+    std::vector<ColliderKey> colliderSlots;
+    std::vector<uint32_t> freeColliderSlots;
+    uint64_t addColliderSlot(const ColliderKey& key);
+    void freeColliderSlot(uint64_t userData);
+    // A static body of a world collider (NonMoving); invalid on a full system (counted)
+    JPH::BodyID addStaticCollider(SpaceSystem& s, const JPH::Shape* shape, const JPH::RVec3& position,
+                                  const JPH::Quat& rotation, const ColliderKey& key, float friction = 0.5f);
+    void removeStaticCollider(SpaceSystem& s, JPH::BodyID& id);
+
+    // ---- collision assets (CollisionAssets.cpp)
+    std::vector<JPH::RefConst<JPH::Shape>> assetShapes;
+    std::vector<uint8_t> assetState;  // 0: not tried, 1: created, 2: failed
+    const JPH::Shape* assetShape(int index);
+
+    // ---- bodies (BodySync.cpp)
+    std::map<uint32_t, BodyEntry> bodies;  // by entity index
+    std::vector<Entity> marked;            // (re)creation in log order
+    std::set<Entity> markedSet;
+    std::set<Entity> logged;  // entities with a logged refusal (one line each)
+    void consumeLog();
+    void markForCreation(Entity e);
+    void createMarked();
+    void createBody(Entity e);
+    void removeBody(uint32_t index);
+    // The body's shape from its Collider (null: refused, logged)
+    JPH::RefConst<JPH::Shape> colliderShape(Entity e, bool dynamic, bool& triangleMesh);
+    void syncBodies(double dt);
+    void writeBack();
+    void updateChildren();
+    void setMotion(BodyEntry& b, MotionType t);
+    void logOnce(Entity e, const std::string& message);
+
+    // ---- contacts (PhysicsSystem.cpp)
+    std::map<PairKey, PairState> touching;
+    std::map<SubKey, PairKey> subToPair;
+    // The pair key of two bodies' user data (false: not an entity pair or entity-world pair); swapped: body 1 is b
+    bool pairKeyOf(uint64_t user1, uint64_t user2, PairKey& key, bool& swapped) const;
+    void processContacts();
+    void eraseContactsOf(uint32_t entityIndex);
+    void eraseContactsOfBody(SpaceId space, JPH::BodyID id);
+
+    // ---- statistics and profiling
+    PhysicsStats statistics;
+    uint32_t overflowKinds = 0;  // logged once per kind
+    void countOverflow(uint32_t kind, const char* what);
+    int scopeSync = -1, scopeUpdate = -1, scopeWriteback = -1;
+    int counterBodies = -1, counterActive = -1, counterContacts = -1;
+};
+
+}  // namespace Engine
+}  // namespace Saiga

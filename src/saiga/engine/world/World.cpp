@@ -30,6 +30,7 @@
 #include "saiga/engine/gameplay/Systems.h"
 #include "saiga/engine/net/Replication.h"
 #include "saiga/engine/net/Varint.h"
+#include "saiga/engine/physics/CpuCheck.h"
 #include "saiga/engine/save/ChunkStore.h"
 #include "saiga/engine/save/EntityUnloading.h"
 #include "saiga/engine/save/SaveDirectory.h"
@@ -80,6 +81,8 @@ World::World(const WorldSetup& setup)
       config(setup.config),
       stepDt(1.0 / setup.config.stepsPerSecond)
 {
+    // S28a (P2): the physics code needs an x86-64-v3 CPU (a no-op after the load-time check)
+    checkPhysicsCpu();
     SAIGA_ASSERT(setup.workerThreads >= 1, "WorldSetup::workerThreads must be at least 1 (the calling thread)");
     SAIGA_ASSERT(std::isfinite(setup.config.stepsPerSecond) && setup.config.stepsPerSecond > 0 &&
                      setup.config.maxStepsPerAdvance >= 1,
@@ -155,6 +158,8 @@ World::World(const WorldSetup& setup)
     extractor = std::make_unique<ExtractSystem>(*this);
     // Before any entity exists: every create reaches the grid through the log
     gridConsumer = log.addConsumer();
+    // S28a: the physics (its log consumer, before any entity; Jolt and the spaces' systems on first use)
+    physicsPtr = std::make_unique<PhysicsWorld>(*this);
     // S24: the residency and the Simulated evaluation (used only with WorldConfig::streaming; the consumer is created
     // only then, so worlds without streaming keep their log)
     residencyPtr = std::make_unique<ChunkResidency>(*this);
@@ -2230,11 +2235,28 @@ void World::setTimeScale(double s)
     scale = s;
 }
 
+void World::ownerImpulse(Entity e, const Vec3& impulse)
+{
+    SAIGA_ASSERT(isHost(), "World::ownerImpulse on a client (host only)");
+    if (!isHost() || !reg.alive(e)) return;
+    const Entity root = rootOf(e);
+    if (ownerOf(root) != 0)
+    {
+        // S29 adds the owners' bodies and the command that applies it (P18)
+        SAIGA_ASSERT(false, "World::ownerImpulse: a client-owned root (S29)");
+        SAIGA_LOG("physics", "ownerImpulse on the client-owned entity %u refused (S29)", unsigned(e.index));
+        return;
+    }
+    physicsPtr->addImpulse(e, impulse);
+}
+
 void World::setWorkerThreads(int n)
 {
     SAIGA_ASSERT(n >= 1, "World::setWorkerThreads: at least 1 (the calling thread)");
     SAIGA_ASSERT(!inStep(), "World::setWorkerThreads inside a step");
     pool.setWorkerThreads(n - 1);
+    // S28a (P5): Jolt's job system follows the world's worker count
+    physicsPtr->setWorkerThreads(n);
 }
 
 uint64_t World::hash() const
