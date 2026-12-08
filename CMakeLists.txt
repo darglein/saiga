@@ -153,7 +153,12 @@ if (MODULE_CORE)
     endif ()
     # Jolt only where it is used (the engine, the samples): the core-only Eigen check does not download it
     if (SAIGA_WITH_JOLT AND ((SAIGA_MODULE_ENGINE AND MODULE_VULKAN) OR SAIGA_BUILD_SAMPLES))
-        include(Dependencies_jolt)
+        # Jolt requires CMake 3.20 (its cmake_minimum_required is FATAL_ERROR); the engine fails below that
+        if (CMAKE_VERSION VERSION_LESS 3.20)
+            message(WARNING "Jolt needs CMake >= 3.20: Jolt, the engine module and the physics samples are skipped")
+        else ()
+            include(Dependencies_jolt)
+        endif ()
     endif ()
     if (SAIGA_MODULE_ENGINE)
         include(Dependencies_engine)

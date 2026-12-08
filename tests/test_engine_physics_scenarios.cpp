@@ -80,8 +80,23 @@ double speed(ScenarioWorld& w, Entity e)
     return w.world().read<RigidBody>(e).linearVelocity.norm();
 }
 
-void registerPhysicsScenarios(ScenarioList& s)
+void registerPhysicsScenarios(ScenarioList& list)
 {
+    // Every scenario ends with no Jolt capacity overflow: which contacts or bodies Jolt drops then would depend on the
+    // thread count (P9; review round 3)
+    struct Adder
+    {
+        ScenarioList& list;
+        void add(const char* name, ScenarioFn fn)
+        {
+            list.add(name,
+                     [fn](ScenarioWorld& w)
+                     {
+                         fn(w);
+                         w.check(w.world().physics().stats().overflows == 0, "no Jolt capacity overflow");
+                     });
+        }
+    } s{list};
     // A box falls onto the hook terrain and rests on its surface
     s.add("box_falls_and_rests",
           [](ScenarioWorld& w)

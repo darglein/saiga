@@ -9,7 +9,7 @@ renderers, a CUDA module, and a vision module for SLAM, reconstruction, registra
 optimization).
 
 - Language: C++17 (`cxx_std_17` on `saiga_core`), CUDA code is compiled as C++17 and needs CUDA 12.0 or newer
-- Build system: CMake (>= 3.16), version 1.3.2 (root `CMakeLists.txt`)
+- Build system: CMake (>= 3.16; the engine module needs >= 3.20 for Jolt), version 1.3.2 (root `CMakeLists.txt`)
 - Namespace: `Saiga`
 - Libraries: one shared library per module — `saiga_core`, `saiga_opengl`, `saiga_vulkan`, `saiga_engine`,
   `saiga_vision`, `saiga_cuda` (exported as `Saiga::<name>`); games are samples in `samples/games/<name>/` (`game_<name>`)

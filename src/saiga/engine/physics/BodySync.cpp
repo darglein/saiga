@@ -269,7 +269,10 @@ void PhysicsWorld::Impl::createBody(Entity e)
         logOnce(e, "a non-finite position (no body)");
         return;
     }
-    b.frozen             = !(reg.flags(e) & Registry::kSimulated);
+    b.frozen = !(reg.flags(e) & Registry::kSimulated);
+    // Held from its first step: a body created (or recreated by a space change) on a chunk without colliders must not
+    // be simulated for one Update (review round 3)
+    b.held               = heldOnColliders(b, pose.position);
     const MotionType eff = b.effectiveType();
     JPH::BodyCreationSettings s(shape, toR(pose.position), toQ(pose.rotation), joltMotion(eff), objectLayer(b));
     s.mAllowDynamicOrKinematic = true;
@@ -311,6 +314,7 @@ void PhysicsWorld::Impl::createBody(Entity e)
     }
     b.id = body->GetID();
     bi.AddBody(b.id, eff == MotionType::Static ? JPH::EActivation::DontActivate : JPH::EActivation::Activate);
+    sp.broadPhaseChurn++;
     b.joltType        = joltMotion(eff);
     b.lastPos         = pose.position;
     b.lastRot         = pose.rotation;
@@ -325,6 +329,15 @@ void PhysicsWorld::Impl::createBody(Entity e)
     statistics.bodies = uint32_t(bodies.size());
 }
 
+bool PhysicsWorld::Impl::heldOnColliders(const BodyEntry& b, const Vec3& position)
+{
+    if (!anyTerrain || b.child || b.type == MotionType::Static || b.forcedKinematic || b.frozen) return false;
+    chunksAround(b.space, position.x(), position.z(), b.radius, scratchChunks);
+    for (const ChunkId& c : scratchChunks)
+        if (!chunkReady(c)) return true;
+    return false;
+}
+
 void PhysicsWorld::Impl::removeBody(uint32_t index)
 {
     auto it = bodies.find(index);
@@ -335,6 +348,7 @@ void PhysicsWorld::Impl::removeBody(uint32_t index)
         JPH::BodyInterface& bi = s->system->GetBodyInterfaceNoLock();
         bi.RemoveBody(it->second.id);
         bi.DestroyBody(it->second.id);
+        s->broadPhaseChurn++;
     }
     bodies.erase(it);
     statistics.bodies = uint32_t(bodies.size());
@@ -389,19 +403,9 @@ void PhysicsWorld::Impl::syncBodies(double dt)
         const bool frozenNow  = !(reg.flags(e) & Registry::kSimulated);
         const bool wasStopped = b.frozen || b.held;
         b.frozen              = frozenNow;
-        b.held                = false;
-        if (anyTerrain && !b.child && b.type != MotionType::Static && !b.forcedKinematic && !frozenNow)
-        {
-            chunksAround(b.space, t.position().x(), t.position().z(), b.radius, scratchChunks);
-            for (const ChunkId& c : scratchChunks)
-                if (!chunkReady(c))
-                {
-                    b.held = true;
-                    break;
-                }
-        }
-        const MotionType eff = b.effectiveType();
-        const bool resumes   = wasStopped && !(b.frozen || b.held);
+        b.held                = heldOnColliders(b, t.position());
+        const MotionType eff  = b.effectiveType();
+        const bool resumes    = wasStopped && !(b.frozen || b.held);
         if (joltMotion(eff) != b.joltType)
         {
             setMotion(b, eff);

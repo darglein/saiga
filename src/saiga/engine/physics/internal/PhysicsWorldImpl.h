@@ -226,6 +226,8 @@ struct PhysicsWorld::Impl
     void markForCreation(Entity e);
     void createMarked();
     void createBody(Entity e);
+    // A non-static root body whose bounds touch a chunk without built colliders (streaming, §12.3)
+    bool heldOnColliders(const BodyEntry& b, const Vec3& position);
     void removeBody(uint32_t index);
     // The body's shape from its Collider (null: refused, logged)
     JPH::RefConst<JPH::Shape> colliderShape(Entity e, bool dynamic, bool& triangleMesh);

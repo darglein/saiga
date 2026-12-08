@@ -1011,5 +1011,7 @@ TEST(SaveDirectory, CommittedDirectoryOpens)
     ref->step();
     ASSERT_TRUE(wp->resolve(id).valid());
     EXPECT_GT(wp->read<GrowerState>(wp->resolve(id)).grown, 2.5);
-    EXPECT_EQ(diffBeyondSchema(*wp, *ref), "");
+    // The stored group is loaded now and compared by value (review round 3: the filter above alone would hide a group
+    // with wrong field values of the same size)
+    EXPECT_EQ(World::diff(*wp, *ref, 1000), "");
 }

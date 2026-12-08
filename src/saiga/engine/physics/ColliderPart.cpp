@@ -68,6 +68,9 @@ void buildTerrainPart(const ChunkBase* base, const TerrainEditStore::FrozenTerra
 
 bool PhysicsWorld::Impl::wantsColliders(const ChunkId& chunk)
 {
+    // A streaming world with terrainColliders off builds no chunk colliders: nothing to wait for (else every body
+    // would be held forever, review round 3)
+    if (w.streaming() && !cfg.terrainColliders) return false;
     return chunk.space < w.spaceCount() && (w.spaceHasTerrain(chunk.space) || spaceHasCells(chunk.space));
 }
 

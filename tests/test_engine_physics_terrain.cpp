@@ -411,6 +411,32 @@ TEST(PhysicsTerrain, StreamingPartColliders)
     EXPECT_FALSE(w.physics().collisionReady(0, p.x(), p.z()));
 }
 
+// Regression (review round 3): a world whose Update never runs (no bodies here; clients) added and removed chunk
+// colliders without a broad-phase rebuild; Jolt's quad tree frees nodes only in Update / OptimizeBroadPhase, so the
+// churn grew the tree until "QuadTree: Out of nodes!" aborted (after ~8k collider adds at maxBodies 2048). The physics
+// system now rebuilds the broad phase of such a space after kBroadPhaseChurn adds / removes
+TEST(PhysicsTerrain, ColliderChurnWithoutUpdate)
+{
+    WorldSetup s               = streamingHookSetup(flatHook);
+    s.config.physics.maxBodies = 64;
+    World w(s);
+    w.setStreamingSynchronous(true);
+    const Entity player = streamingPlayer(w, Vec3(1000, 0, 1000));
+    // Back and forth between two areas: each move unloads and loads the resident chunks' colliders
+    for (int i = 0; i < 40; ++i)
+    {
+        const double x = (i % 2) ? 3500 : 1000;
+        w.get<Transform>(player).teleport(Vec3(x, 0, x), Quat::Identity());
+        w.step(2);
+    }
+    EXPECT_GT(w.physics().stats().terrainColliders, 0u);
+    EXPECT_EQ(w.physics().stats().overflows, 0u);
+    // The tree's exhaustion itself needs thousands of adds (too slow for the test); the rebuild is what prevents it
+    EXPECT_GT(w.physics().stats().broadPhaseRebuilds, 0u);
+    RayHit hit;
+    EXPECT_TRUE(w.physics().raycast(0, Vec3(3500, 100, 3500), Vec3(3500, -100, 3500), hit));
+}
+
 // Streaming: the colliders part is requested after the chunk's base and placement (afterCore: built from them); a body
 // on a chunk whose colliders are not built is held meanwhile, an edit while the chunk is pending is in the colliders
 // (P12: appliedAfterModification); a chunk edited, unloaded and requested again gets its deltas from the job (no

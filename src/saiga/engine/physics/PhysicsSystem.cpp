@@ -65,6 +65,7 @@ void PhysicsWorld::step(double dt)
             if (s->system->GetNumActiveBodies(JPH::EBodyType::RigidBody) == 0) continue;
             const JPH::EPhysicsUpdateError e =
                 s->system->Update(float(dt), m.cfg.collisionSteps, &m.tempAllocator(), &m.jobSystem());
+            s->broadPhaseChurn = 0;
             if (e != JPH::EPhysicsUpdateError::None)
             {
                 if ((e & JPH::EPhysicsUpdateError::ManifoldCacheFull) != JPH::EPhysicsUpdateError::None)
@@ -75,6 +76,14 @@ void PhysicsWorld::step(double dt)
                     m.countOverflow(4, "the contact constraints (maxContactConstraints)");
             }
         }
+    }
+    // Spaces whose Update did not run (clients, no active bodies) rebuild their broad phase after enough churn
+    for (auto& s : m.spaces)
+    {
+        if (!s || s->broadPhaseChurn < PhysicsDetail::kBroadPhaseChurn) continue;
+        s->system->OptimizeBroadPhase();
+        s->broadPhaseChurn = 0;
+        m.statistics.broadPhaseRebuilds++;
     }
     if (host)
     {

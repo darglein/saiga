@@ -288,13 +288,16 @@ uint64_t collisionHash(const World& world, const std::vector<uint32_t>* slotPref
     for (const CollisionStatic& s : assets.statics())
     {
         x.pod(s.space);
-        x.pod(s.position.x());
-        x.pod(s.position.y());
-        x.pod(s.position.z());
-        x.pod(s.rotation.w());
-        x.pod(s.rotation.x());
-        x.pod(s.rotation.y());
-        x.pod(s.rotation.z());
+        // On the 1/1024 m grid and in 2^-20 rotation steps, not bitwise: two builds whose floating-point placement
+        // differs in the last bits still agree (review round 3)
+        auto grid = [](double v, double scale) { return int64_t(std::llround(v * scale)); };
+        x.pod(grid(s.position.x(), 1024));
+        x.pod(grid(s.position.y(), 1024));
+        x.pod(grid(s.position.z(), 1024));
+        x.pod(grid(s.rotation.w(), 1 << 20));
+        x.pod(grid(s.rotation.x(), 1 << 20));
+        x.pod(grid(s.rotation.y(), 1 << 20));
+        x.pod(grid(s.rotation.z(), 1 << 20));
         if (const CollisionAssetList::Asset* a = assets.find(s.asset)) x.asset(*a);
     }
     // The slots' mesh names with an asset, per generator in name order, sorted per slot

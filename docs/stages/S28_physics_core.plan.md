@@ -1001,10 +1001,21 @@ sphere 1.44 us, cell rebuild 0.11 ms, chunk build 4.6 ms; `MutableCompoundShape`
     `World::checkResourceAccess` (the queries' resource check), `World::physicsForUpdate`; the private header
     `physics/internal/PhysicsWorldImpl.h` (the pimpl shared by the physics sources); the collision sets drain the
     streaming pool at the start of phase 5 (prefetch completions).
-12. **Goldens.** The schema changed (two engine components): the re-saved S27d goldens (`save_s27d.bin`,
-    `save_dir_s27d`) were rewritten for it (in the registration commit); `save_dir_s25` keeps its format-1 index
-    (`Retirement.Index1Reads`), so `SaveDirectory.CommittedDirectoryOpens` compares the opened world with the reference
-    beyond the schema of its stored groups.
+12. **Goldens are not rewritten** (local review round 3: an earlier commit rewrote the S27d goldens for the new schema,
+    which AGENTS.md allows only for a new BASE / RBAS / CIDX format; the rewrite was reverted). A save is written with
+    the current schema table, so `Retirement.CommittedSaveLoads` no longer expects the golden's bytes back: the re-save
+    must load into a world equal to the loaded one (`World::diff`) and save to the same bytes again.
+    `SaveDirectory.CommittedDirectoryOpens` compares the freshly opened world with the reference beyond the schema of
+    its still stored groups (their descriptions are equal; the bytes differ by the schema indices), and strictly with
+    `World::diff` after its stored group is reloaded.
+15. **Local review round 3 fixes:** a space whose `Update` does not run (clients, no active bodies) rebuilds its broad
+    phase after 64 body adds / removes (`OptimizeBroadPhase`, `PhysicsStats::broadPhaseRebuilds`; collider churn
+    exhausted Jolt's quad tree and aborted); a body created or recreated on a chunk without colliders is held from its
+    first step; a streaming world with `terrainColliders` off holds no body; the setup statics are hashed on the
+    1/1024 m grid; Jolt's `/MP` is removed on MSVC (ccache); Jolt and the engine need CMake 3.20; every physics
+    scenario checks 0 capacity overflows. The colliders part's completion runs wherever the streaming pool is drained
+    (phase 7, the far content, the terrain view, between steps), not only in phase 7: main thread only, as P12
+    requires.
 13. **Residency tests**: `Residency.StaleResultDropped` runs without `PartColliders`; `ResidentVersionChange` and
     `WorldTools.StreamingTools` expect the colliders part.
 14. **The colliders part waits for the core parts** (`ResidencyPartInfo::afterCore`, `ChunkResidency::heldBase`): the plan

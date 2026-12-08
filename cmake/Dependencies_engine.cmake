@@ -23,7 +23,7 @@ endif()
 
 if(MODULE_VULKAN)
     if(NOT JOLT_FOUND)
-        message(FATAL_ERROR "The engine module needs Jolt: configure with -DSAIGA_WITH_JOLT=ON, or -DSAIGA_MODULE_ENGINE=OFF")
+        message(FATAL_ERROR "The engine module needs Jolt: configure with CMake >= 3.20 and -DSAIGA_WITH_JOLT=ON, or with -DSAIGA_MODULE_ENGINE=OFF")
     endif()
     message(STATUS "Saiga engine enabled.")
     set(SAIGA_USE_ENGINE 1)

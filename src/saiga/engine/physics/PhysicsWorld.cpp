@@ -164,6 +164,7 @@ JPH::BodyID PhysicsWorld::Impl::addStaticCollider(SpaceSystem& s, const JPH::Sha
         return JPH::BodyID();
     }
     bi.AddBody(body->GetID(), JPH::EActivation::DontActivate);
+    s.broadPhaseChurn++;
     return body->GetID();
 }
 
@@ -175,6 +176,7 @@ void PhysicsWorld::Impl::removeStaticCollider(SpaceSystem& s, JPH::BodyID& id)
     freeColliderSlot(bi.GetUserData(id));
     bi.RemoveBody(id);
     bi.DestroyBody(id);
+    s.broadPhaseChurn++;
     id = JPH::BodyID();
 }
 

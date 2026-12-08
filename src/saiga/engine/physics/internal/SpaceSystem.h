@@ -115,7 +115,14 @@ struct SpaceSystem
     ContactRecorder contacts;
     JPH::BodyID floor;
     std::vector<JPH::BodyID> setupStatics;
+    // Bodies added or removed since the broad phase was last rebuilt (by Update or OptimizeBroadPhase): Jolt's quad
+    // tree frees nodes only there, so a space whose Update does not run (clients, no active bodies) rebuilds it
+    // after kBroadPhaseChurn changes (review round 3: collider churn exhausted the tree's nodes and aborted)
+    uint32_t broadPhaseChurn = 0;
 };
+
+// Body adds / removes of a space after which the physics system rebuilds a broad phase that Update did not rebuild
+constexpr uint32_t kBroadPhaseChurn = 64;
 
 // A new space system with the config's capacities and gravity, the recorder as its contact listener
 std::unique_ptr<SpaceSystem> makeSpaceSystem(SpaceId space, const PhysicsConfig& config);
