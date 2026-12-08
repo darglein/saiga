@@ -71,12 +71,14 @@ bool PhysicsWorld::Impl::wantsColliders(const ChunkId& chunk)
     // A streaming world with terrainColliders off builds no chunk colliders: nothing to wait for (else every body
     // would be held forever, review round 3)
     if (w.streaming() && !cfg.terrainColliders) return false;
-    return chunk.space < w.spaceCount() && (w.spaceHasTerrain(chunk.space) || spaceHasCells(chunk.space));
+    return spaceHasTerrainColliders(chunk.space) || spaceHasCells(chunk.space);
 }
 
 bool PhysicsWorld::Impl::chunkReady(const ChunkId& chunk)
 {
-    return !wantsColliders(chunk) || chunkColliders.count(chunk) != 0;
+    if (!wantsColliders(chunk)) return true;
+    auto it = chunkColliders.find(chunk);
+    return it != chunkColliders.end() && !it->second.incomplete;
 }
 
 void PhysicsWorld::Impl::chunksAround(SpaceId s, double x, double z, double r, std::vector<ChunkId>& out) const
@@ -269,16 +271,36 @@ void PhysicsWorld::Impl::applyChunkBuild(const ChunkId& chunk, ChunkBuild&& b)
             }
         }
     }
-    c.placementVersion     = b.placementVersion;
-    c.tombstones           = std::move(b.tombstones);
-    ChunkColliders& stored = chunkColliders[chunk];
-    stored                 = std::move(c);
+    c.placementVersion       = b.placementVersion;
+    c.tombstones             = std::move(b.tombstones);
+    c.incomplete             = b.terrain && b.heightField && c.terrain.IsInvalid();
+    ChunkColliders& stored   = chunkColliders[chunk];
+    stored                   = std::move(c);
+    const size_t cellsWanted = b.cells.size();
     addCells(chunk, stored, std::move(b.cells));
+    if (stored.cells.size() < cellsWanted) stored.incomplete = true;
+    if (stored.incomplete) incompleteChunks.insert(chunk);
+}
+
+void PhysicsWorld::Impl::retryIncomplete()
+{
+    if (incompleteChunks.empty() || !capacityFreed) return;
+    capacityFreed = false;
+    const std::vector<ChunkId> chunks(incompleteChunks.begin(), incompleteChunks.end());
+    for (const ChunkId& c : chunks)
+    {
+        incompleteChunks.erase(c);
+        auto it = chunkColliders.find(c);
+        if (it == chunkColliders.end() || !it->second.incomplete) continue;
+        dropChunk(c);
+        buildChunkNow(c);
+    }
 }
 
 void PhysicsWorld::Impl::dropChunk(const ChunkId& chunk)
 {
     pendingChunks.erase(chunk);
+    incompleteChunks.erase(chunk);
     auto it = chunkColliders.find(chunk);
     if (it == chunkColliders.end()) return;
     if (SpaceSystem* sys = space(chunk.space))
@@ -299,11 +321,15 @@ void PhysicsWorld::Impl::resetColliders()
     for (const auto& kv : chunkColliders) chunks.push_back(kv.first);
     for (const ChunkId& c : chunks) dropChunk(c);
     pendingChunks.clear();
+    incompleteChunks.clear();
     setChunks.clear();
     touching.clear();
     subToPair.clear();
-    // The plans may change (replaceGeneration, a load): the spaces' cell flags are evaluated again
-    spaceCellFlags.clear();
+    lastContacts.clear();
+    lastContactsStep = ~uint64_t(0);
+    // The plans may change (replaceGeneration, a load): the spaces' flags are evaluated again at the next step start
+    // (or the next serial use), after the path installed the new plans
+    spaceFlagsDirty = true;
     statistics.resets++;
 }
 
@@ -344,9 +370,8 @@ void PhysicsWorld::Impl::terrainChanged(SpaceId s, const SampleRect& box)
 
 void PhysicsWorld::Impl::attachResidency()
 {
-    // The held check of bodies (with the collision assets known now): some space has colliders
-    for (size_t i = 0; i < w.spaceCount(); ++i)
-        if (w.spaceHasTerrain(SpaceId(i)) || spaceHasCells(SpaceId(i))) anyTerrain = true;
+    // The spaces' flags and the held check's anyTerrain with the collision assets known now
+    refreshSpaceFlags();
     if (!w.streaming() || !cfg.terrainColliders) return;
     ResidencyPartInfo part;
     part.bit     = PartColliders;

@@ -114,7 +114,9 @@ std::vector<Entity> PhysicsWorld::overlapSphere(SpaceId space, const Vec3& cente
     impl->w.checkResourceAccess(SystemResource::Physics, false, "physics().overlapSphere");
     std::vector<Entity> out;
     const Impl::SpaceSystem* sys = impl->space(space);
-    if (!sys || !center.allFinite() || !(radius > 0) || !std::isfinite(radius)) return out;
+    // Positive also as float (CodeRabbit: 1e-100 became 0.0f and Jolt's SphereShape asserted)
+    if (!sys || !center.allFinite() || !(radius > 0) || !std::isfinite(float(radius)) || !(float(radius) > 0))
+        return out;
     JPH::SphereShape sphere{float(radius)};
     sphere.SetEmbedded();
     JPH::CollideShapeSettings settings;

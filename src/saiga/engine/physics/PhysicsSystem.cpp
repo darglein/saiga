@@ -36,9 +36,11 @@ void physicsSystem(World& world, double dt)
 
 void PhysicsWorld::step(double dt)
 {
-    Impl& m       = *impl;
-    Profiler& p   = m.w.profiler();
-    const auto t0 = std::chrono::steady_clock::now();
+    Impl& m     = *impl;
+    Profiler& p = m.w.profiler();
+    // No clock calls without profiling (WorldSetup::profiling; CodeRabbit): stepMs stays 0 then
+    const bool timed = p.enabled;
+    const auto t0    = timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
     if (m.scopeSync < 0)
     {
         m.scopeSync       = p.scope("physics/sync");
@@ -51,7 +53,13 @@ void PhysicsWorld::step(double dt)
     const bool host = m.w.isHost();
     {
         Profiler::Timer timer(p, m.scopeSync);
+        // The contact begins of an aborted step (the step index did not advance since they were emitted)
+        if (m.lastContactsStep == m.w.stepIndex())
+            for (const ContactEvent& ev : m.lastContacts) m.w.events.emit(ev);
+        m.lastContactsStep = ~uint64_t(0);
+        m.lastContacts.clear();
         m.consumeLog();
+        m.retryIncomplete();
         m.createMarked();
         m.updateCollisionSets();
         if (host) m.syncBodies(dt);
@@ -94,7 +102,8 @@ void PhysicsWorld::step(double dt)
     }
     p.setCounter(m.counterBodies, double(m.statistics.bodies));
     p.setCounter(m.counterActive, double(m.statistics.active));
-    m.statistics.stepMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    m.statistics.stepMs =
+        timed ? std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() : 0.0;
 }
 
 // ---- contacts (P9)
@@ -282,7 +291,12 @@ void PhysicsWorld::Impl::processContacts()
         else
             ++it;
     }
-    // 4. Events in key order: a pair that was empty before the batch and touches after it
+    // 4. Events in key order: a pair that was empty before the batch and touches after it. They are kept with the step
+    // index: a later phase of this step may abort it (the world stays usable, the step index does not advance, its
+    // emitted events are dropped), then the next physics step emits them again before its own (CodeRabbit: the begin
+    // was lost while the pair stayed in touching)
+    lastContacts.clear();
+    lastContactsStep = w.stepIndex();
     uint64_t emitted = 0;
     for (const auto& [key, info] : batch)
     {
@@ -301,6 +315,7 @@ void PhysicsWorld::Impl::processContacts()
         ev.point  = info.point;
         ev.normal = info.normal;
         w.events.emit(ev);
+        lastContacts.push_back(ev);
         emitted++;
     }
     statistics.contacts += emitted;

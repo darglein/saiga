@@ -26,6 +26,7 @@
 
 #include <cmath>
 #include <cstring>
+#include <vector>
 
 namespace Saiga
 {
@@ -70,22 +71,32 @@ struct Pose
 };
 
 // The pose transformSystem will write for e in phase 6: the root's Transform composed with the LocalTransform chain
-Pose worldPose(const Registry& reg, Entity e, int depth = 0)
+// (walked iteratively over the whole chain, bounded by the slot count as transformSystem's depth; CodeRabbit: a
+// recursion bound of 64 links stopped short of the root)
+Pose worldPose(const Registry& reg, Entity e)
 {
-    const Parent* p = reg.tryRead<Parent>(e);
-    if (!p || depth > 64 || !reg.alive(p->entity))
+    std::vector<Entity> chain;
+    const size_t max = reg.slotCount();
+    Entity root      = e;
+    while (const Parent* p = reg.tryRead<Parent>(root))
     {
-        const Transform& t = reg.read<Transform>(e);
-        return Pose{t.position(), t.rotation(), t.scale()};
+        if (chain.size() >= max || !reg.alive(p->entity)) break;
+        chain.push_back(root);
+        root = p->entity;
     }
-    const Pose parent = worldPose(reg, p->entity, depth + 1);
+    const Transform& t = reg.read<Transform>(root);
+    Pose out{t.position(), t.rotation(), t.scale()};
     LocalTransform identity;
-    const LocalTransform* local = reg.tryRead<LocalTransform>(e);
-    if (!local) local = &identity;
-    Pose out;
-    out.position = parent.position + parent.rotation * parent.scale.cwiseProduct(local->position);
-    out.rotation = parent.rotation * local->rotation;
-    out.scale    = parent.scale.cwiseProduct(local->scale);
+    for (size_t k = chain.size(); k-- > 0;)
+    {
+        const LocalTransform* local = reg.tryRead<LocalTransform>(chain[k]);
+        if (!local) local = &identity;
+        Pose next;
+        next.position = out.position + out.rotation * out.scale.cwiseProduct(local->position);
+        next.rotation = out.rotation * local->rotation;
+        next.scale    = out.scale.cwiseProduct(local->scale);
+        out           = next;
+    }
     return out;
 }
 
@@ -349,6 +360,7 @@ void PhysicsWorld::Impl::removeBody(uint32_t index)
         bi.RemoveBody(it->second.id);
         bi.DestroyBody(it->second.id);
         s->broadPhaseChurn++;
+        capacityFreed = true;
     }
     bodies.erase(it);
     statistics.bodies = uint32_t(bodies.size());
@@ -421,7 +433,9 @@ void PhysicsWorld::Impl::syncBodies(double dt)
                 b.lastPos = t.position();
                 b.lastRot = t.rotation();
             }
-            if (eff == MotionType::Dynamic)
+            // Only finite velocities reach Jolt (CodeRabbit: setVelocity on a static body could store a NaN that the
+            // switch to Dynamic passed on), as at creation and in the steady state
+            if (eff == MotionType::Dynamic && finite(rb.linearVelocity) && finite(rb.angularVelocity))
             {
                 bi.SetLinearAndAngularVelocity(b.id, toF(rb.linearVelocity), toF(rb.angularVelocity));
                 b.lastLin = rb.linearVelocity;

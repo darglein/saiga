@@ -135,8 +135,10 @@ inline void validateSpaceTemplates(const std::vector<SpaceTemplate>& templates, 
             SAIGA_EXIT_ERROR(what + "residencyRadius must be 0 or in [simulationRadius, fullRadius] (is " +
                              std::to_string(t.residencyRadius) + ")");
         if (t.prefetchMargin < 0) SAIGA_EXIT_ERROR(what + "prefetchMargin must not be negative");
-        if (!std::isfinite(t.terrainEditMargin) || !(t.terrainEditMargin > 0))
-            SAIGA_EXIT_ERROR(what + "terrainEditMargin must be finite and positive");
+        // At most 64 km: the collider's float height range (heights +- the margin) and its difference stay finite and
+        // usable (CodeRabbit: 2e38 overflowed the float range)
+        if (!std::isfinite(t.terrainEditMargin) || !(t.terrainEditMargin > 0) || t.terrainEditMargin > 65536)
+            SAIGA_EXIT_ERROR(what + "terrainEditMargin must be finite, positive and at most 65536 m");
         if (t.unloadMargin < 0) SAIGA_EXIT_ERROR(what + "unloadMargin must not be negative");
         if (t.farLevels != 0 && t.kind != SpaceKind::OpenWorld)
             SAIGA_EXIT_ERROR(what + "farLevels must be 0 in an enclosed space (is " + std::to_string(t.farLevels) +

@@ -144,26 +144,42 @@ void buildCells(const CellInputs& in, const ChunkPlacement* placement,
 
 using namespace PhysicsDetail;
 
+void PhysicsWorld::Impl::refreshSpaceFlags()
+{
+    const CollisionAssetList& assets = w.collisionAssets();
+    spaceFlags.assign(w.spaceCount(), 0);
+    anyTerrain = false;
+    for (size_t i = 0; i < w.spaceCount(); ++i)
+    {
+        const SpaceId s = SpaceId(i);
+        bool cells      = false;
+        if (!assets.assets().empty())
+        {
+            const SpaceGeneration& g = w.generation().space(s);
+            if (const GeneratorList::Entry* e = w.generators().find(g.generatorId))
+                for (const GeneratorSlot& slot : e->slots)
+                    if (!(slot.flags & Cosmetic))
+                        for (const std::string& m : slot.meshes) cells = cells || assets.find(m) != nullptr;
+            for (const auto& prefab : g.prefabs)
+                if (prefab)
+                    for (const PrefabStatic& st : prefab->statics) cells = cells || assets.find(st.mesh) != nullptr;
+        }
+        spaceFlags[i] = uint8_t((w.spaceHasTerrain(s) ? 1 : 0) | (cells ? 2 : 0));
+        if (spaceFlags[i]) anyTerrain = true;
+    }
+    spaceFlagsDirty = false;
+}
+
 bool PhysicsWorld::Impl::spaceHasCells(SpaceId s)
 {
-    if (s >= w.spaceCount()) return false;
-    if (spaceCellFlags.size() != w.spaceCount()) spaceCellFlags.assign(w.spaceCount(), -1);
-    if (spaceCellFlags[s] >= 0) return spaceCellFlags[s] == 1;
-    const CollisionAssetList& assets = w.collisionAssets();
-    bool any                         = false;
-    if (!assets.assets().empty())
-    {
-        const SpaceGeneration& g = w.generation().space(s);
-        if (const GeneratorList::Entry* e = w.generators().find(g.generatorId))
-            for (const GeneratorSlot& slot : e->slots)
-                if (!(slot.flags & Cosmetic))
-                    for (const std::string& m : slot.meshes) any = any || assets.find(m) != nullptr;
-        for (const auto& prefab : g.prefabs)
-            if (prefab)
-                for (const PrefabStatic& st : prefab->statics) any = any || assets.find(st.mesh) != nullptr;
-    }
-    spaceCellFlags[s] = any ? 1 : 0;
-    return any;
+    if (spaceFlagsDirty) refreshSpaceFlags();
+    return s < spaceFlags.size() && (spaceFlags[s] & 2) != 0;
+}
+
+bool PhysicsWorld::Impl::spaceHasTerrainColliders(SpaceId s)
+{
+    if (spaceFlagsDirty) refreshSpaceFlags();
+    return s < spaceFlags.size() && (spaceFlags[s] & 1) != 0;
 }
 
 void PhysicsWorld::Impl::prepareCells(const ChunkId& chunk, CellInputs& in)

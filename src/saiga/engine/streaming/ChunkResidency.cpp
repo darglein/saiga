@@ -810,9 +810,11 @@ bool ChunkResidency::complete(double timeoutSeconds)
             if (pool.queued() == 0 && pool.running() == 0 && pool.finished() == 0 && shared->inFlight == 0 &&
                 shared->partsInFlight == 0 && shared->deliveries.empty())
             {
-                // Nothing can arrive: request again (a dropped result); stop if that submits nothing
+                // Nothing can arrive: request again (a dropped result); stop if that submits nothing. The request also
+                // submits the added parts whose core parts were delivered meanwhile (S28a afterCore: a colliders part
+                // requested here is in flight too; breaking on inFlight alone returned before it arrived)
                 requestPart(unlimited);
-                if (shared->inFlight == 0) break;
+                if (shared->inFlight == 0 && shared->partsInFlight == 0) break;
             }
             else
                 pool.waitIdleFor(std::min(0.005, std::max(0.0, deadline - nowSeconds())));

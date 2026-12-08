@@ -15,7 +15,8 @@
 //                generator in name order: name (string), version() (u16), slot count (u16), per slot its name (string),
 //                S27b (protocol 2): the far hash (u64, GeneratorList::Entry::farHash); S27d (protocol 3): storeBelow
 //                (u16, Generator::retirement); S28a (protocol 4): after the generators the collision hash (u64,
-//                collisionHash over the client's own slot tables)
+//                collisionHash over the client's own slot tables) and the static collision hash (u64, collisionHash
+//                without slots: setup statics and terrain colliders)
 //   JoinReject   host -> client, Control: reason (u8, JoinRejectReason); text (string)
 //   JoinAccept   host -> client, State: epoch (u32); flags (u8: bit 0 generation info present); generation info
 //   Resync (v2)  host -> clients, State: the layout of JoinAccept (a host load)
@@ -89,6 +90,9 @@ struct JoinRequest
     std::vector<Generator> generators;  // name order
     // S28a: collisionHash of the client over its own slot tables
     uint64_t collisionHash = 0;
+    // S28a: collisionHash without slots (the setup statics and the terrain colliders): compared when the host sends no
+    // generation info (a legacy world) and the builds differ (CodeRabbit)
+    uint64_t staticCollisionHash = 0;
 };
 
 struct JoinReject

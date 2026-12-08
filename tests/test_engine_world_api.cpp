@@ -251,6 +251,8 @@ TEST(WorldApi, DescribeStatusSpawnListInspect)
     EXPECT_EQ(status.value["game_objects"].number_value(), 1);
     // S28a: the physics block (no bodies here)
     ASSERT_TRUE(status.value["physics"].is_object());
+    ASSERT_TRUE(status.value["physics"]["bodies"].is_number());
+    ASSERT_TRUE(status.value["physics"]["overflows"].is_number());
     EXPECT_EQ(status.value["physics"]["bodies"].number_value(), 0);
     EXPECT_EQ(status.value["physics"]["overflows"].number_value(), 0);
 

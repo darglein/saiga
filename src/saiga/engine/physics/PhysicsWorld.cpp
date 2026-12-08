@@ -34,14 +34,22 @@ PhysicsWorld::Impl::Impl(World& world, PhysicsWorld& owner) : w(world), self(own
     initJoltProcess();
     consumer      = w.structuralLog().addConsumer();
     workerThreads = w.workerThreads();
-    for (size_t i = 0; i < w.spaceCount(); ++i)
-        if (w.spaceHasTerrain(SpaceId(i))) anyTerrain = true;
+    // Before phase 1 (exclusive): the spaces' flags after a reset (load, replaceGeneration, Resync)
+    stepStartHook = w.addStepStartHook(
+        [this]()
+        {
+            if (spaceFlagsDirty) refreshSpaceFlags();
+        });
 }
 
 PhysicsWorld::Impl::~Impl()
 {
     // Late pool completions apply nothing
     *alive = false;
+    // The World's log and hooks outlive this (members declared before physicsPtr): no cursor keeps records alive
+    // (CodeRabbit)
+    w.structuralLog().removeConsumer(consumer);
+    w.removeStepStartHook(stepStartHook);
     // The bodies before their systems (the systems own the body manager)
     for (auto& s : spaces)
     {
@@ -177,7 +185,8 @@ void PhysicsWorld::Impl::removeStaticCollider(SpaceSystem& s, JPH::BodyID& id)
     bi.RemoveBody(id);
     bi.DestroyBody(id);
     s.broadPhaseChurn++;
-    id = JPH::BodyID();
+    capacityFreed = true;
+    id            = JPH::BodyID();
 }
 
 void PhysicsWorld::Impl::countOverflow(uint32_t kind, const char* what)

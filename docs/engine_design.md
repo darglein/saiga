@@ -2644,7 +2644,8 @@ class PhysicsWorld
   chunk's base and placement are delivered (`ResidencyPartInfo::afterCore`; the job builds from the residency's
   `heldBase` / `heldPlacement`, never generating them a second time, at the required priority class by distance: the
   flight crossing stalled otherwise): the request snapshots the chunk's deltas, tombstones, placement version and static
-  list on the main thread, the pool job builds the height field and the cells, the result is applied in phase 7
+  list on the main thread, the pool job builds the height field and the cells, the result is applied on the main thread
+  wherever the streaming pool is drained (phase 7, the terrain view's and the far content's drains, between steps)
   together with what changed since the request (patched; a record change rebuilds the cells); a late result of a dropped or reset request is discarded (a token); drop removes the
   bodies; synchronous mode builds inline. Worlds without streaming keep **collision sets** around the centre bodies (host:
   roots with a non-static `RigidBody`; client: replicated roots with a `Collider` and the own players): chunks within

@@ -22,6 +22,7 @@
 #include "saiga/engine/physics/internal/SpaceSystem.h"
 #include "saiga/engine/physics/internal/TerrainCollider.h"
 #include "saiga/engine/terrain/SampleRect.h"
+#include "saiga/engine/world/Events.h"
 
 #include <functional>
 #include <map>
@@ -142,6 +143,9 @@ struct ChunkColliders
     // What the cells were built with: the effective placement version and the tombstones
     uint16_t placementVersion = 0;
     std::vector<InstanceKey> tombstones;
+    // A body could not be created (maxBodies exhausted): the chunk is not ready and is built again once capacity is
+    // freed (CodeRabbit: a failed build was published as ready and released held bodies)
+    bool incomplete = false;
 };
 
 // A chunk whose colliders are being built on the pool (P12): the request's token (a late result of a dropped or reset
@@ -273,12 +277,26 @@ struct PhysicsWorld::Impl
     void patchTerrain(const ChunkId& chunk, ChunkColliders& c, const SampleRect& box);
     void rebuildTerrain(const ChunkId& chunk, ChunkColliders& c);
     void attachResidency();
+    // The contact events of the last physics step and its index (re-emitted when that step was aborted)
+    std::vector<ContactEvent> lastContacts;
+    uint64_t lastContactsStep = ~uint64_t(0);
+    // Chunks with an incomplete build (sorted) and whether a body was removed since: retried at the physics step
+    std::set<ChunkId> incompleteChunks;
+    bool capacityFreed = false;
+    void retryIncomplete();
     void updateCollisionSets();
 
     // ---- compound cells (ColliderCells.cpp)
-    std::vector<int8_t> spaceCellFlags;  // per space: -1 unknown, 0 / 1 (reset with the plans)
-    // The space's generator has a non-cosmetic slot or a prefab static part whose mesh has a collision asset
+    // Per space: bit 1 terrain, bit 2 cells (the generator has a non-cosmetic slot or a prefab static part whose mesh
+    // has a collision asset). Computed on the main thread when the plans are known (attach, the step-start hook after
+    // a reset), so the readiness queries of declared systems only read them (CodeRabbit: the lazy fill raced, and
+    // World::spaceHasTerrain needed the Residency resource)
+    std::vector<uint8_t> spaceFlags;
+    bool spaceFlagsDirty = true;
+    int stepStartHook    = -1;
+    void refreshSpaceFlags();
     bool spaceHasCells(SpaceId space);
+    bool spaceHasTerrainColliders(SpaceId space);
     void prepareCells(const ChunkId& chunk, PhysicsDetail::CellInputs& in);
     std::shared_ptr<const ChunkPlacement> placementNow(const ChunkId& chunk, uint16_t version) const;
     void addCells(const ChunkId& chunk, ChunkColliders& c, std::vector<PhysicsDetail::CellBuild>&& cells);

@@ -34,6 +34,8 @@ JoinRequest joinRequestOf(const World& w)
         r.generators.push_back(std::move(g));
     }
     r.collisionHash = collisionHash(w);
+    const std::vector<uint32_t> noSlots;
+    r.staticCollisionHash = collisionHash(w, &noSlots);
     return r;
 }
 
@@ -117,6 +119,12 @@ std::optional<std::pair<JoinRejectReason, std::string>> checkJoinRequest(const W
         return Result{
             JoinRejectReason::CollisionMismatch,
             "collision assets differ (the collision hash of the meshes, setup statics and terrain colliders)"};
+    // A newer client of a legacy world gets no generation info (no adoptablePins): its setup statics and terrain
+    // colliders are compared here (a legacy world has no generated content, so the slots do not collide)
+    const std::vector<uint32_t> noSlots;
+    if (!sameBuild && !host.writesGenerationState() && r.staticCollisionHash != collisionHash(host, &noSlots))
+        return Result{JoinRejectReason::CollisionMismatch,
+                      "collision assets differ (the setup statics and terrain colliders)"};
     return std::nullopt;
 }
 

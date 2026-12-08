@@ -60,9 +60,26 @@ double colliderRadius(const Collider& c, const CollisionAssetList& assets)
                 {
                     const double cx = p.centre[0] * kHeightUnit, cy = p.centre[1] * kHeightUnit,
                                  cz = p.centre[2] * kHeightUnit;
+                    // The part's own bound by its kind (CodeRabbit: a capsule is radius + half height, not the
+                    // norm of its extents)
+                    const double e0 = p.extents[0] * kHeightUnit, e1 = p.extents[1] * kHeightUnit,
+                                 e2 = p.extents[2] * kHeightUnit;
                     double e        = 0;
-                    for (int32_t v : p.extents) e += double(v) * kHeightUnit * double(v) * kHeightUnit;
-                    e = std::sqrt(e);
+                    switch (p.kind)
+                    {
+                        case CollisionPart::Kind::Sphere:
+                            e = std::abs(e0);
+                            break;
+                        case CollisionPart::Kind::Capsule:
+                            e = std::abs(e0) + std::abs(e1);
+                            break;
+                        case CollisionPart::Kind::Cylinder:
+                            e = std::sqrt(e0 * e0 + e1 * e1);
+                            break;
+                        default:
+                            e = std::sqrt(e0 * e0 + e1 * e1 + e2 * e2);
+                            break;
+                    }
                     for (const auto& v : p.vertices)
                         e = std::max(e, std::sqrt(double(v[0]) * v[0] + double(v[1]) * v[1] + double(v[2]) * v[2]) *
                                             kHeightUnit);
@@ -88,7 +105,7 @@ void PhysicsWorld::Impl::updateCollisionSets()
     const Registry& reg = w.registry();
     auto addCentre      = [&](SpaceId s, const Vec3& p, double r)
     {
-        if (!p.allFinite() || !(w.spaceHasTerrain(s) || spaceHasCells(s))) return;
+        if (!p.allFinite() || !(spaceHasTerrainColliders(s) || spaceHasCells(s))) return;
         // Positions to 1 m, the radius rounded up: conservative within a metre
         centres.insert({s, int64_t(std::floor(p.x())), int64_t(std::floor(p.z())), int64_t(std::ceil(r)) + 1});
     };
@@ -97,7 +114,10 @@ void PhysicsWorld::Impl::updateCollisionSets()
         for (const auto& [index, b] : bodies)
         {
             if (b.child || b.type == MotionType::Static) continue;
-            addCentre(b.space, reg.read<Transform>(b.entity).position(), b.radius);
+            // The space the Transform is in now: a body that moved to another space is recreated there in this
+            // step, its chunks are built first (CodeRabbit: the old space held it for its first step)
+            const Transform& t = reg.read<Transform>(b.entity);
+            addCentre(t.space(), t.position(), b.radius);
         }
     }
     else

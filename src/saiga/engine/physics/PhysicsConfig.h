@@ -54,6 +54,9 @@ inline void validatePhysicsConfig(const PhysicsConfig& c)
         SAIGA_EXIT_ERROR(what + "maxBodies, maxBodyPairs and maxContactConstraints must be positive");
     if (c.collisionSteps != 1) SAIGA_EXIT_ERROR(what + "collisionSteps must be 1 (S28 P9)");
     if (c.tempAllocatorBytes < (size_t(1) << 16)) SAIGA_EXIT_ERROR(what + "tempAllocatorBytes must be at least 64 KiB");
+    // Jolt's allocator takes a 32-bit size (CodeRabbit: 4 GiB narrowed to 0)
+    if (uint64_t(c.tempAllocatorBytes) > uint64_t(1) << 31)
+        SAIGA_EXIT_ERROR(what + "tempAllocatorBytes must be at most 2 GiB");
     if (c.jobThreads < 0) SAIGA_EXIT_ERROR(what + "jobThreads must not be negative");
     if (c.terrainBitsPerSample < 1 || c.terrainBitsPerSample > 16)
         SAIGA_EXIT_ERROR(what + "terrainBitsPerSample must be in 1..16");

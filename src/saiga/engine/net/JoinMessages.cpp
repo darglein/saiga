@@ -63,6 +63,7 @@ void encodeJoinRequest(const JoinRequest& m, std::vector<uint8_t>& out)
         putU16(out, g.storeBelow);
     }
     putU64(out, m.collisionHash);
+    putU64(out, m.staticCollisionHash);
 }
 
 bool joinRequestVersion(const uint8_t* data, size_t size, uint32_t& version)
@@ -110,7 +111,8 @@ bool decodeJoinRequest(const uint8_t* data, size_t size, JoinRequest& out, std::
         g.storeBelow = r.u16();
         if (!r.ok) return (error = "JoinRequest: truncated or a name above 256 bytes", false);
     }
-    out.collisionHash = r.u64();
+    out.collisionHash       = r.u64();
+    out.staticCollisionHash = r.u64();
     if (!r.ok) return (error = "JoinRequest: truncated", false);
     if (!r.atEnd()) return (error = "JoinRequest: bytes left over", false);
     return true;

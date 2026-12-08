@@ -311,14 +311,16 @@ uint64_t collisionHash(const World& world, const std::vector<uint32_t>* slotPref
         x.pod(uint64_t(n));
         for (size_t k = 0; k < n; ++k)
         {
-            std::vector<std::string> names;
-            for (const std::string& m : slots[k].meshes)
-                if (assets.find(m)) names.push_back(m);
-            std::sort(names.begin(), names.end());
-            names.erase(std::unique(names.begin(), names.end()), names.end());
+            // Per mesh index, in order (an instance's meshSlot selects its shape; CodeRabbit: a sorted name set
+            // missed a reordered slot): whether it collides and the asset's data
             x.str(slots[k].name);
-            x.pod(uint64_t(names.size()));
-            for (const std::string& m : names) x.asset(*assets.find(m));
+            x.pod(uint64_t(slots[k].meshes.size()));
+            for (const std::string& m : slots[k].meshes)
+            {
+                const CollisionAssetList::Asset* a = assets.find(m);
+                x.pod(uint8_t(a ? 1 : 0));
+                if (a) x.asset(*a);
+            }
         }
     }
     return x.h;

@@ -20,7 +20,9 @@
 
 #include <filesystem>
 #include <fstream>
+#include <regex>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -86,7 +88,9 @@ TEST(PhysicsLint, JoltOnlyInPhysics)
             while (std::getline(in, line))
             {
                 n++;
-                if (line.find("#include") == std::string::npos) continue;
+                // A preprocessor include with optional whitespace ("#  include" too; CodeRabbit)
+                static const std::regex directive(R"(^\s*#\s*include\b)");
+                if (!std::regex_search(line, directive)) continue;
                 if (line.find(joltInclude) != std::string::npos || line.find(joltInclude2) != std::string::npos ||
                     line.find(internalInclude) != std::string::npos)
                     violations.push_back(p.string() + ":" + std::to_string(n) + ": " + line);
@@ -507,6 +511,54 @@ std::vector<RecordedContact> contactRun()
 
 // ContactEvents: one per touching pair, sorted by the pair (entity a < b, world colliders after entities), delivered to
 // both game objects; the same in a second run
+namespace
+{
+bool g_abortArmed = false;
+// Phase 6 (after the physics step): throws once in the step whose physics emitted the first contact
+void abortAfterContactSystem(World& w, double)
+{
+    if (g_abortArmed && w.physics().stats().contacts > 0)
+    {
+        g_abortArmed = false;
+        throw std::runtime_error("abort after the contact");
+    }
+}
+void abortingSystems(SystemList& l)
+{
+    registerPhysicsTestSystems(l);
+    l.add(Phase::Transform, "abort_after_contact", abortAfterContactSystem, RunOn::Host);
+}
+}  // namespace
+
+// Regression (CodeRabbit): a step aborted after the physics phase drops its emitted events while the pair stays
+// touching; the next physics step emits the begin again, so the handler receives it exactly once
+TEST(PhysicsContacts, BeginSurvivesAnAbortedStep)
+{
+    recordedContacts().clear();
+    WorldSetup s = flatPhysicsSetup();
+    s.systems    = abortingSystems;
+    World w(s);
+    const Entity a = spawnToucher(w, Vec3(10, 1, 10));
+    g_abortArmed   = true;
+    int aborts     = 0;
+    for (int i = 0; i < kSettleSteps; ++i)
+    {
+        try
+        {
+            w.step();
+        }
+        catch (const std::runtime_error&)
+        {
+            aborts++;
+        }
+    }
+    EXPECT_EQ(aborts, 1);
+    int aFloor = 0;
+    for (const RecordedContact& r : recordedContacts())
+        if (r.a == a && !r.b.valid()) aFloor++;
+    EXPECT_EQ(aFloor, 1);
+}
+
 TEST(PhysicsContacts, ContactEventsSortedAndDelivered)
 {
     recordedContacts().clear();
@@ -678,24 +730,29 @@ void declaredQuerySystem(World& w, double)
     if (w.physics().raycast(0, Vec3(10, 5, 10), Vec3(10, -1, 10), hit)) g_queryHits++;
     if (w.stepIndex() == 40) w.physics().addImpulse(g_queryBox, Vec3(0, 5, 0));
 }
-// Declared without the physics resource: the query is refused in the validation mode
+#ifdef SAIGA_ASSERTS
+// Declared without the physics resource: the query is refused in the validation mode (only used by the death test:
+// guarded with it, CodeRabbit: unused without asserts)
 void undeclaredQuerySystem(World& w, double)
 {
     w.view<const Collider>().each([&](Entity, const Collider&) {});
     RayHit hit;
     w.physics().raycast(0, Vec3(10, 5, 10), Vec3(10, -1, 10), hit);
 }
+#endif
 void declaredSystems(SystemList& l)
 {
     registerPhysicsTestSystems(l);
     l.add(Phase::Gameplay, "declared_query", declaredQuerySystem, RunOn::Host,
           SystemAccess().view<const Collider>().writes<RigidBody>().reads(SystemResource::Physics));
 }
+#ifdef SAIGA_ASSERTS
 void undeclaredSystems(SystemList& l)
 {
     l.add(Phase::Gameplay, "undeclared_query", undeclaredQuerySystem, RunOn::Host,
           SystemAccess().view<const Collider>());
 }
+#endif
 }  // namespace
 
 // Queries and impulses from a declared system (S26c): reads(SystemResource::Physics) and writes<RigidBody>(); without
