@@ -270,6 +270,20 @@ bool parse(const uint32_t* code, size_t words, SpvModule& m, std::string* error)
         i += count;
     }
     if (!m.hasEntryPoint) return fail(error, "SPIR-V without entry point");
+    // The member annotations must name members of structs (they come before the types, so checked at the end).
+    auto checkMembers = [&](uint32_t target, uint32_t index)
+    {
+        auto it = m.types.find(target);
+        return it != m.types.end() && it->second.op == SpvOp::TypeStruct && index < it->second.members.size();
+    };
+    for (const auto& [target, names] : m.memberNames)
+        for (const auto& entry : names)
+            if (!checkMembers(target, entry.first))
+                return fail(error, "invalid SPIR-V (a member name of a member that does not exist)");
+    for (const auto& [target, decorations] : m.memberDecorations)
+        for (const auto& entry : decorations)
+            if (!checkMembers(target, entry.first))
+                return fail(error, "invalid SPIR-V (a member decoration of a member that does not exist)");
     if (m.executionModel > static_cast<uint32_t>(GLSLStage::Compute))
         return fail(error, "SPIR-V of an unsupported execution model " + std::to_string(m.executionModel));
     return true;

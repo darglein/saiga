@@ -452,7 +452,7 @@ TEST(ShaderReflection, MalformedSPIRV)
     ShaderReflection r;
     std::string error;
 
-    // A member name with a huge index is ignored (no allocation for it)
+    // A member name with a huge index fails (without an allocation for it)
     {
         auto code = spirv;
         // OpMemberName %struct 0xffffffff "x"
@@ -464,7 +464,14 @@ TEST(ShaderReflection, MalformedSPIRV)
         }();
         ASSERT_NE(structId, 0u);
         code.insert(code.begin() + 5, {(4u << 16) | 6u, structId, 0xffffffffu, uint32_t('x')});
-        EXPECT_TRUE(reflectSPIRV(code, r, &error)) << error;
+        EXPECT_FALSE(reflectSPIRV(code, r, &error));
+        EXPECT_NE(error.find("member that does not exist"), std::string::npos) << error;
+
+        // The same for a member decoration (OpMemberDecorate %struct 0xffffffff Offset 0)
+        code = spirv;
+        code.insert(code.begin() + 5, {(5u << 16) | 72u, structId, 0xffffffffu, 35u, 0u});
+        EXPECT_FALSE(reflectSPIRV(code, r, &error));
+        EXPECT_NE(error.find("member that does not exist"), std::string::npos) << error;
     }
 
     // An entry point without its name
