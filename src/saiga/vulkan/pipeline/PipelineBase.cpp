@@ -32,6 +32,7 @@ void PipelineBase::init(VulkanBase& base, uint32_t numDescriptorSetLayouts)
     descriptorSetLayouts.resize(numDescriptorSetLayouts);
     layoutFromShaders = false;
     givenSets.assign(numDescriptorSetLayouts, false);
+    rawSets.assign(numDescriptorSetLayouts, false);
     givenPushConstants = false;
     shaderReflection   = ShaderReflection();
 }
@@ -111,12 +112,30 @@ bool PipelineBase::updateLayouts(const ShaderPipelineBase& shaders, bool reloadi
         }
     }
 
+    // A raw descriptor set (createRawDescriptorSet) can't be allocated again with the new layout like a DescriptorSet
+    // (DescriptorSet::refresh): its set keeps the layout.
+    if (layoutFromShaders && reloading)
+    {
+        for (uint32_t set = 0; set < descriptorSetLayouts.size(); ++set)
+        {
+            if (givenSets[set] || !rawSets[set] || !descriptorSetLayouts[set].is_created()) continue;
+            if (!sameBindings(descriptorSetLayouts[set].getBindings(), descriptorBindings(merged, set)))
+            {
+                if (error)
+                    *error = "the layout of set " + std::to_string(set) +
+                             " changes, but it has raw descriptor sets, which can't follow";
+                return false;
+            }
+        }
+    }
+
     if (layoutFromShaders)
     {
         if (setCount > descriptorSetLayouts.size())
         {
             descriptorSetLayouts.resize(setCount);
             givenSets.resize(setCount, false);
+            rawSets.resize(setCount, false);
         }
         for (uint32_t set = 0; set < setCount; ++set)
         {
@@ -170,7 +189,9 @@ void PipelineBase::prepareLayouts(const ShaderPipelineBase& shaders)
 {
     bool changed = false;
     std::string error;
-    SAIGA_ASSERT(updateLayouts(shaders, false, changed, &error), "PipelineBase::create: " + error);
+    // Not inside the assertion: SAIGA_ASSERT doesn't evaluate its expression without SAIGA_ASSERTS.
+    const bool fits = updateLayouts(shaders, false, changed, &error);
+    SAIGA_ASSERT(fits, "PipelineBase::create: " + error);
     createPipelineLayout();
 }
 
@@ -337,6 +358,7 @@ vk::DescriptorSet PipelineBase::createRawDescriptorSet(uint32_t id)
 {
     SAIGA_ASSERT(isInitialized());
     SAIGA_ASSERT(id >= 0 && id < descriptorSetLayouts.size());
+    rawSets[id] = true;
     return descriptorSetLayouts[id].createRawDescriptorSet();
 }
 
@@ -382,6 +404,7 @@ void PipelineBase::addDescriptorSetLayout(const DescriptorSetLayout& layout, uin
     {
         descriptorSetLayouts.resize(id + 1);
         givenSets.resize(id + 1, false);
+        rawSets.resize(id + 1, false);
     }
     SAIGA_ASSERT(id >= 0 && id < descriptorSetLayouts.size());
 

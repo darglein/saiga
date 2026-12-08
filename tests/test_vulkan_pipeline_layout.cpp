@@ -394,3 +394,35 @@ TEST_F(VulkanPipelineLayout, ReloadThatDoesNotFitKeepsPipeline)
 
     std::filesystem::remove_all(dir);
 }
+
+// A raw descriptor set can't follow a layout change: a reload that would change its set keeps the previous pipeline.
+TEST_F(VulkanPipelineLayout, ReloadKeepsLayoutOfRawSets)
+{
+    const auto dir = std::filesystem::temp_directory_path() / "saiga_test_vulkan_pipeline_layout_raw";
+    std::filesystem::create_directories(dir);
+    std::ofstream(dir / "raw_test.frag") << fragmentShader;
+    std::ofstream(dir / "raw_test.vert") << vertexShader;
+    SearchPathes::shader.addSearchPath(dir.string());
+
+    Vulkan::RenderTarget target;
+    target.create(base(), 4, 4);
+    Vulkan::Pipeline pipeline;
+    pipeline.init(base());
+    ASSERT_TRUE(pipeline.shaderPipeline.load(base().device, {"raw_test.vert", "raw_test.frag"}));
+    pipeline.create(target.renderingFormats(), Info());
+    vk::DescriptorSet raw = pipeline.createRawDescriptorSet();
+    EXPECT_TRUE(raw);
+    const auto generation = pipeline.descriptorSetLayout(0).generation();
+
+    std::string withDetail = fragmentShader;
+    withDetail.replace(withDetail.find("layout(push_constant)"), 0,
+                       "layout(set = 0, binding = 2) uniform sampler2D detail;\n");
+    withDetail.replace(withDetail.find("color = "), std::string("color = ").size(),
+                       "color = texture(detail, vec2(0.5)) * ");
+    std::ofstream(dir / "raw_test.frag") << withDetail;
+    pipeline.reload();
+    EXPECT_EQ(pipeline.descriptorSetLayout(0).getBindings().size(), 2u);
+    EXPECT_EQ(pipeline.descriptorSetLayout(0).generation(), generation);
+
+    std::filesystem::remove_all(dir);
+}

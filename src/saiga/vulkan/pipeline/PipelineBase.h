@@ -130,6 +130,8 @@ class SAIGA_VULKAN_API PipelineBase
     bool layoutFromShaders = false;
     // The sets given with addDescriptorSetLayout (kept, only checked)
     std::vector<bool> givenSets;
+    // The sets of which raw descriptor sets were created (their layout must not change on a reload)
+    std::vector<bool> rawSets;
     bool givenPushConstants = false;
     ShaderReflection shaderReflection;
 
