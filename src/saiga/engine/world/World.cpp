@@ -248,6 +248,14 @@ World::World(const WorldSetup& setup)
     createStateEntities();
     // The game's meshes and materials by name (S19b); a sink set later receives them
     if (setup.renderAssets) setup.renderAssets(*this);
+    // S28a (P15): the collision assets and setup statics, validated (fatal in every build)
+    {
+        validatePhysicsConfig(config.physics);
+        auto assets = std::make_shared<CollisionAssetList>();
+        if (setup.collisionAssets) setup.collisionAssets(*assets, *this);
+        assets->validate(spaceCount());
+        collisionAssetList = std::move(assets);
+    }
     // Phase B of the content generation (S23a): the prefab entities against the classes, components and meshes
     const std::string contentError = GenerationPipeline::validateEntities(*this, pipeline->plans());
     if (!contentError.empty()) SAIGA_EXIT_ERROR("content generation: " + contentError);

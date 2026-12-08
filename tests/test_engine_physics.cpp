@@ -6,8 +6,10 @@
 
 // The physics core (docs/engine_design.md §11; S28a): the Jolt runtime and the lint.
 
+#include "saiga/engine/physics/CollisionAssets.h"
 #include "saiga/engine/physics/CpuCheck.h"
 #include "saiga/engine/physics/PhysicsWorld.h"
+#include "saiga/engine/world/World.h"
 #include "saiga/saiga_buildconfig.h"
 
 #include "gtest/gtest.h"
@@ -90,4 +92,75 @@ TEST(PhysicsLint, JoltOnlyInPhysics)
     for (const auto& v : violations) list += "  " + v + "\n";
     EXPECT_TRUE(violations.empty()) << "Jolt or physics/internal/ included outside src/saiga/engine/physics/:\n"
                                     << list;
+}
+
+namespace
+{
+CollisionMeshData boxAsset(int32_t half)
+{
+    CollisionMeshData d;
+    CollisionPart p;
+    p.kind    = CollisionPart::Kind::Box;
+    p.extents = {half, half, half};
+    d.parts.push_back(p);
+    return d;
+}
+
+WorldSetup assetSetup(void (*assets)(CollisionAssetList&, const World&))
+{
+    WorldSetup s;
+    s.collisionAssets = assets;
+    return s;
+}
+}  // namespace
+
+// S28 P15: the collision assets are validated at the World's construction, fatal in every build, naming the asset
+TEST(PhysicsAssets, CollisionAssetValidation)
+{
+    {
+        World ok(assetSetup(
+            [](CollisionAssetList& l, const World&)
+            {
+                l.add("crate", boxAsset(512));
+                l.addStatic(0, "crate", Vec3(1, 2, 3), Quat::Identity());
+            }));
+        ASSERT_NE(ok.collisionAssets().find("crate"), nullptr);
+        EXPECT_EQ(ok.collisionAssets().statics().size(), 1u);
+        EXPECT_EQ(ok.collisionAssets().index("missing"), -1);
+    }
+    EXPECT_DEATH(World w(assetSetup(
+                     [](CollisionAssetList& l, const World&)
+                     {
+                         l.add("crate", boxAsset(512));
+                         l.add("crate", boxAsset(256));
+                     })),
+                 "'crate' is added twice");
+    EXPECT_DEATH(World w(assetSetup([](CollisionAssetList& l, const World&) { l.add("", boxAsset(512)); })),
+                 "empty name");
+    EXPECT_DEATH(World w(assetSetup([](CollisionAssetList& l, const World&) { l.add("flat", boxAsset(0)); })),
+                 "asset 'flat': part 0: the box half extents must be positive");
+    EXPECT_DEATH(World w(assetSetup([](CollisionAssetList& l, const World&) { l.add("none", CollisionMeshData()); })),
+                 "asset 'none': no parts");
+    EXPECT_DEATH(World w(assetSetup(
+                     [](CollisionAssetList& l, const World&)
+                     {
+                         CollisionMeshData d;
+                         CollisionPart p;
+                         p.kind     = CollisionPart::Kind::TriangleMesh;
+                         p.vertices = {{0, 0, 0}, {1024, 0, 0}, {0, 0, 1024}};
+                         p.indices  = {0, 1, 3};
+                         d.parts.push_back(p);
+                         l.add("mesh", d);
+                     })),
+                 "an index beyond the vertices");
+    EXPECT_DEATH(World w(assetSetup([](CollisionAssetList& l, const World&)
+                                    { l.addStatic(0, "track", Vec3::Zero(), Quat::Identity()); })),
+                 "'track'\\): an unknown asset");
+    EXPECT_DEATH(World w(assetSetup(
+                     [](CollisionAssetList& l, const World&)
+                     {
+                         l.add("crate", boxAsset(512));
+                         l.addStatic(3, "crate", Vec3::Zero(), Quat::Identity());
+                     })),
+                 "an unknown space 3");
 }

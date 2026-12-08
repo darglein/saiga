@@ -37,6 +37,8 @@ enum class EngineComponent : uint8_t
     LightSource,        // S36b
     StreamingAnchor,    // S24
     IslandState,        // S24
+    Collider,           // S28a
+    RigidBody,          // S28a
     Count
 };
 

@@ -32,6 +32,8 @@
 #include "saiga/engine/net/NetOwner.h"
 #include "saiga/engine/net/NetSchema.h"
 #include "saiga/engine/net/Transport.h"
+#include "saiga/engine/physics/CollisionAssets.h"
+#include "saiga/engine/physics/PhysicsConfig.h"
 #include "saiga/engine/save/LoadResult.h"
 #include "saiga/engine/save/MigrationList.h"
 #include "saiga/engine/save/SaveTypes.h"
@@ -109,6 +111,8 @@ struct WorldConfig
     bool hardIslandLimit     = false;
     // The host's chunk sync limits (S26)
     NetworkConfig network;
+    // S28a: the physics (capacities, gravity, the collider parameters; §11)
+    PhysicsConfig physics;
 };
 
 struct WorldSetup
@@ -165,6 +169,11 @@ struct WorldSetup
     // the end of the World's construction; build each MeshLods once per process (a static cache of shared_ptr<const
     // MeshLods>), so the many scenario worlds share them
     void (*renderAssets)(World&) = nullptr;
+    // S28a (§7.9, §11, P15): the collision assets by name (Collider::mesh; a tier-1 or static-part mesh name with an
+    // asset of the same name collides) and the setup statics (addStatic: a level, a track in every World of the setup,
+    // never saved), called once at the end of the World's construction after renderAssets (a game builds its assets
+    // from its context or data files); validated there (fatal in every build)
+    void (*collisionAssets)(CollisionAssetList& list, const World& world) = nullptr;
 
     // Constant configuration that is not a data file (a level, a track, a height field; §7.9, S13b): built once per
     // process before the worlds, shared by every world of this setup (scenario runs too), read in configure() and in
@@ -978,6 +987,11 @@ class SAIGA_ENGINE_API World
     }
     const MigrationList& migrations() const { return migrationList; }
 
+    // ---- physics (§11; S28a) --------------------------------------------------------------------------------------
+
+    // The collision assets of WorldSetup::collisionAssets (constant after the construction)
+    const CollisionAssetList& collisionAssets() const { return *collisionAssetList; }
+
     // ---- engine-internal -----------------------------------------------------------------------------------------
 
     // S26c: the escape hatches below (non-const) are exclusive-only: a fatal error inside a declared system. The const
@@ -1528,6 +1542,8 @@ class SAIGA_ENGINE_API World
     NetSchema schemaOfNet;
     uint64_t schemaHashOfNet = 0;
     EnvironmentSetup envSetup;
+    // S28a: the collision assets (WorldSetup::collisionAssets)
+    std::shared_ptr<const CollisionAssetList> collisionAssetList;
     double accumulator    = 0;
     double scale          = 1;
     bool paused           = false;
