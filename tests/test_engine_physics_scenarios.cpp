@@ -63,7 +63,7 @@ WorldSetup streamingScenarioSetup()
 WorldSetup scenarioSetup(const std::string& name)
 {
     if (name == "slides_across_chunk_border") return hookScenarioSetup(flatHook);
-    if (name == "stack_settles" || name == "impulse_from_action") return flatPhysicsSetup();
+    if (name == "stack_settles" || name == "impulse_from_action" || name == "vehicle_drives") return flatPhysicsSetup();
     if (name == "body_waits_for_colliders") return streamingScenarioSetup();
     return hookScenarioSetup(periodic4096Hook);
 }
@@ -203,6 +203,39 @@ void registerPhysicsScenarios(ScenarioList& list)
               const Vec3 p   = w.world().read<Transform>(b).position();
               const double h = w.terrainHeight(p.x(), p.z());
               w.check(p.y() > h && p.y() < h + 1.5, "the body is on the terrain of the new area");
+          });
+    // S28b: the engine test vehicle (WheeledVehicle on Jolt's VehicleConstraint, on the floor plane) accelerates along
+    // -z, steers right (towards +x) and stops with the brake; its input is written on the host between steps
+    s.add("vehicle_drives",
+          [](ScenarioWorld& w)
+          {
+              const Entity car = spawnVehicle(w.world(), Vec3(100, kVehicleDropHeight, 100));
+              auto input       = [&](double forward, double right, double brake)
+              {
+                  WheeledVehicle& v = w.world().get<WheeledVehicle>(car);
+                  v.forward         = forward;
+                  v.right           = right;
+                  v.brake           = brake;
+              };
+              auto speed = [&]() { return w.world().read<RigidBody>(car).linearVelocity.norm(); };
+              w.step(20);
+              input(1, 0, 0);
+              w.step(90);
+              const Vec3 p1 = w.world().read<Transform>(car).position();
+              w.check(speed() > 4, "accelerates: " + std::to_string(speed()) + " m/s");
+              w.check(p1.z() < 97 && std::abs(p1.x() - 100) < 0.5,
+                      "straight ahead along -z (x " + std::to_string(p1.x()) + ", z " + std::to_string(p1.z()) + ")");
+              input(0.5, 1, 0);
+              w.step(50);
+              const Vec3 p2 = w.world().read<Transform>(car).position();
+              w.check(p2.x() > p1.x() + 1, "steers right (x " + std::to_string(p2.x()) + ")");
+              input(0, 0, 1);
+              w.step(80);
+              w.check(speed() < 0.3, "stops: " + std::to_string(speed()) + " m/s");
+              const WheeledVehicle& v = w.world().read<WheeledVehicle>(car);
+              bool contact            = true;
+              for (const VehicleWheel& wheel : v.wheels) contact = contact && wheel.contact;
+              w.check(contact, "on its four wheels");
           });
     // Risk 4: a box sliding across a chunk border (two height-field bodies, flat terrain) loses little more speed there
     // than inside a chunk. Measured (S28a): over 12 m across x = 2048 the loss is 4.14 m/s, inside chunk 7 3.24 m/s

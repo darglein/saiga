@@ -8,12 +8,16 @@
 // gather and every read of an edited sample uses the height source): the game_world terraform schedule of 600 edits
 // with a cheap integer hook and with the prototype hook (the worst case): the kernel alone, applyTerrainEdit with its
 // hook reads, terrainSample of edited samples, the message encode + client decode / apply; hash() with 50 edited
-// chunks, save / load and a late join of 50 full-chunk edited chunks at 1 m, one grass mask from merged heights, and
-// the patch step on a recording sink with resident tiles. Prints milliseconds; asserts only correctness.
+// chunks, save / load and a late join of 50 full-chunk edited chunks at 1 m, one grass mask from merged heights, the
+// patch step on a recording sink with resident tiles and (S28b) the schedule with the chunk colliders patched. Prints
+// milliseconds; asserts only correctness.
 
+#include "saiga/engine/components/Collider.h"
+#include "saiga/engine/components/RigidBody.h"
 #include "saiga/engine/core/Log.h"
 #include "saiga/engine/net/LoopbackTransport.h"
 #include "saiga/engine/net/Replication.h"
+#include "saiga/engine/physics/PhysicsWorld.h"
 #include "saiga/engine/sync/RecordingRenderSink.h"
 #include "saiga/engine/terrain/BrushKernel.h"
 #include "saiga/engine/terrain/TerrainEdit.h"
@@ -344,4 +348,83 @@ TEST(TerrainEditBenchmark, GrassMaskAndPatchStep)
     const Stat p = stat(patched);
     std::cout << "  patched samples per frame: median " << p.median << ", p95 " << p.p95 << std::endl;
     w.setRenderSink(nullptr);
+}
+
+// S28b (§17.7, §17.10; user decision 1 of the S28 plan: the acceptance of the terraforming benchmark with collider
+// patches): the schedule of 600 edits with the prototype hook (the worst case) with the 3 x 3 chunks around the four
+// corners colliding (a kinematic marker body on every corner: the collision sets' centres build them synchronously in
+// the first phase 5), against the same schedule without bodies (no colliders). applyTerrainEdit includes the
+// synchronous collider patches (World::onTerrainChanged): the target is terrain_edit_ms p95 <= 1 ms with them and no
+// rebuild. Non-gating on the time; asserts the patches, no rebuilds and that the colliders follow the edits.
+TEST(TerrainEditBenchmark, ColliderPatches)
+{
+    std::array<double, 4> targets{};
+    Stat with, without;
+    uint64_t patches = 0, rebuilds = 0, samples = 0;
+    for (int colliders = 1; colliders >= 0; --colliders)
+    {
+        World w(setupWith(Vulkan::prototypeHeight));
+        for (int c = 0; c < 4; ++c) targets[size_t(c)] = w.terrainHeight(0, 3840 + 256 * (c % 2), 3840 + 256 * (c / 2));
+        if (colliders)
+        {
+            for (int c = 0; c < 4; ++c)
+            {
+                const Entity e = w.createIn(0);
+                w.get<Transform>(e).teleport(Vec3(3840 + 256 * (c % 2), targets[size_t(c)] + 40, 3840 + 256 * (c / 2)),
+                                             Quat::Identity());
+                Collider col;
+                col.halfExtents = Vec3(0.5, 0.5, 0.5);
+                w.add<Collider>(e, col);
+                RigidBody rb;
+                rb.type = MotionType::Kinematic;
+                w.add<RigidBody>(e, rb);
+            }
+            w.step();
+            for (int32_t z = 14; z <= 16; ++z)
+                for (int32_t x = 14; x <= 16; ++x)
+                {
+                    ChunkId chunk;
+                    chunk.x = x;
+                    chunk.z = z;
+                    ASSERT_TRUE(w.physics().colliderBuilt(chunk)) << x << " " << z;
+                }
+        }
+        const PhysicsStats before = w.physics().stats();
+        std::vector<double> apply;
+        for (int e = 0; e < 600; ++e)
+        {
+            const auto t0 = Clock::now();
+            applyTerrainEdit(w, 0, scheduleBrush(e, targets));
+            apply.push_back(ms(t0, Clock::now()));
+        }
+        (colliders ? with : without) = stat(apply);
+        if (colliders)
+        {
+            const PhysicsStats& after = w.physics().stats();
+            patches                   = after.patches - before.patches;
+            rebuilds                  = after.rebuilds - before.rebuilds;
+            samples                   = after.patchSamples - before.patchSamples;
+            // The colliders follow the edits: a ray down at every corner hits the edited terrain
+            for (int c = 0; c < 4; ++c)
+            {
+                const double x = 3840 + 256 * (c % 2) + 0.3, z = 3840 + 256 * (c / 2) + 0.7;
+                RayHit hit;
+                ASSERT_TRUE(w.physics().raycast(0, Vec3(x, targets[size_t(c)] + 30, z),
+                                                Vec3(x, targets[size_t(c)] - 60, z), hit));
+                EXPECT_EQ(hit.kind, HitKind::Terrain);
+                EXPECT_NEAR(hit.point.y(), w.terrainHeight(0, x, z), 0.01);
+            }
+        }
+    }
+    std::cout
+        << "the schedule with collider patches (prototype hook, 1 m, 600 edits, 3 x 3 colliding chunks per corner):"
+        << std::endl;
+    print("terrain_edit_ms with the patches", with);
+    print("terrain_edit_ms without colliders", without);
+    std::cout << "  collider_patches " << patches << " (" << double(patches) / 600.0 << " per edit), collider_rebuilds "
+              << rebuilds << ", collider_patch_samples " << samples << " (" << double(samples) / 600.0 << " per edit)"
+              << std::endl;
+    std::cout << "  patch time per edit (median difference): " << with.median - without.median << " ms" << std::endl;
+    EXPECT_GE(patches, 600u);
+    EXPECT_EQ(rebuilds, 0u);
 }

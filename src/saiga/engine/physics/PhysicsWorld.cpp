@@ -50,6 +50,8 @@ PhysicsWorld::Impl::~Impl()
     // (CodeRabbit)
     w.structuralLog().removeConsumer(consumer);
     w.removeStepStartHook(stepStartHook);
+    // The vehicle constraints before their bodies (S28b)
+    while (!vehicles.empty()) removeVehicle(vehicles.begin()->first);
     // The bodies before their systems (the systems own the body manager)
     for (auto& s : spaces)
     {

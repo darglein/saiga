@@ -39,6 +39,7 @@ enum class EngineComponent : uint8_t
     IslandState,        // S24
     Collider,           // S28a
     RigidBody,          // S28a
+    WheeledVehicle,     // S28b
     Count
 };
 

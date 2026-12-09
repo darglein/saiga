@@ -354,6 +354,26 @@ TEST(PhysicsBodies, RigidBodyFieldChangesApplied)
     EXPECT_LT(w.read<RigidBody>(e).linearVelocity.x(), 0.2);
 }
 
+// Jolt takes the mass as float: a mass that is positive as double but 0 or infinite as float gives no body and is not
+// applied to an existing one (CodeRabbit: a mass of 1e-46 became 0 and hit Jolt's positive-mass assert)
+TEST(PhysicsBodies, MassValidAsFloat)
+{
+    World w(flatPhysicsSetup());
+    const Entity tiny           = spawnBox(w, Vec3(10, 5, 10));
+    const Entity huge           = spawnBox(w, Vec3(20, 5, 10));
+    const Entity ok             = spawnBox(w, Vec3(30, 5, 10));
+    w.get<RigidBody>(tiny).mass = 1e-46;
+    w.get<RigidBody>(huge).mass = 1e300;
+    w.step();
+    EXPECT_FALSE(w.physics().hasBody(tiny));
+    EXPECT_FALSE(w.physics().hasBody(huge));
+    ASSERT_TRUE(w.physics().hasBody(ok));
+    w.get<RigidBody>(ok).mass = 1e-46;
+    w.step(10);
+    EXPECT_TRUE(w.physics().hasBody(ok));
+    EXPECT_LT(positionOf(w, ok).y(), 5.0);  // still simulated with its old mass
+}
+
 // Bodies of entities outside the simulation are static (frozen) and keep their velocity in RigidBody; they resume with
 // it when they are simulated again
 TEST(PhysicsBodies, FrozenWhenNotSimulated)

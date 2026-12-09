@@ -26,6 +26,7 @@
 #include "saiga/engine/components/SpaceLink.h"
 #include "saiga/engine/components/StreamingAnchor.h"
 #include "saiga/engine/components/Weather.h"
+#include "saiga/engine/components/WheeledVehicle.h"
 #include "saiga/engine/components/WorldTime.h"
 #include "saiga/engine/ecs/Registry.h"
 #include "saiga/engine/gameplay/Behaviour.h"
@@ -83,6 +84,7 @@ void registerEngineComponents(Registry& registry, const WorldSetup& setup)
     // motion state is the host's until S29 (clients create no bodies, P7)
     registry.registerComponent<Collider>(Replicate::HostReliable);
     registry.registerComponent<RigidBody>(Replicate::Never);
+    registry.registerComponent<WheeledVehicle>(Replicate::Never);
 }
 
 }  // namespace Engine

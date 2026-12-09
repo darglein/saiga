@@ -43,6 +43,22 @@ class Track
     // touch the asphalt that is drawn.
     double surfaceOffset(const Vec3& p, double& hint) const;
 
+    // The drawn and colliding surface (S28b: one builder for RacingRender and the collision asset "racing/track"): the
+    // asphalt in 3 m wide strips of 2 m (it follows the terrain across the track) lift above the terrain, the curbs
+    // sloping from lift down to the terrain; quads (a, b, c, d) split into (a, b, c), (a, c, d), facing up
+    struct SurfaceMesh
+    {
+        enum Kind : uint8_t
+        {
+            Asphalt,
+            CurbRed,
+            CurbWhite
+        };
+        std::vector<Vec3> vertices;  // three per triangle
+        std::vector<uint8_t> kinds;  // per triangle
+    };
+    SurfaceMesh surfaceMesh(const GroundHeight& terrain) const;
+
     struct Checkpoint
     {
         Vec3 center, tangent;

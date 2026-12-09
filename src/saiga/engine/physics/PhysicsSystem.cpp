@@ -64,7 +64,11 @@ void PhysicsWorld::step(double dt)
         m.retryIncomplete();
         m.createMarked();
         m.updateCollisionSets();
-        if (host) m.syncBodies(dt);
+        if (host)
+        {
+            m.syncBodies(dt);
+            m.syncVehicles();
+        }
     }
     if (host && !m.bodies.empty())
     {
@@ -99,6 +103,7 @@ void PhysicsWorld::step(double dt)
     {
         Profiler::Timer timer(p, m.scopeWriteback);
         m.writeBack();
+        m.writeVehicles();
         m.updateChildren();
         m.processContacts();
     }

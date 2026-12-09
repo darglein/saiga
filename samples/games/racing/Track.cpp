@@ -8,6 +8,7 @@
 
 #include "games/racing/Track.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -124,6 +125,44 @@ double Track::surfaceOffset(const Vec3& p, double& hint) const
     if (d <= h) return lift;
     if (d >= h + curbWidth) return 0;
     return lift * (1 - (d - h) / curbWidth);
+}
+
+Track::SurfaceMesh Track::surfaceMesh(const GroundHeight& terrain) const
+{
+    SurfaceMesh m;
+    const double half = width * 0.5;
+    const int n       = int(length() / 2.0);
+    // A point of the surface: lifted asphalt, the curbs' outer edges on the terrain (as surfaceOffset)
+    auto edge = [&](double s, double offset, double up)
+    {
+        const Vec3 c = position(s), t = tangent(s);
+        const Vec3 r(-t(2), 0, t(0));
+        Vec3 p = c + r * offset;
+        p(1)   = terrain(p(0), p(2)) + up;
+        return p;
+    };
+    auto quad = [&](const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& d, SurfaceMesh::Kind kind)
+    {
+        for (const Vec3& v : {a, b, c, a, c, d}) m.vertices.push_back(v);
+        m.kinds.push_back(kind);
+        m.kinds.push_back(kind);
+    };
+    const int strips = std::max(1, int(std::ceil(width / 3.0)));
+    for (int i = 0; i < n; ++i)
+    {
+        const double s0 = length() * i / n, s1 = length() * (i + 1) / n;
+        for (int k = 0; k < strips; ++k)
+        {
+            const double a = -half + width * k / strips, b = -half + width * (k + 1) / strips;
+            quad(edge(s0, a, lift), edge(s0, b, lift), edge(s1, b, lift), edge(s1, a, lift), SurfaceMesh::Asphalt);
+        }
+        const SurfaceMesh::Kind curb = (i / 2) % 2 ? SurfaceMesh::CurbRed : SurfaceMesh::CurbWhite;
+        quad(edge(s0, -half - curbWidth, 0), edge(s0, -half, lift), edge(s1, -half, lift),
+             edge(s1, -half - curbWidth, 0), curb);
+        quad(edge(s0, half, lift), edge(s0, half + curbWidth, 0), edge(s1, half + curbWidth, 0), edge(s1, half, lift),
+             curb);
+    }
+    return m;
 }
 
 double Track::closest(const Vec3& p, double hint) const

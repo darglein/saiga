@@ -23,10 +23,10 @@ namespace Game
 /**
  * The render side of the racing demo (GameRenderHooks): the world prototype on the context's height field (no grass: it
  * would grow through the track), the track with its cones and banner (constant level geometry, one instance set), the
- * wheels of every car (cosmetic dynamic instances at the car's interpolated pose; their compression, spin and steering
- * between the last two steps, read as late as the body on a co-op client, S16b), the chase camera, the GUI. The car
- * bodies are entities with RenderInstance (drawn by the engine's extract, S19b). Follows the local player's car (its
- * driver's Driver.vehicle), or the first car (--demo).
+ * wheels of every car (cosmetic dynamic instances at the car's interpolated pose; their applied centres, spin and
+ * steering between the last two steps, read as late as the body on a co-op client, S16b), the chase camera, the GUI.
+ * The car bodies are entities with RenderInstance (drawn by the engine's extract, S19b). Follows the local player's car
+ * (its driver's Driver.vehicle), or the first car (--demo).
  */
 class RacingRender
 {
@@ -43,8 +43,9 @@ class RacingRender
    private:
     struct Wheels
     {
-        std::array<double, 4> compression = {}, spin = {};
-        double steer = 0;
+        std::array<Vec3, 4> center = {Vec3::Zero(), Vec3::Zero(), Vec3::Zero(), Vec3::Zero()};
+        std::array<double, 4> spin = {};
+        double steer               = 0;
     };
     Entity focus();
     MeshData levelMesh() const;

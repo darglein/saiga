@@ -11,11 +11,15 @@
 // frame's step (brush b after steps with step % 8 == b), timed per World::editTerrain call; the host state list's new
 // entry is encoded with the phase-8 encoder (timed separately, nothing sent). Collects the per-frame terrain numbers
 // and checks the assertions (4 chunks per Add/Subtract edit, chunks_edited >= 1200, no hook reads, no tile sends or
-// pending requests in the measured frames, the level-0 tiles of the brush areas resident).
+// pending requests in the measured frames, the level-0 tiles of the brush areas resident). S28b: four kinematic marker
+// bodies above the corners are collision-set centres, so the 3 x 3 chunks around every corner have colliders before
+// the measured frames and every edit patches them inside the timed editTerrain (collider_patches, collider_rebuilds:
+// asserted 0, collider_patch_samples).
 
 #pragma once
 
 #include "saiga/core/util/json11.hpp"
+#include "saiga/engine/physics/PhysicsTypes.h"
 #include "saiga/engine/world/World.h"
 
 #include <array>
@@ -34,6 +38,8 @@ class TerraformBenchmark
 
     // The flatten targets: terrainHeight of the corners at the start
     explicit TerraformBenchmark(const Engine::World& world);
+    // S28b: the marker bodies (kinematic boxes 40 m above the corners; between steps, before the warm-up frames)
+    void placeMarkers(Engine::World& world);
     // The first measured frame (before its edit): the level-0 tiles of chunks (14..16)^2 are resident
     void begin(const Engine::World& world);
     // The edit of this measured frame (after its step, before its updateView)
@@ -57,8 +63,10 @@ class TerraformBenchmark
     std::vector<double> editMs, encodeMs, visualMs, patched, uploads;
     std::array<uint64_t, 4> noops{};
     std::array<uint64_t, 4> chunksPerOp{}, editsPerOp{};
+    uint64_t colliderPatches = 0, colliderRebuilds = 0, colliderSamples = 0;
     uint64_t chunks = 0, samples = 0, encodedBytes = 0, hookStart = 0, hookEnd = 0, masksStart = 0, masksEnd = 0;
     size_t storeBytes = 0;
+    Engine::PhysicsStats physicsStart;
     std::vector<uint8_t> scratch;
     std::vector<std::string> errors;
     void fail(const std::string& what);

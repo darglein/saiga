@@ -15,7 +15,7 @@
 #include "games/racing/DriverModel.h"
 #include "games/racing/LapState.h"
 #include "games/racing/Track.h"
-#include "games/racing/Vehicle.h"
+#include "games/racing/VehicleParameters.h"
 
 #include <memory>
 
@@ -28,13 +28,15 @@ class ScenarioList;
 namespace Game
 {
 /**
- * The simulation of the racing tech demo (docs/engine_design.md §18.4, S13b) in a World: the car's state in components
- * (VehicleState, LapState, its pose in Transform), the vehicle model and the lap timing as systems (vehicleSystem,
- * lapTimerSystem), the decisions as game objects (Car: back to the track when stuck on the roof or on the respawn
- * action; RaceDriver: the demo's AI). The terrain and the track are the context. S16b: the cars are host-owned; a
- * player is a driver entity (VehicleControls, Driver) that the car's VehicleSeat names (games/common/Driving.h); the AI
- * car is its own driver. Replication: VehicleControls OwnerAuthoritative (the driver's owner), VehicleState and
- * LapState Host, DriverState Never (the AI on the host).
+ * The simulation of the racing tech demo (docs/engine_design.md §18.4, S13b) in a World: the car is a body on Jolt's
+ * vehicle constraint (S28b: Collider, RigidBody, WheeledVehicle from VehicleParameters) driving on the track's
+ * collision mesh (a setup static) and the terrain's height field; its state in components (VehicleState, LapState, its
+ * pose in Transform), the controls, the visual copy and the lap timing as systems (vehicleSystem in phase 4,
+ * vehicleVisualSystem and lapTimerSystem in phase 5 after the physics), the decisions as game objects (Car: back to the
+ * track when stuck on the roof or on the respawn action; RaceDriver: the demo's AI). The terrain and the track are the
+ * context. S16b: the cars are host-owned; a player is a driver entity (VehicleControls, Driver) that the car's
+ * VehicleSeat names (games/common/Driving.h); the AI car is its own driver. Replication: VehicleControls
+ * OwnerAuthoritative (the driver's owner), VehicleState and LapState Host, DriverState Never (the AI on the host).
  */
 
 struct RacingContext
@@ -49,31 +51,41 @@ struct RacingContext
     int baseSpacing = 1;
     Track track;
     double terrain(double x, double z) const { return Vulkan::prototypeSurfaceHeight(seed, baseSpacing, x, z); }
-    // The car's ground: the lifted asphalt on the track, the terrain elsewhere (hint: as Track::surfaceOffset)
-    double carGround(double x, double z, double& hint) const
+    // The drivable surface: the lifted asphalt on the track (Track::surfaceOffset), the terrain elsewhere
+    double surface(double x, double z) const
     {
+        double hint = -1;
         return terrain(x, z) + track.surfaceOffset(Vec3(x, 0, z), hint);
     }
+    // The track's collision asset "racing/track" (from Track::surfaceMesh, vertices in 1/1024 m relative to
+    // trackOrigin) and its placement (a setup static, S28a P15)
+    static constexpr const char* kTrackAsset = "racing/track";
+    Vec3 trackOrigin() const;
     // Places the trees and the track (on gentle land with few trees in the prototype's 8 km area; the time is printed)
     static std::shared_ptr<const RacingContext> create(uint64_t seed = 1);
 };
 
-// The car's state besides its pose (R-STATE-1)
+// The car's state besides its pose and its body (R-STATE-1; S28b: the engine's RigidBody and WheeledVehicle hold the
+// physics, Replicate::Never): what the drivers and the clients' renderers read, copied from the body and the wheels
+// after the physics step by vehicleVisualSystem (host; Replicate::Host)
 struct VehicleState
 {
     static constexpr const char* name       = "VehicleState";
     static constexpr Engine::ComponentId id = Engine::ComponentId(RacingComponent::VehicleState);
-    static constexpr uint32_t version       = 1;
+    static constexpr uint32_t version       = 2;  // S28b: on Jolt (v1: the transitional model's state)
     Engine::DataRef<VehicleParameters> model{"default"};
-    Vec3 velocity                     = Vec3::Zero();
-    Vec3 angularVelocity              = Vec3::Zero();
-    std::array<double, 4> compression = {};
-    std::array<bool, 4> contact       = {};
-    std::array<double, 4> spin        = {};
-    double steerAngle                 = 0;
-    double surfaceHint                = -1;            // the arc length near the car (speeds up the track queries)
-    double upsideDown                 = 0;             // seconds on the roof
-    Vec3 previousPosition             = Vec3::Zero();  // before the last step (the lap timer's gate crossing)
+    Vec3 velocity        = Vec3::Zero();
+    Vec3 angularVelocity = Vec3::Zero();
+    // The wheels as applied to the physics (CodeRabbit: a reload_data without a respawn changes the model, not the
+    // car's WheeledVehicle, so the drawn wheels follow these, not the model): their centres in the car's frame (the
+    // mount at the suspension's length below it) and their radius
+    std::array<Vec3, 4> wheelCenter = {Vec3::Zero(), Vec3::Zero(), Vec3::Zero(), Vec3::Zero()};
+    double wheelRadius              = 0;
+    std::array<bool, 4> contact     = {};
+    std::array<double, 4> spin      = {};            // the wheels' accumulated rotation (rad, rolling forward positive)
+    double steerAngle               = 0;             // the front wheels' steering (rad, positive: right)
+    double upsideDown               = 0;             // seconds on the roof
+    Vec3 previousPosition           = Vec3::Zero();  // before the step's physics (the lap timer's gate crossing)
 
     template <class V>
     void visit(V& v)
@@ -81,15 +93,27 @@ struct VehicleState
         v("model", model);
         v("velocity", velocity);
         v("angularVelocity", angularVelocity);
-        v("compression", compression);
+        v("wheelCenter", wheelCenter);
+        v("wheelRadius", wheelRadius);
         v("contact", contact);
         v("spin", spin);
         v("steerAngle", steerAngle);
-        v("surfaceHint", surfaceHint);
         v("upsideDown", upsideDown);
         v("previousPosition", previousPosition);
     }
 };
+
+// What the AI driver and the GUI read of a car (its pose and VehicleState: available on clients too)
+struct CarView
+{
+    Vec3 position      = Vec3::Zero();
+    Quat orientation   = Quat::Identity();
+    Vec3 velocity      = Vec3::Zero();
+    int wheelsOnGround = 0;
+    Vec3 forward() const { return forwardOf(orientation); }
+    double forwardSpeed() const { return velocity.dot(forward()); }
+};
+CarView carView(const World& w, Entity e);
 
 // The AI driver's progress on the track
 struct DriverState
@@ -115,9 +139,6 @@ enum class RacingAction : uint32_t
     Respawn = 1,
 };
 
-// The vehicle model of an entity's components (pose from Transform)
-Vehicle vehicleOf(const World& w, Entity e);
-
 class CarBase : public Engine::GameObject
 {
    public:
@@ -132,7 +153,7 @@ class CarBase : public Engine::GameObject
 
    protected:
     // Standing at arc length s of the track, heading along it (offset by the slot of VehicleSeat: a grid behind the
-    // line, alternating sides)
+    // line, alternating sides), at rest; the body's components made anew from the vehicle parameters
     void placeOnTrack(double s);
 };
 
