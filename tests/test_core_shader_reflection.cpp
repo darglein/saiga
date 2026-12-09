@@ -162,6 +162,46 @@ TEST(ShaderReflection, Resources)
     EXPECT_EQ(r.resource(0, 4), nullptr);
 }
 
+TEST(ShaderReflection, ImageTypes)
+{
+    auto r           = Reflect(R"(#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+layout(local_size_x = 1) in;
+layout(set = 0, binding = 0) uniform sampler2D color;
+layout(set = 0, binding = 1) uniform isampler2DArray layers;
+layout(set = 0, binding = 2) uniform usampler3D volume;
+layout(set = 0, binding = 3) uniform samplerCube sky;
+layout(set = 0, binding = 4) uniform sampler2DShadow shadow;
+layout(set = 0, binding = 5, rgba32f) uniform writeonly image2D target;
+layout(set = 0, binding = 6) uniform texture2DMS samples;
+void main()
+{
+    imageStore(target, ivec2(0), texture(color, vec2(0)) + vec4(texture(layers, vec3(0)).x) +
+               vec4(texture(volume, vec3(0)).x) + texture(sky, vec3(1)) + vec4(texture(shadow, vec3(0))) +
+               vec4(textureSize(samples).x));
+}
+)",
+                               GLSLStage::Compute);
+    auto expectImage = [&](const std::string& name, ShaderImageDim dim, bool arrayed, ShaderScalarType sampled)
+    {
+        const ShaderImage& image = Res(r, name).image;
+        EXPECT_EQ(image.dim, dim) << name;
+        EXPECT_EQ(image.arrayed, arrayed) << name;
+        EXPECT_EQ(image.sampledType, sampled) << name;
+    };
+    expectImage("color", ShaderImageDim::Dim2D, false, ShaderScalarType::Float);
+    expectImage("layers", ShaderImageDim::Dim2D, true, ShaderScalarType::Int);
+    expectImage("volume", ShaderImageDim::Dim3D, false, ShaderScalarType::UInt);
+    expectImage("sky", ShaderImageDim::Cube, false, ShaderScalarType::Float);
+    expectImage("shadow", ShaderImageDim::Dim2D, false, ShaderScalarType::Float);
+    EXPECT_TRUE(Res(r, "shadow").image.depth);
+    EXPECT_FALSE(Res(r, "color").image.depth);
+    EXPECT_EQ(Res(r, "target").kind, ShaderResourceKind::StorageImage);
+    EXPECT_EQ(Res(r, "target").image.format, 1u) << "rgba32f";
+    EXPECT_EQ(Res(r, "color").image.format, 0u);
+    EXPECT_TRUE(Res(r, "samples").image.multisampled);
+}
+
 TEST(ShaderReflection, Std140)
 {
     auto r                   = Reflect(resources, GLSLStage::Fragment);

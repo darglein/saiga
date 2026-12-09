@@ -125,6 +125,32 @@ struct SAIGA_CORE_API ShaderBlock
     const ShaderBlockMember* member(const std::string& name) const;
 };
 
+// The SPIR-V dimensions of an image (in their order)
+enum class ShaderImageDim
+{
+    Dim1D,
+    Dim2D,
+    Dim3D,
+    Cube,
+    Rect,
+    Buffer,
+    SubpassData,
+};
+
+// The image type of a sampler, texture, image, texel buffer or input attachment, e.g. "isampler2DArray"
+struct SAIGA_CORE_API ShaderImage
+{
+    ShaderImageDim dim = ShaderImageDim::Dim2D;
+    bool arrayed       = false;
+    bool multisampled  = false;
+    // A shadow sampler (sampler2DShadow)
+    bool depth = false;
+    // The type of the components a read returns: Float, Int or UInt (e.g. isampler2D: Int)
+    ShaderScalarType sampledType = ShaderScalarType::Float;
+    // Images: the SPIR-V image format of the layout qualifier (e.g. 1 for rgba32f), 0 if none
+    uint32_t format = 0;
+};
+
 struct SAIGA_CORE_API ShaderResource
 {
     // The name of the variable: of the instance for a block with instance name, else the name of the block.
@@ -138,6 +164,8 @@ struct SAIGA_CORE_API ShaderResource
     GLSLStageFlags stages = 0;
     // The members of a uniform or storage block
     ShaderBlock block;
+    // The image type of the image kinds (not of a Sampler)
+    ShaderImage image;
 
     bool isBlock() const
     {

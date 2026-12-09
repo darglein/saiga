@@ -79,7 +79,7 @@ struct SpvType
     // (and the id of the length constant); Pointer: the pointee and storage class; SampledImage: the image type
     uint32_t elementType = 0, count = 0, lengthId = 0, storage = 0;
     // Image
-    uint32_t dim = 0, sampled = 0;
+    uint32_t dim = 0, depth = 0, arrayed = 0, multisampled = 0, sampled = 0, format = 0;
     // Struct
     std::vector<uint32_t> members;
 };
@@ -203,9 +203,13 @@ bool parse(const uint32_t* code, size_t words, SpvModule& m, std::string* error)
                     SpvType t;
                     t.op          = op;
                     t.elementType = w[2];
-                    t.dim         = w[3];
-                    t.sampled     = w[7];
-                    m.types[w[1]] = t;
+                    t.dim          = w[3];
+                    t.depth        = w[4];
+                    t.arrayed      = w[5];
+                    t.multisampled = w[6];
+                    t.sampled      = w[7];
+                    t.format       = w[8];
+                    m.types[w[1]]  = t;
                 }
                 break;
             case SpvOp::TypeSampler:
@@ -660,6 +664,21 @@ struct Reflector
                     default:
                         error = "SPIR-V: the resource " + res.name + " is of an unsupported type";
                         return false;
+                }
+                const SpvType* image = t->op == SpvOp::TypeSampledImage ? type(t->elementType) : t;
+                if (t->op != SpvOp::TypeSampler && image && image->op == SpvOp::TypeImage)
+                {
+                    ShaderType sampledType;
+                    const SpvType* scalar = type(image->elementType);
+                    // A sampled type basicType doesn't know is no error here: it stays Float.
+                    const std::string before = error;
+                    if (scalar && basicType(*scalar, sampledType)) res.image.sampledType = sampledType.scalar;
+                    error                  = before;
+                    res.image.dim          = ShaderImageDim(std::min<uint32_t>(image->dim, 6));
+                    res.image.depth        = image->depth == 1;
+                    res.image.arrayed      = image->arrayed != 0;
+                    res.image.multisampled = image->multisampled != 0;
+                    res.image.format       = image->format;
                 }
             }
 
