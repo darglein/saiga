@@ -118,6 +118,16 @@ struct SAIGA_VULKAN_API Texture
     void setImageLayout(vk::ImageLayout layout);
     vk::ImageLayout getImageLayout() const;
 
+    /**
+     * The component mapping (swizzle) of the view, e.g. {eR, eR, eR, eOne} to sample a one-channel texture as gray.
+     * Identity by default. Changing it creates a new view and frees the old one once the frames in flight have
+     * completed, as a move by the defragmentation does: a DynamicDescriptorSet with the texture writes the new view
+     * when it is bound next; static descriptor sets and raw view handles (view(), ImGuiVulkanRenderer::addTexture)
+     * must be written or taken again. Best set right after creating the texture.
+     */
+    void setSwizzle(const vk::ComponentMapping& components);
+    vk::ComponentMapping getSwizzle() const;
+
     // With the default sampler of the texture
     vk::DescriptorImageInfo getDescriptorInfo();
     vk::DescriptorImageInfo getDescriptorInfo(const Sampler& sampler);
@@ -183,6 +193,8 @@ struct SAIGA_VULKAN_API Texture
     // Records func on the main queue between the transition to eTransferDstOptimal and the transition back (mipmaps:
     // their generation), submits and waits.
     void blockingUpload(const std::function<void(vk::CommandBuffer)>& func, bool mipmaps);
+    // Uploads tightly packed texels into a region of mip level 0 of layer 0 (blocking) and regenerates the mipmaps.
+    void uploadTexels(vk::Offset3D offset, vk::Extent3D extent, const void* data);
 };
 
 struct SAIGA_VULKAN_API Texture2D : public Texture
@@ -220,6 +232,23 @@ struct SAIGA_VULKAN_API Texture2D : public Texture
     // Uploads new content (blocking) and regenerates the mipmaps if the texture has more than one level. The image
     // must have the size and type the texture was created from.
     void uploadImage(const Image& img, bool flipY);
+
+    /**
+     * Creates the texture and uploads width * height texels of the format (blocking). The data is tightly packed, row
+     * by row, and row 0 is at v = 0 (as glTexImage2D uploads it, no flip). The format must have one texel per block
+     * (no compressed formats).
+     *
+     * mipmaps: creates the full mip chain and generates it from the data (see recordGenerateMipmaps).
+     */
+    void fromData(VulkanBase& _base, uint32_t width, uint32_t height, vk::Format format, const void* data,
+                  vk::ImageUsageFlags usage = vk::ImageUsageFlagBits::eSampled, bool mipmaps = false);
+
+    // Replaces the whole image (blocking) with tightly packed texels of the format, and regenerates the mipmaps.
+    void upload(const void* data);
+
+    // Replaces the texels of a rectangle in mip level 0 (blocking) and regenerates the mipmaps of the whole image. The
+    // data is size.x() * size.y() tightly packed texels.
+    void uploadRegion(ivec2 offset, ivec2 size, const void* data);
 
     /**
      * Creates the image, view and sampler without content (in eUndefined layout), e.g. for a render target.

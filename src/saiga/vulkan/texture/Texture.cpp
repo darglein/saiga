@@ -174,6 +174,33 @@ vk::DescriptorImageInfo Texture::getDescriptorInfo()
     return memoryLocation->data.get_descriptor_info();
 }
 
+void Texture::setSwizzle(const vk::ComponentMapping& components)
+{
+    SAIGA_ASSERT(base && memoryLocation && memoryLocation->data, "Texture::setSwizzle: the texture was not created");
+    vk::ImageView old;
+    {
+        Memory::SafeAccessor acc(*memoryLocation);
+        auto& data = memoryLocation->data;
+        if (data.view_create_info.components == components) return;
+        data.view_create_info.components = components;
+        old                              = data.view;
+        // The defragmentation creates the view of a moved image from view_create_info, so it keeps the mapping.
+        data.create_view(base->device);
+        // Descriptor sets with this texture write the new view when they are bound next.
+        memoryLocation->modified();
+    }
+    // Frames in flight may still use the old view.
+    auto device = base->device;
+    base->deferDelete([device, old]() { device.destroy(old); });
+}
+
+vk::ComponentMapping Texture::getSwizzle() const
+{
+    SAIGA_ASSERT(memoryLocation);
+    Memory::SafeAccessor acc(*memoryLocation);
+    return memoryLocation->data.view_create_info.components;
+}
+
 bool Texture::mark_dynamic()
 {
     if (!memoryLocation) return false;
@@ -439,6 +466,22 @@ void Texture::blockingUpload(const std::function<void(vk::CommandBuffer)>& func,
     base->mainQueue.commandPool.freeCommandBuffer(cmd);
 }
 
+void Texture::uploadTexels(vk::Offset3D offset, vk::Extent3D extent, const void* data)
+{
+    SAIGA_ASSERT(base && memoryLocation, "Texture: the texture was not created");
+    SAIGA_ASSERT(data, "Texture: no data");
+    const auto blockExtent = vk::blockExtent(format);
+    SAIGA_ASSERT(
+        blockExtent[0] == 1 && blockExtent[1] == 1 && blockExtent[2] == 1,
+        "Texture: tightly packed uploads need a format with one texel per block, not " + vk::to_string(format));
+    SAIGA_ASSERT(samples == vk::SampleCountFlagBits::e1, "Texture: multisampled images can not be uploaded");
+    const size_t bytes = size_t(extent.width) * extent.height * extent.depth * vk::blockSize(format);
+    StagingBuffer staging;
+    blockingUpload([&](vk::CommandBuffer cmd) { recordCopy(cmd, data, bytes, staging, 0, offset, extent); }, true);
+    // The copy has completed, no frame uses the staging buffer.
+    staging.destroyImmediately();
+}
+
 void Texture::uploadLayers(const std::vector<const Image*>& images, uint32_t firstLayer, bool flipY, bool mipmaps)
 {
     SAIGA_ASSERT(firstLayer + images.size() <= layerCount, "Texture: too many layers");
@@ -552,6 +595,25 @@ AsyncCommand Texture2D::fromStagingBuffer(VulkanBase& _base, uint32_t _width, ui
     return AsyncCommand{cmd, fence};
 }
 
+void Texture2D::fromData(VulkanBase& _base, uint32_t _width, uint32_t _height, vk::Format _format, const void* data,
+                         vk::ImageUsageFlags usage, bool mipmaps)
+{
+    create(_base, _width, _height, _format, usage, mipmaps ? fullMipLevels(_width, _height) : 1);
+    upload(data);
+}
+
+void Texture2D::upload(const void* data)
+{
+    uploadRegion(ivec2(0, 0), ivec2(width, height), data);
+}
+
+void Texture2D::uploadRegion(ivec2 offset, ivec2 size, const void* data)
+{
+    SAIGA_ASSERT(size.x() > 0 && size.y() > 0, "Texture2D::uploadRegion: empty region");
+    SAIGA_ASSERT(offset.x() >= 0 && offset.y() >= 0, "Texture2D::uploadRegion: the region is outside of the image");
+    uploadTexels(vk::Offset3D(offset.x(), offset.y(), 0), vk::Extent3D(size.x(), size.y(), 1), data);
+}
+
 void Texture2DArray::create(VulkanBase& _base, uint32_t _width, uint32_t _height, uint32_t layers, vk::Format _format,
                             vk::ImageUsageFlags usage, uint32_t _mipLevels)
 {
@@ -642,17 +704,10 @@ void Texture3D::upload(const void* data)
 
 void Texture3D::uploadRegion(ivec3 offset, ivec3 size, const void* data)
 {
-    SAIGA_ASSERT(data && size.x() > 0 && size.y() > 0 && size.z() > 0);
-    size_t bytes = size_t(size.x()) * size.y() * size.z() * vk::blockSize(format);
-    StagingBuffer staging;
-    blockingUpload(
-        [&](vk::CommandBuffer cmd)
-        {
-            recordCopy(cmd, data, bytes, staging, 0, vk::Offset3D(offset.x(), offset.y(), offset.z()),
-                       vk::Extent3D(size.x(), size.y(), size.z()));
-        },
-        true);
-    staging.destroyImmediately();
+    SAIGA_ASSERT(size.x() > 0 && size.y() > 0 && size.z() > 0, "Texture3D::uploadRegion: empty region");
+    SAIGA_ASSERT(offset.x() >= 0 && offset.y() >= 0 && offset.z() >= 0,
+                 "Texture3D::uploadRegion: the region is outside of the image");
+    uploadTexels(vk::Offset3D(offset.x(), offset.y(), offset.z()), vk::Extent3D(size.x(), size.y(), size.z()), data);
 }
 
 }  // namespace Vulkan
