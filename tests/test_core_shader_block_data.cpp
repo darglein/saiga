@@ -67,29 +67,47 @@ layout(std430, set = 0, binding = 1) buffer Data
     mat3 k;             // 32, columns 16 apart
     float tail[];       // 80
 } data;
+layout(std430, set = 0, binding = 2) buffer Lights
+{
+    Light lamps[2];     // 0, stride 16; reflected as lamps[0].* only
+    float only[1];      // 32
+    bvec3 flags;        // 48
+};
+layout(std430, set = 0, binding = 3) buffer Points
+{
+    vec3 points[];      // 0, stride 16
+};
+struct Item
+{
+    vec2 a;
+    float b;
+};
+layout(std430, set = 0, binding = 4) buffer Items
+{
+    float count;        // 0
+    Item items[];       // 8, stride 16; reflected as items[0].* only
+};
 void main()
 {
     float x = a + b.x + c + d.x + m[0][0] + arr[2] + n[0][0] + float(e.x) + float(f) + float(g) +
               lights[1].intensity + lights[0].color.x + r[0][0] + float(u.x);
-    data.s[0] = x + data.v.x + data.k[0][0] + data.tail[0];
+    data.s[0] = x + data.v.x + data.k[0][0] + data.tail[0] + lamps[1].intensity + only[0] + float(flags.y) +
+                points[0].x + count + items[0].a.x + items[0].b;
 }
 )";
 
-class ShaderBlockDataTest : public ::testing::Test
+// The block of the test shader (an empty one and a failure if it has none)
+ShaderBlock Block(const std::string& name)
 {
-   protected:
-    void SetUp() override
-    {
-        reflection = Reflect(shader);
-        ASSERT_TRUE(reflection.resource("Params"));
-        ASSERT_TRUE(reflection.resource("data"));
-    }
-    ShaderReflection reflection;
-};
+    static const ShaderReflection reflection = Reflect(shader);
+    const ShaderResource* res                = reflection.resource(name);
+    if (!res) ADD_FAILURE() << "no block " << name;
+    return res ? res->block : ShaderBlock();
+}
 
-TEST_F(ShaderBlockDataTest, Std140)
+TEST(ShaderBlockData, Std140)
 {
-    ShaderBlockData p(reflection.resource("Params")->block);
+    ShaderBlockData p(Block("Params"));
     EXPECT_EQ(p.size(), 320u);
 
     EXPECT_TRUE(p.set("a", 1.5f));
@@ -142,10 +160,9 @@ TEST_F(ShaderBlockDataTest, Std140)
     EXPECT_EQ(At<uint32_t>(p, 316), 4u);
 }
 
-TEST_F(ShaderBlockDataTest, Std430AndRuntimeArray)
+TEST(ShaderBlockData, Std430AndRuntimeArray)
 {
-    const ShaderResource* res = reflection.resource("data");
-    ShaderBlockData d(res->block);
+    ShaderBlockData d(Block("data"));
     EXPECT_EQ(d.size(), 80u);
 
     // The block has the instance name "data": its members are "Data.member", the plain name works too.
@@ -166,9 +183,9 @@ TEST_F(ShaderBlockDataTest, Std430AndRuntimeArray)
     EXPECT_EQ(At<float>(d, 88), 11.f);
 }
 
-TEST_F(ShaderBlockDataTest, Errors)
+TEST(ShaderBlockData, Errors)
 {
-    ShaderBlockData p(reflection.resource("Params")->block);
+    ShaderBlockData p(Block("Params"));
     std::string error;
     EXPECT_FALSE(p.trySet("missing", 1.f, &error));
     EXPECT_NE(error.find("no member missing"), std::string::npos) << error;
@@ -193,9 +210,9 @@ TEST_F(ShaderBlockDataTest, Errors)
     EXPECT_EQ(empty.size(), 0u);
 }
 
-TEST_F(ShaderBlockDataTest, CopiesShareTheLayout)
+TEST(ShaderBlockData, CopiesShareTheLayout)
 {
-    ShaderBlockData a(reflection.resource("Params")->block);
+    ShaderBlockData a(Block("Params"));
     ShaderBlockData b = a;
     EXPECT_TRUE(b.set("c", 2.f));
     EXPECT_EQ(At<float>(a, 28), 0.f);
@@ -206,3 +223,60 @@ TEST_F(ShaderBlockDataTest, CopiesShareTheLayout)
 }
 
 }  // namespace
+
+TEST(ShaderBlockData, TopLevelArraysOfStorageBlocks)
+{
+    ShaderBlockData l(Block("Lights"));
+    EXPECT_EQ(l.size(), 60u);
+    // A storage block lists the first element of a top-level array of structs; the others are at its stride.
+    EXPECT_TRUE(l.set("lamps[1].color", vec3(1, 2, 3)));
+    EXPECT_TRUE(l.set("Lights.lamps[1].intensity", 4.f));
+    EXPECT_TRUE(l.set("lamps[0].intensity", 5.f));
+    EXPECT_EQ(At<float>(l, 16), 1.f);
+    EXPECT_EQ(At<float>(l, 24), 3.f);
+    EXPECT_EQ(At<float>(l, 28), 4.f);
+    EXPECT_EQ(At<float>(l, 12), 5.f);
+    std::string error;
+    EXPECT_FALSE(l.trySet("lamps[2].color", vec3(0, 0, 0), &error));
+    EXPECT_NE(error.find("past the array"), std::string::npos) << error;
+    EXPECT_FALSE(l.has("lamps[1].missing"));
+
+    // An array of one element by its name
+    EXPECT_TRUE(l.set("only", 6.f));
+    EXPECT_TRUE(l.set("only", 0, 7.f));
+    EXPECT_FALSE(l.trySet("only[1]", 1.f));
+    EXPECT_EQ(At<float>(l, 32), 7.f);
+
+    // A bvec3: 0 or 1 in 4 byte components
+    Vector<bool, 3> flags;
+    flags(0) = true;
+    flags(1) = false;
+    flags(2) = true;
+    EXPECT_TRUE(l.set("flags", flags));
+    EXPECT_EQ(At<uint32_t>(l, 48), 1u);
+    EXPECT_EQ(At<uint32_t>(l, 52), 0u);
+    EXPECT_EQ(At<uint32_t>(l, 56), 1u);
+}
+
+TEST(ShaderBlockData, RuntimeArraysGrowByTheirStride)
+{
+    // vec3 points[] with stride 16: the data holds whole elements, so a buffer of size() bytes has their count.
+    ShaderBlockData p(Block("Points"));
+    EXPECT_EQ(p.size(), 0u);
+    EXPECT_TRUE(p.set("points", vec3(1, 2, 3)));
+    EXPECT_EQ(p.size(), 16u);
+    EXPECT_TRUE(p.set("points", 1, vec3(4, 5, 6)));
+    EXPECT_EQ(p.size(), 32u);
+    EXPECT_EQ(At<float>(p, 24), 6.f);
+
+    // A runtime sized array of structs, after the members of the block
+    ShaderBlockData items(Block("Items"));
+    EXPECT_EQ(items.size(), 8u);
+    EXPECT_TRUE(items.set("items[0].b", 1.f));
+    EXPECT_EQ(items.size(), 24u);
+    EXPECT_TRUE(items.set("items[2].a", vec2(2, 3)));
+    EXPECT_EQ(items.size(), 56u);
+    EXPECT_EQ(At<float>(items, 16), 1.f);
+    EXPECT_EQ(At<float>(items, 40), 2.f);
+    EXPECT_EQ(At<float>(items, 44), 3.f);
+}

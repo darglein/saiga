@@ -94,6 +94,19 @@ class SAIGA_CORE_API ShaderBlockData
             return writeValue(name, {{scalarType<T>(), 1, 1}, sizeof(T), (const unsigned char*)&value}, assertOnError,
                               error);
         }
+        else if constexpr (std::is_same_v<typename T::Scalar, bool>)
+        {
+            // bvec: 0 or 1 in 4 byte components (SPIR-V stores bool in blocks as uint)
+            static_assert(T::RowsAtCompileTime > 0 && T::ColsAtCompileTime > 0, "a fixed size Eigen type");
+            Matrix<uint32_t, T::RowsAtCompileTime, T::ColsAtCompileTime> packed;
+            for (int c = 0; c < T::ColsAtCompileTime; ++c)
+                for (int r = 0; r < T::RowsAtCompileTime; ++r) packed(r, c) = value(r, c) ? 1 : 0;
+            return writeValue(name,
+                              {{ShaderScalarType::Bool, uint32_t(T::RowsAtCompileTime), uint32_t(T::ColsAtCompileTime)},
+                               4,
+                               (const unsigned char*)packed.data()},
+                              assertOnError, error);
+        }
         else
         {
             using Scalar = typename T::Scalar;
@@ -124,7 +137,9 @@ class SAIGA_CORE_API ShaderBlockData
     bool writeValue(const std::string& name, const Value& value, bool assertOnError, std::string* error);
 
     // The member a name refers to and the offset of the element it names. False and the reason if there is none.
-    bool find(const std::string& name, const ShaderBlockMember*& member, size_t& offset, std::string* error) const;
+    // minSize: the size the data must have for the element (of a runtime sized array) with its padding, else 0.
+    bool find(const std::string& name, const ShaderBlockMember*& member, size_t& offset, size_t& minSize,
+              std::string* error) const;
 
     std::shared_ptr<const ShaderBlock> layout;
     std::vector<unsigned char> bytes;
