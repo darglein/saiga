@@ -18,10 +18,10 @@ namespace Vulkan
 {
 struct SceneLighting;
 
-// The prototype's surface colours of the physical light path (S36, D21; linear albedo; S43 replaces them with
-// materials): the terrain blends ground -> rock by slope (smoothstep on n.y around rockSlope) and ground -> shore in
-// the 3 m above the sea level; the water plane, the grass, the foliage cards (leaves) and the opaque tree parts (bark).
-// Clay mode ignores them (the gray albedo of the studio environment)
+// The prototype's surface colours of the physical light path (S36, D21; linear albedo): the terrain blends ground ->
+// rock by slope (smoothstep on n.y around rockSlope) and ground -> shore in the 3 m above the sea level; the water
+// plane, the grass, the foliage cards (leaves) and the opaque tree parts (bark). Clay mode ignores them (the gray
+// albedo of the studio environment)
 struct PrototypeAlbedo
 {
     vec3 ground     = vec3(0.17f, 0.25f, 0.09f);
@@ -47,7 +47,7 @@ struct PrototypeSettings
     bool terrain = true, grass = true, sky = true, water = true;
     // The depth pre-pass of the opaque content (terrain, water, opaque instances; §10.5 pass 2). Also read without the
     // environment (the opaque instances). Off by default: the terrain already draws first, so the pre-pass only removes
-    // terrain self-overdraw and costs a second CDLOD vertex pass (measured slower in S19a); the mechanism stays for S37
+    // terrain self-overdraw and costs a second CDLOD vertex pass (measured slower in S19a); the mechanism stays
     bool depthPrePass = false;
     // The clay albedo of the prototype's surfaces (the studio environment of clay mode)
     float albedo = 0.55f;

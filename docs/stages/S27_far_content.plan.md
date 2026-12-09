@@ -36,8 +36,8 @@ files (CodeRabbit's limit; the Files lists below are counted per file):
   at 200 m/s, headless and windowed), the acceptance run.
 
 The "until S27" deviations of the prototype fixture (`game_world` and racing on the float `HookGenerator` "prototype",
-`#pragma omp` in `placeTrees`, the S02 goldens and the `game_world` benchmark baselines on it) move to a new stage
-**S48 Prototype fixture retirement** (H18).
+`#pragma omp` in `placeTrees`, the S02 goldens and the `game_world` benchmark baselines on it) are not part of S27;
+they stay on the prototype fixture permanently (H18).
 
 ## Goal
 
@@ -88,9 +88,8 @@ Generated worlds are visible to the horizon (`docs/engine_design.md` §10.4, §1
 
 Not done and therefore left to the later stage (§22 "the stage that is done later implements it"): **S30** (placed
 pieces: merged far meshes per region and the piece input of the summaries; S27's summary format has no piece section
-and S30 adds one), **S34** (skinned impostors), **S43** (textured material parameters in the bake; S27 bakes the
-flat-colour model, the `SmoothTextured` base colour and the prototype foliage), **S37** (quality tiers map to
-`FarContentSettings`; S27 reports the far GPU time against §17.10, the gate comes with S37).
+and S30 adds one). S27 bakes the flat-colour model, the `SmoothTextured` base colour and the prototype foliage, and
+reports the far GPU time against §17.10 (not gated).
 
 ## Rules that apply
 
@@ -220,14 +219,14 @@ flat-colour model, the `SmoothTextured` base colour and the prototype foliage), 
     chunk hashes do not cover it; a per-generator `farHash` (FNV-1a 64 seeded `saiga.far.thinning.v1` over the name
     and every `keptCount(v, s, L)`) goes into the far cache key, the generation info and `JoinRequest` (S27b; a
     mismatch is `JoinReject{Generators}` "far thinning of generator X differs").
-  - Render settings (`FarContentSettings`, per world, runtime, not saved; S37 maps quality tiers to them): the
+  - Render settings (`FarContentSettings`, per world, runtime, not saved): the
     full-detail distance `D0`, the **level ratio** `r` in (1, 2] (`levelRatio`, default 2), the view distance, the fade
     band, size compensation, the projected-size cull and the budgets. An instance of importance λ is visible up to
     `V(λ) = D0 * r^λ` (H5), so the density at distance d is `kept(λmin(d)) / n` with `λmin(d) = ceil(log_r(d / D0))`:
     a smaller `r` thins faster (r = 1.48 with the 0.85 curve gives the density of a 0.75 curve at r = 2, `d^-0.415`, up
     to `V(farLevels - 1)` (5.8 km at r = 1.48 and `farLevels` 5); beyond it the density stays at the top level's
     `keep^farLevels` (0.44), the floor of run-time thinning; review round 2, m5), a smaller `D0` thins nearer, neither
-    changes content. This is the game's (and S37's) live thinning control (review
+    changes content. This is the game's live thinning control (review
     round 1, finding 8). The installed nodes always hold a superset of the visible instances for any `r <= 2` (H5's
     selection uses `V(L - 1)` with the same `r`), so the no-pop invariant holds for every setting and peers may differ.
 - **H5 Per-instance importance level and distance visibility (no pops).** The importance level of a tier-1 instance is
@@ -431,15 +430,12 @@ flat-colour model, the `SmoothTextured` base colour and the prototype foliage), 
   `farLevels` 5 (V(5) = 38.4 km at r = 2, beyond the 32 km world; review round 1, finding 24), view distance 30 km.
   The tree meshes set `farCompensate`; the ruin's static parts do not. Impostors baked and committed
   (`data/flight/impostors/`). `--benchmark crossing` (H19). v1 keeps `n` at every level (H2).
-- **H18 The prototype fixture moves to S48.** S27 settles: flight's `fullRadius` "until S27" (H17), the far-content
+- **H18 The prototype fixture stays.** S27 settles: flight's `fullRadius` "until S27" (H17), the far-content
   term of `spaceReadiness`, the impostor slots of `addMesh` and `ShadowPipelineTable`, the region levels of §13.2, the
   region summary and far-node rebuilds of §12.2's edit path, retiring (§15.3), §17.7 "from S27 the benchmarks run on
   the 32 km world" (the `game_world` benchmarks run on its 32 km space centred at 16384 m since S36; S27e adds the
-  flight crossing over the whole 32 km world). Moved to **S48 Prototype fixture retirement** (depends on S27e):
-  `game_world` and racing on an integer generator, the float `HookGenerator` "prototype" and `#pragma omp` in
-  `placeTrees` removed from the games, `world_overview` / `world_forest` regenerated on the integer content, new
-  `flyover` / `forest` / `terraform` / `night` baselines, `sample_vulkan_scene_benchmark` on generated content. Reasons:
-  it changes every golden and baseline of the prototype lineage (S02, S03, S19a, S20, S22, S36) and racing's recorded
+  flight crossing over the whole 32 km world). Not done (`game_world` and racing stay on the float `HookGenerator`
+  "prototype" with `#pragma omp` in `placeTrees`, the goldens and baselines on it). Reasons: moving them changes every golden and baseline of the prototype lineage (S02, S03, S19a, S20, S22, S36) and racing's recorded
   scenario results, needs a port of the float noise to integers (different terrain), is independent of far content
   (it only benefits from it), and would push two parts past 100 files; flight already demonstrates the integer
   generator with far content over 32 km.
@@ -794,7 +790,7 @@ instance and is not inflated. Level 0 reaches about 2 km (H7).
   cascade) about 0.5-0.8 ms; about 0.9 M impostor cards (3.6 M vertices, mostly 1-20 px) with three frames each 1.5-3
   ms. This is over §17.10's opaque share for far content at the default; it is the main risk. The levers (all
   runtime): `levelRatio` (1.48 halves the drawn far instances), `D0`, `minPixels`, the view distance, size compensation
-  off. S27e reports the measured split; the gate is S37's (quality tiers map to `levelRatio` and `minPixels`).
+  off. S27e reports the measured split (reported, not gated).
 - **CPU, cold start** (no disk cache): `Σ chunks_L * 2.4 ms * keep^L` with the resident counts ≈ 2.4 ms * (140 + 290 +
   1 100 + 2 900 + 7 000) ≈ 27 s of pool work; the streaming pool has 2 workers plus the caller by default
   (`core/StreamingPool.h`), flight raises it to 2-6 (`FlightRender`): about 5-9 s behind the loading screen
@@ -945,11 +941,11 @@ instance and is not inflated. Level 0 reaches about 2 km (H7).
 
 ## Out of scope
 
-- Merged far meshes of placed pieces and the piece section of the summary (S30); skinned impostors (S34); textured
-  material parameters (S43); quality tiers and the GPU budget gate (S37); Hi-Z occlusion culling (open option, §21).
+- Merged far meshes of placed pieces and the piece section of the summary (S30); skinned impostors; textured
+  material parameters; quality tiers and a GPU budget gate; Hi-Z occlusion culling (open option, §21).
 - Retiring plan / terrain versions (H16); compacting stored bases into the far cache.
 - Far content in `Players` mode (scenario worlds never render; the far tests drive `viewUpdate` directly).
-- The prototype fixture (S48, H18).
+- The prototype fixture (H18).
 
 ## Design notes
 
@@ -1236,7 +1232,7 @@ Each step builds with the CI recipe and passes `ctest`.
 
 - **GPU time of far impostors** (budget table: about 0.9 M drawn cards at the very slow default): sub-pixel cards are
   inefficient on every GPU and very slow on lavapipe. Mitigation: `levelRatio`, `minPixels`, size compensation instead
-  of density, `D0` and the view distance as live settings (S37's tiers); the CI tests keep far scenes small (the golden
+  of density, `D0` and the view distance as live settings; the CI tests keep far scenes small (the golden
   under 1.5 s).
 - **Frame spikes in the crossing** (no frame above 33 ms): the instance buffer is reserved up front, installs are
   budgeted per frame, impostor arrays grow only while loading (all flight meshes are registered at start), the bench
@@ -1262,7 +1258,7 @@ Each step builds with the CI recipe and passes `ctest`.
 2. **Thinning default**: content keep **0.85** per level (the user's "very slow"), with the runtime `levelRatio` (H4)
    as the game's control for faster thinning (1.48 gives the density of a 0.75 curve). Default 0.85 / r = 2: about 3.5
    M resident and 0.9 M drawn instances in flight's view; the far GPU time is the main risk (Budget estimate).
-3. **The prototype fixture as S48** (H18) instead of a sixth S27 part. Default: S48 (review round 1 agrees).
+3. **The prototype fixture stays** (H18) instead of a sixth S27 part. Default: it stays (review round 1 agrees).
 4. **Committed baked impostor assets** (`data/flight/impostors/`, 7 files of about 1-2 MB after zstd) rather than
    baking at the first start into a cache directory. Default: committed (offline tool, as the row asks).
 5. **Retiring placement versions only** (H16): plan and terrain versions never retire. Default: placement only.
@@ -1270,11 +1266,11 @@ Each step builds with the CI recipe and passes `ctest`.
 ## Design-doc amendments (R-DOC-2, with the implementation)
 
 - **§3** (with each part): rows "Far content (S27a, S27b)", "Impostors (S27c)", "Retired generator versions (S27d)";
-  the known deviations: "until S27" → "until S48" for `#pragma omp` and the float prototype hook (H18).
+  the known deviations: "until S27" dropped for `#pragma omp` and the float prototype hook (H18).
 - **§4 Terms**: "far node" (a region of level L >= 1 with its far set), "importance level λ".
 - **§7.9** (`SpaceTemplate`): `farLevels`; `WorldSetup::farCache`; **§7.10**: `World::farContent()`,
   `setFarContentSettings`; `spaceReadiness`'s comment: "S27: and the far nodes".
-- **§10.1**: `addMesh`'s "impostor, skin: S27, S34" → "the impostor LOD: `MeshLods::impostor` (S27c); skin: S34"; the
+- **§10.1**: `addMesh`'s impostor comment → "the impostor LOD: `MeshLods::impostor` (S27c)"; the
   flags of `StaticInstance` (H6); `setFarParameters`, `bakeImpostor`, `impostorStatistics`; `RenderSink::
   setFarParameters`; far spaces draw level-0 far nodes instead of the content render sets (H7); statistics (five LODs,
   `farInstances`).
@@ -1308,22 +1304,17 @@ Each step builds with the CI recipe and passes `ctest`.
   errors; the header's "planned: S27" → exists.
 - **§17.5-§17.7**: the far and impostor tests, the goldens `impostor_kinds` / `far_forest`, the crossing benchmark;
   "From S27 the benchmarks run on the 32 km world" → "the `game_world` benchmarks run on its 32 km space (since S36 at
-  its centre); S27e adds `game_flight --benchmark crossing` over the whole world; S48 moves `game_world` to generated
-  content"; the flyover's "(4096, 4096) until S27" sentence → the S36 centre.
-- **§17.10**: far content's share of the opaque budget reported (gate S37).
+  its centre); S27e adds `game_flight --benchmark crossing` over the whole world"; the flyover's "(4096, 4096) until S27" sentence → the S36 centre.
+- **§17.10**: far content's share of the opaque budget reported (not gated).
 - **§18.4**: flight: "`fullRadius` 3000 m until S27" → S27e's values, far content to the horizon, impostors,
-  `--impostors`, `--benchmark crossing`; "`game_world` and racing stay on the prototype fixture until S27" → "until S48".
-- **§19**: the `placeTrees` row: "S27 (`game_world`, racing)" → "S48".
+  `--impostors`, `--benchmark crossing`; "`game_world` and racing stay on the prototype fixture until S27" → "stay on the
+  prototype fixture".
+- **§19**: the `placeTrees` row: "S27 (`game_world`, racing)" dropped (they stay on the prototype hook).
 - **§21**: remove "Impostor type (octahedral vs billboard) and far-content generation cost per region" (decided; the
   measured cost in the plan's Results).
 - **§22**: the S27 row split into S27a-S27e rows (as S36's), each "[exists]" when merged; "S36 adds impostor shadows if
-  S27 is done" → done by S27c; "S27 bakes skinned impostors if S34 is done, otherwise S34 does" → S34; "S27 bakes the
-  smooth-textured material parameters if S43 is done, otherwise S43" → S43; S30's row: its far meshes and summary input
-  extend S27's `FarSummary` with a piece section; a new row **S48 Prototype fixture retirement** (depends on S27e;
-  done when: `game_world` and racing on an integer generator with far content, the float hook and `#pragma omp` gone
-  from the games, the S02 goldens regenerated on generated content, new baselines, racing's scenarios re-recorded);
-  S48 is added to S44's dependencies (first gameplay in `samples/games/world`); S30's and S37's rows note that their
-  `game_world` baselines stay on the prototype fixture until S48.
+  S27 is done" → done by S27c; S30's row: its far meshes and summary input extend S27's `FarSummary` with a piece
+  section, and its `game_world` baselines stay on the prototype fixture.
 
 ## AGENTS.md changes
 
@@ -1335,7 +1326,7 @@ Each step builds with the CI recipe and passes `ctest`.
   change of an unreleased version's `candidate()`).
 - Goldens: the `impostor_kinds` and `far_forest` recipes; the S27d save goldens' recipe.
 - Benchmarks: `game_flight --benchmark crossing` (also `--headless`), `SAIGA_FAR_BENCHMARK=full`.
-- Game engine: `--bake-impostors`, flight's `--impostors`, `--far-cache`; the "until S27" mentions → S48.
+- Game engine: `--bake-impostors`, flight's `--impostors`, `--far-cache`; the "until S27" mentions dropped.
 
 ## Deviations during the implementation
 
@@ -1723,7 +1714,7 @@ the screenshots; per part.)
   at all and more long frames). The plan's acceptance of the windowed run (p99 <= 1.5x median, max <= 33 ms) does not
   hold here (reported, not gated): the **GPU culling** of the far content dominates, `cull` 6.6 ms median and 17-25 ms
   at p95 (the budget estimate was 0.5-0.8 ms), with the instance draws (2.3 ms) and the shadows (1.0 ms) far behind; the
-  levers are the runtime settings (`levelRatio`, `minPixels`, the view distance; S37's tiers) and, as a follow-up, the
+  levers are the runtime settings (`levelRatio`, `minPixels`, the view distance) and, as a follow-up, the
   count pass's same-address atomics (one `atomicAdd` per visible instance on its bucket and on `farInstances`; a
   subgroup aggregation would cut them about 32-fold). The cold run's JSON is the baseline `crossing` of the RTX 5080
   Laptop GPU in `data/tests/benchmarks.json`. The windowed run is the user's.
@@ -1743,7 +1734,7 @@ the screenshots; per part.)
   heads-up's GPU time of the screenshot frame: octahedral 10.5 ms, billboard 17.1 ms (the billboards' 16-step slab
   search), off 13.2 ms. Visible: a colour step at 450 m between the prototype trees' LOD 2 (a low-poly crown without
   leaf cards, brownish) and the impostors baked from LOD 0 (the broadleaf crowns greener); the meshes are the
-  prototype's (S19a; S43 / S48 replace them), the step is accepted.
+  prototype's (S19a; they stay), the step is accepted.
 
 ## Review (one reviewer over S27a-S27e)
 

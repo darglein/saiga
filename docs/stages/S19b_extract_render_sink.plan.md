@@ -49,8 +49,8 @@ new saved component), R-TEST-1, R-TEST-2, §5.2 (`engine/sync/` depends on `saig
 
 `RenderInstance {std::string mesh; /* cached MeshId, not visited */}` (registered `HostReliable`: rarely changing,
 names stay out of the snapshots; `world.hash` hashes the name, so it does not depend on registration order). An empty
-name means "tracked, not drawn": the extract keeps its pose pair for `interpolatedPose` (the platformer hero until
-S34, S16b's driver entities) without a sink instance.
+name means "tracked, not drawn": the extract keeps its pose pair for `interpolatedPose` (the platformer hero,
+S16b's driver entities) without a sink instance.
 
 - Every write of the name goes through one engine-internal path, `World::renderMeshWritten(e)`, which validates the
   name and appends a structural record: `World::setRenderMesh(e, name)`, the world API's `set_component` /
@@ -128,19 +128,19 @@ callbacks in the `WorldMcpContext` that `game_world` sets. S14's camera tests th
   level 0 at the level's origin region, region-relative float vertices; its bounds drive culling, and its LOD has a
   single level with an end distance beyond the level's extent (no LOD-out by the distance to its origin); the game owns
   the handles; scenario worlds get none (they have no sink beyond the recording one and no game init).
-- Cosmetic dynamics (racing wheels, the platformer's limbs until S34): a `common/` helper `CosmeticDynamics` reconciles
+- Cosmetic dynamics (racing wheels, the platformer's limbs): a `common/` helper `CosmeticDynamics` reconciles
   `Entity → handles` in `beforeRender` over a view (spawns, destroys, loads, client despawns and resyncs), frees the
   handles of dead or missing entities, clears everything in `shutdown`, and calls `setDynamic(prev = curr)` each
   frame from `interpolatedPose`. Wheels: one mesh per radius (no non-uniform scale).
 - The demos: their meshes (`MeshBuilder` → `MeshLods`, colors as materials) are registered in `renderAssets`; the
-  vehicles are entities with `RenderInstance`; the hero has an empty-name `RenderInstance` (tracked) until S34.
+  vehicles are entities with `RenderInstance`; the hero has an empty-name `RenderInstance` (tracked).
   `MeshRenderer`, `PoseHistory` and `shader/vulkan/games/` (if unused) are removed; S16b's client caches use
   `interpolatedPose`.
 
 ## Out of scope
 
-Height tiles (S20), skinning (S34), the camera rig (S35), lighting (S36), the post chain (S37), particles and
-transparents (S39, S41), far content (S27).
+Height tiles (S20), skinning, the camera rig (S35), lighting (S36), a post chain, particles and transparents, far
+content (S27).
 
 ## Design notes
 
@@ -427,5 +427,5 @@ Left open: CI has not run on this branch (the MSVC job builds the new `sync/` co
 the first time); an interactive window session (the free camera's double motion, the chase cameras' release under a
 real mouse) was not run (no interactive window here); the extract's per-entity cost with `VulkanRenderSink`
 (`RenderScene::setDynamic`) is only covered by the demos (a handful of entities), not by a benchmark of 10^4 rendered
-entities; the Steam Deck target of §17.10 is not measured (no hardware).
+entities.
 

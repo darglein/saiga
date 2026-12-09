@@ -38,7 +38,7 @@ form D7 fixes and S21 reuses it.
 ## Rules that apply
 
 - R-MECH-1: the engine offers brushes; whether, where and how strongly a game terraforms is policy (limits and
-  protected areas are decided in the S44 plan, §21). The engine bounds (radius, strength, center, height range) are
+  protected areas are game policy). The engine bounds (radius, strength, center, height range) are
   safety bounds of the mechanism, not gameplay limits.
 - R-DET-1, §8.6: edits are applied in command order at the phase flush; the brush is evaluated with integer arithmetic
   only, so the repeat variant (also with `varyThreads`) and the committed result hash agree on every compiler.
@@ -305,8 +305,8 @@ Kernel (`BrushKernel`, pure functions on arrays, no `World`):
   So a 4-chunk edit is one event on the host and one on every client, with the same box. `World::pendingTerrainChanges()`
   exposes the list read-only (`std::vector<TerrainChange>`, global sample boxes, application order; the in-step changes
   whose events are not emitted yet: those of the running step plus the kept ones of aborted steps; empty between
-  steps unless a step aborted). The event is the broadcast for game reactions and later engine consumers (nav patch
-  S45, region summaries S27, collider patch bookkeeping S28). The "affected tier-1 instances and pieces" report of
+  steps unless a step aborted). The event is the broadcast for game reactions and later engine consumers (region
+  summaries S27, collider patch bookkeeping S28). The "affected tier-1 instances and pieces" report of
   §12.2 has nothing to report before S23b/S30 (S23b reports its tombstones in `TerrainEditResult::tombstoned` and
   re-snaps from the `onTerrainChanged` queue, §22).
 - `TerrainEditResult` (engine-internal; the API returns it as JSON; S23b appends its `tombstoned` list, computed in
@@ -501,7 +501,7 @@ and their tests are S20's, E2).
   case of a patch behind a still-queued full copy (E2); the recording sink's copy ends equal to the merged heights
   (test).
 - The water plane is one snapped plane at sea level (S20): nothing to widen; a pit dug below the sea level shows the
-  plane above it (§20: global sea plane until S39). The grass follows the patched heights (it samples the height tiles)
+  plane above it (§20: global sea plane). The grass follows the patched heights (it samples the height tiles)
   and the recomputed masks. The prototype trees (`PrototypeForest`, float placement) are not re-snapped before S23b
   (risk below).
 - Spaces without terrain (`!hasTerrain()`) draw nothing (S20, D1/E6); their edits are simulation, save and replication
@@ -641,16 +641,16 @@ benchmark lives there:
 
 ## Out of scope
 
-- Collider patches (S28), nav patches (S45, consumer of the event), region modification summaries and far content
+- Collider patches (S28), region modification summaries and far content
   (S27), re-snapping or tombstoning tier-1 instances (S23b: tombstones in `applyTerrainEdit`'s reserve and commit
   steps, re-snap from the `onTerrainChanged` queue, F2), placed pieces (S30), authored
-  grass masks and their edits (S23 / S31; S22 only re-runs S20's prototype mask rule on merged heights; generator
+  grass masks and their edits (S23; S22 only re-runs S20's prototype mask rule on merged heights; generator
   worlds combine the generator mask with the same rule in S23b, E3), water fill on dig (§20: global sea plane).
 - The patch calls themselves, their upload ordering, node-bound widening and their Vulkan tests (S20, E2).
 - Edits of non-resident or pending chunks with simulation radii (S24; in S22 every sample is evaluable on demand), the
   chunk store (S25), per-loaded-chunk snapshots, gap re-requests and `ChunkData` (S26).
 - Brushes evaluated on clients, client-requested edits through game actions, undo, brush textures or falloff shapes
-  other than the quartic, terraforming limits and protected areas (S44 plan).
+  other than the quartic, terraforming limits and protected areas (game policy).
 - Drawing spaces without terrain, parallel brush evaluation, a base cache (R-PAR-1 / lazy base; added later if the
   benchmark exceeds the budget).
 
@@ -961,7 +961,7 @@ sinks, `RenderScene`, `TerrainAtlas`, `test_vulkan_terrain.cpp` (S20, E2).
   the terraform mode; accepted, noted in the PR).
 - **Conservative bounds** only widen until a tile is set again (S20); many edits in one tile can make its node bounds
   loose (slightly more nodes drawn, deeper skirts). Acceptable; exact recompute on the next send.
-- **Pits below the sea level** show the global water plane above them (§20 until S39).
+- **Pits below the sea level** show the global water plane above them (§20).
 - **Hash cost** of edited chunks is paid only when `hash()` is called and only for dirty chunks; scenarios that edit
   every step re-hash one to four dense tiles per step (about 0.3 ms each at 1 m spacing), acceptable for tests.
 - **zstd determinism**: `save()` bytes are equal within one build (fixed level, same library), which is all §15.2

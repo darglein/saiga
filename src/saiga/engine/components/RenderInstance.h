@@ -18,10 +18,10 @@ namespace Engine
 {
 // What an entity renders (docs/engine_design.md §10.1, §10.3; S19b): the name of a mesh registered in the World
 // (World::registerMesh, by name like DataRef, so visit needs no World context and saves keep names). An empty name:
-// tracked, not drawn (the extract keeps the entity's pose pair for interpolatedPose, e.g. a character before S34).
-// Registered Replicate::HostReliable (rarely changing; names stay out of the snapshots) and saved. Every write of the
-// name goes through World::renderMeshWritten (World::setRenderMesh, the world API, the add path); get, tryGet and
-// mutable views are refused at compile time.
+// tracked, not drawn (the extract keeps the entity's pose pair for interpolatedPose, e.g. a driver entity or a
+// character drawn by cosmetic instances). Registered Replicate::HostReliable (rarely changing; names stay out of the
+// snapshots) and saved. Every write of the name goes through World::renderMeshWritten (World::setRenderMesh, the world
+// API, the add path); get, tryGet and mutable views are refused at compile time.
 struct RenderInstance
 {
     static constexpr const char* name = "RenderInstance";

@@ -44,7 +44,7 @@ struct SpaceLoading
 // upload is pending (the sent tiles are recorded, the next frame shows them), or the load ran maxFrames frames
 SAIGA_ENGINE_API bool loadEnds(const SpaceLoading& loading, double r, size_t uploadsPending, uint64_t maxFrames);
 
-// The engine's default loading screen (ImGui until S46): an opaque background over the whole viewport (the background
+// The engine's default loading screen (ImGui): an opaque background over the whole viewport (the background
 // draw list), the space's name and a progress bar. Called inside the ImGui frame
 SAIGA_ENGINE_API void drawLoadingScreen(EngineApp& app, const SpaceLoading& loading);
 

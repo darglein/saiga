@@ -242,7 +242,7 @@ struct TerrainTileData                   // RegionId level L < streamedLevels: 2
 struct TerrainPyramidData                // the whole space at 32 m: (8 * sizeChunks + 1)^2 samples (1025^2 for 32 km)
 {
     TerrainLayout layout;
-    std::optional<int32_t> seaLevel;     // the water plane until S39's setWater (amendment A9)
+    std::optional<int32_t> seaLevel;     // the water plane (amendment A9)
     int32_t minHeight = 0, maxHeight = 0;
     std::shared_ptr<const std::vector<int32_t>> heights;
 };
@@ -736,7 +736,7 @@ Terraforming, edit deltas and the chunk record (S22; S20 only provides the patch
 residency from player positions, simulation radii and arrivals (S24). Far content (S27). Collision (S28). The generation
 pipeline, integer noise and generated grass masks (S23). Further spaces, `Enclosed`, the space switch and the loading
 screen (S21; S20 provides the GPU-set rebuild and `readiness`). Environment, fog and ambient as `SpaceTemplate` data
-(S36). Real water (S39). Disk caching of tiles. A `terrain_height` world tool. A move of the benchmarks to the 32 km
+(S36). Disk caching of tiles. A `terrain_height` world tool. A move of the benchmarks to the 32 km
 centre (S27). Pinned (always-resident) tiles.
 
 ## Design notes
@@ -1247,7 +1247,7 @@ To be applied to `docs/engine_design.md` in step 8, together with the usual stat
   leave with the grass radius. `setTerrainPyramid` of another space or layout starts a new GPU terrain set (D5) and the
   sink drops the old set's tiles and masks itself (no removal calls); `setTerrainTile` / `setGrassMask` of a set
   entry replace it in place.
-- **A9 (§10.1, sea level):** until S39's `setWater`, the sea level travels in `TerrainPyramidData` together with the
+- **A9 (§10.1, sea level):** the sea level travels in `TerrainPyramidData` together with the
   space's `TerrainLayout`.
 - **A10 (§12.2, GPU format):** replaces "R32F tiles": the GPU terrain set is int32 storage buffers (atlas with
   `streamedLevels * tilesPerLevel` layers, page entry = layer only, pyramid, page table, grass masks) filled by buffer

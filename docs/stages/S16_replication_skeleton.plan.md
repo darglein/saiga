@@ -231,7 +231,7 @@ carry a snapshot sequence number separate from the host step; "newest" and the e
 The tech demos' co-op port and `--coop` (S16b), interest management, snapshot rate below the step rate, cosmetic events,
 loss and reordering, `Despawn` (S32; §13.1 lists `Despawn` under the skeleton, corrected), sessions, handshake, real
 transports (S33), the world and chunks over the network (S26), live terrain edits (S22), client physics proxies (S29),
-moving platforms (S40), delta compression (§20), the generic extract from `RenderPose` (S19).
+moving platforms, delta compression (§20), the generic extract from `RenderPose` (S19).
 
 ## Design notes
 

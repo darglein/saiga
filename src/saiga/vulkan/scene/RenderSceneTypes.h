@@ -34,7 +34,7 @@ enum class ToneMap : uint8_t
     Aces
 };
 
-// The parameters of the RenderScene frame (docs/engine_design.md §10.1, §17.9; S13: the frame shell; S17: the HDR
+// The parameters of the RenderScene frame (docs/engine_design.md §10.1, §10.5; S13: the frame shell; S17: the HDR
 // frame). Tone map and exposure can also be changed at run time (RenderScene::setToneMap, setExposure).
 struct RenderSceneParameters
 {
@@ -44,7 +44,7 @@ struct RenderSceneParameters
     vec4 clearColor = vec4(57, 57, 57, 255) / 255.0f;
     bool imgui      = true;
     ToneMap toneMap = ToneMap::Identity;
-    // Fixed until auto exposure (S37); ignored (1) with Identity. Without an environment (setEnvironment never called)
+    // Fixed (no auto exposure); ignored (1) with Identity. Without an environment (setEnvironment never called)
     // the frame's exposure; with one (S36) a multiplier on top of its EV100 (exposureFromEv100: 2 is one stop brighter)
     float exposure = 1;
     // The lighting's parameters (S36; RenderScene::setLightingParameters changes them at run time)
@@ -135,7 +135,7 @@ struct TerrainTileData
 struct TerrainPyramidData
 {
     TerrainLayout layout;
-    // The water plane until S39's setWater (amendment A9)
+    // The water plane (amendment A9)
     std::optional<int32_t> seaLevel;
     int32_t minHeight = 0, maxHeight = 0;
     std::shared_ptr<const std::vector<int32_t>> heights;
@@ -266,7 +266,7 @@ enum class ShadingModel : uint8_t
 
 // The pipeline classes of the instance draws (MaterialData::pipelineClass): 0 derives the class from alphaMask and
 // twoSided; an alphaMask material with Opaque or TwoSided is drawn in AlphaMasked or AlphaMaskedTwoSided (not in the
-// depth pre-pass). PrototypeFoliage (S19a, transitional until S43): the prototype trees' shading (wind, the foliage
+// depth pre-pass). PrototypeFoliage (S19a): the prototype trees' shading (wind, the foliage
 // texture array with alpha to coverage, LOD tint); its color word is packPrototypeFoliageColor (PrototypeWorld.h) and
 // it needs the foliage texture of RenderScene::setFoliageTexture (asserted at addMaterial / setMaterial).
 // S27c: ImpostorOctahedral and ImpostorBillboard are internal (a material cannot select them): the impostor LOD of a
@@ -291,7 +291,7 @@ constexpr int impostorBillboardClass  = int(PipelineClass::ImpostorBillboard) - 
 // The LOD index of the impostor in the statistics (RenderStatistics::instancesPerLod[kImpostorLod])
 constexpr int kImpostorLod = 4;
 
-// The material data model (§10.8; textures, normal maps and wind in S43)
+// The material data model (§10.8; no textures or normal maps)
 struct MaterialData
 {
     ShadingModel model = ShadingModel::FlatColor;

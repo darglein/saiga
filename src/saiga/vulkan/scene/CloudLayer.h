@@ -29,9 +29,9 @@ class SceneLightingSet;
  * tiling fBm, shader/vulkan/scene/lighting/cloud_noise.comp) and a camera-centred polar grid mesh at the altitude
  * (cloud_layer.vert/.frag) drawn after the sky in the scene pass ("scene.clouds"): depth tested against the scene, no
  * depth write, premultiplied alpha, with the earth's curvature and an alpha fade over the outer 30% of the radius. The
- * coverage is binding 3 of the lighting set: the cloud shadow of every surface (cloudShadow in shadows.glsl, S42's
- * hook) and the environment capture read it. The noise's histogram (read back once per seed) gives the mean coverage at
- * a cloudiness (the cloud shadow beyond its fade distance, the statistics). Volumetric clouds (S42) replace the mesh.
+ * coverage is binding 3 of the lighting set: the cloud shadow of every surface (cloudShadow in shadows.glsl) and the
+ * environment capture read it. The noise's histogram (read back once per seed) gives the mean coverage at a cloudiness
+ * (the cloud shadow beyond its fade distance, the statistics).
  */
 class SAIGA_VULKAN_API CloudLayer
 {

@@ -408,7 +408,7 @@ scopes and counters; `WorldApi::worldStatus`.
 - **P14 Compound colliders of tier 1 and prefab static parts.** Per chunk a grid of `cellsPerChunkSide`^2 cells
   (8 x 8 of 32 m); each non-empty cell is one static body with a `StaticCompoundShape` of its sub-shapes. Sources:
   - tier-1 instances of the chunk's placement at its effective version, without tombstones, of slots that are not
-    `Cosmetic` (§17.9), whose mesh name (`GeneratorSlot::meshes[meshSlot]`) has a collision asset of the same name;
+    `Cosmetic` (§12.1), whose mesh name (`GeneratorSlot::meshes[meshSlot]`) has a collision asset of the same name;
     pose from the instance's integers (x, z in 1/256 m, y in height units or `tierOnePosition` for re-snapped ones,
     yaw by `contentRotation` (the TrigTable half angle), uniform scale `scale / 1024` as a `ScaledShape`);
   - static parts of the plan (`staticList(chunk)`) whose mesh name has a collision asset (enclosed spaces' authored
@@ -654,8 +654,8 @@ index). `overlapSphere`: `CollideShape` with a `SphereShape`, entity bodies only
 
 - S29: `CharacterVirtual` movers, client proxy bodies, `PushImpulse`, owners simulating their bodies, the client
   branch of `ownerImpulse`, the mover's hold on `collisionReady`. S30: placed pieces (their cells reuse P14's), the
-  synchronous cell rebuild measurement at 10^4 pieces. S31: promotion. S39: buoyancy. S40: `RideFrame`. S35: camera
-  collision.
+  synchronous cell rebuild measurement at 10^4 pieces. S35: camera collision. Promotion, buoyancy and moving
+  platforms.
 - Constraints other than the vehicle (joints, ragdolls), soft bodies, debug drawing of colliders, physics materials
   per terrain cell, Jolt snapshots / rollback, cross-platform determinism.
 - `terrainHeight` of enclosed spaces stays 0 (a height query, not a ray cast against the authored geometry); the

@@ -176,8 +176,8 @@ S25 (world save directory) has no dependency in either direction (§22); where t
   `JoinAccept`; `World::send` to a peer that is not admitted (host) and every game message a client sends before it is
   `Joined` (client) are dropped and counted in that world's `NetStats::droppedNotJoined`.
 - **D14 A tombstone cap per chunk.** A chunk record holds at most `kMaxChunkTombstones` = 2^20 keys (a snapshot's
-  keys then fit a few MB; tier-1 content has at most thousands of candidates per chunk; grass edits are S31's masks,
-  not tombstones). `World::tombstone` and tombstone-on-edit refuse a key beyond it (a new check next to S23b's
+  keys then fit a few MB; tier-1 content has at most thousands of candidates per chunk; grass is not edited by
+  tombstones). `World::tombstone` and tombstone-on-edit refuse a key beyond it (a new check next to S23b's
   exhausted-sequence refusal; a log line, the world API's error).
 - **D15 No base snapshots.** They exist only for retired generator versions (§15.3), which S25 defers (its G17: the
   stage that first retires a version, proposed S27); that stage adds a flag bit (unknown bits are rejected today).

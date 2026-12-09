@@ -152,7 +152,7 @@ including `SpaceTemplate.h` (Scope 10).
 
 ```cpp
 using GeneratorId = uint16_t;                     // engine/ecs/Ids.h; 0 = the engine's FlatGenerator (A)
-enum SlotFlags : uint32_t { ReSnapOnEdit = 1, TombstoneOnEdit = 2, Cosmetic = 4 };   // (A) per slot, §12.2, §17.9
+enum SlotFlags : uint32_t { ReSnapOnEdit = 1, TombstoneOnEdit = 2, Cosmetic = 4 };   // (A) per slot, §12.2
 struct GeneratorSlot { std::string name; uint32_t flags = ReSnapOnEdit;              // (A) name and flags: content,
                        std::vector<std::string> meshes; };                           // saved in GENR; meshes:
                                                   // presentation only (not hashed, not saved), see Design notes
@@ -208,7 +208,7 @@ struct WorldPlan { // Set by the pipeline before plan() (unchanged by it, assert
                    uint64_t seed = 0; GenerationTemplate space;      // (A) read by plan/height/candidate/grassMask
                    // Filled by plan():
                    std::vector<Site> sites; std::vector<SpaceInstance> spaces;
-                   PlanGrid biomes, rivers; PlanGrid cloudCoverage;   // [S42] not hashed
+                   PlanGrid biomes, rivers; PlanGrid cloudCoverage;   // not hashed (no consumer)
                    // Filled by the pipeline after plan() returns (empty before, asserted):
                    std::map<ChunkId, std::vector<uint32_t>> sitesByChunk; };   // site indices per chunk, sorted
 class GeneratorList { public: void add(GeneratorId id, std::shared_ptr<const Generator> generator); };
@@ -894,7 +894,7 @@ refuses** (E11); adopting the host's pins is S26's (its handshake).
   the "every generated chunk" set of §15.3: S25.
 - The chunk store, stored bases, **retiring a version** (needs stored bases): S25.
 - The handshake (S26 replaces `GenerationState`), per-chunk snapshots, re-requests (S26).
-- Far content and `keptCount` use (S27). Colliders (S28). Pieces (S30). Promotion (S31).
+- Far content and `keptCount` use (S27). Colliders (S28). Pieces (S30). Promotion.
 - A runtime content-hash check between peers (§20). Prefab editor tooling (§14).
 
 ## Design notes

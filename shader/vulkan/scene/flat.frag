@@ -7,8 +7,8 @@
 #extension GL_GOOGLE_include_directive : require
 
 // The flat-color shading of RenderScene's instances (S18, docs/engine_design.md §10.8): the vertex color word (sRGB8
-// RGB + linear alpha) or the palette entry it indexes, times the material's base color; SmoothTextured without textures
-// renders its base color (textures in S43). Lit by shadeSurface (S36, lighting.glsl): the material's roughness and
+// RGB + linear alpha) or the palette entry it indexes, times the material's base color; SmoothTextured renders its
+// base color (no textures). Lit by shadeSurface (S36, lighting.glsl): the material's roughness and
 // metalness (or the palette entry's) and its emissive colour, the studio environment in clay mode, the physical light
 // with an environment. The alpha test of an alphaMask material: alpha * baseColor.a < 0.5 is discarded. Output (S17's
 // contract): linear values times the pre-exposure, or in clay mode display values (clamped, sRGB encoded here); a

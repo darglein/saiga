@@ -68,8 +68,8 @@ Part 2, tech-demo games (owner request; `docs/engine_design.md` §18.4):
   `main.cpp`.
 - No game tests: the saiga tests (`tests/`) test the engine, not the samples (owner decision, R-TEST-1).
 - Docs: §18.4 (the demos, their transitional parts), §18.1 (games as samples, `samples/games/common`), §17.2, R-TEST-1,
-  §20, §3, §5.3, the tech-demo work of later stages in §22 (S13, S16, S19, S20, S27, S28, S29, S34, S35, S36, S37, S38,
-  S39, S42), `AGENTS.md`.
+  §20, §3, §5.3, the tech-demo work of later stages in §22 (S13, S16, S19, S20, S27, S28, S29, S35, S36),
+  `AGENTS.md`.
 
 ## Out of scope
 

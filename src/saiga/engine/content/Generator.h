@@ -22,7 +22,7 @@ namespace Saiga
 {
 namespace Engine
 {
-// Per slot (§12.2, §17.9): exactly one of ReSnapOnEdit / TombstoneOnEdit
+// Per slot (§12.1, §12.2): exactly one of ReSnapOnEdit / TombstoneOnEdit; Cosmetic: no collider (§11)
 enum SlotFlags : uint32_t
 {
     ReSnapOnEdit    = 1,

@@ -158,7 +158,7 @@ automatically.
   interactive objects, player-built bases.
 - **Co-op multiplayer**: 2-8 players, one player hosts. Cheating is not a concern; clients are trusted (§13).
 - Worlds that live for months, across game updates (§15).
-- Desktop GPUs as the main target, scaling down to the Steam Deck (§17.10).
+- Desktop GPUs as the target (§17.10).
 - High performance where the cost is: rendering, culling, streaming, physics and replication on flat arrays and the GPU.
 - Readable game logic with object-oriented game objects (`class Npc : public Character`).
 - Developed mostly by coding agents: features are local, explicit, compile-checked and verifiable without a human.
@@ -181,9 +181,8 @@ The engine serves several games of the same genre. It offers capabilities; each 
 | Placed pieces with per-piece state and support queries (§6, §12.5) | building rules, stability, materials |
 | Simulation radius, per-entity `alwaysSimulate` (while the chunk is resident), catch-up hook on chunk reload (§9.6, §12.3) | what happens far from players |
 | Time of day and weather as replicated state, lighting that supports any time (§10.7) | day length, weather patterns |
-| Optional navigation module (§9.7) | whether NPCs path-find |
 | Generation pipeline: world plan -> chunk generation -> prefab stamps (§12.1) | the generators and prefabs |
-| Two material models (flat colors, smooth textured), post chain, analytic and volumetric fog, 2D or volumetric clouds, water with waves and underwater rendering (§10.5-§10.11) | the look, which effects are on per quality tier |
+| Two material models (flat colors, smooth textured), exposure and tone map, the lighting with time of day, shadows and local lights, the 2D cloud layer (§10.5-§10.11) | the look, which effects are on |
 
 ## 3. Current state
 
@@ -237,15 +236,15 @@ The engine serves several games of the same genre. It offers capabilities; each 
 | Co-op in one process: `--coop [delay]` (a hidden host world and the rendered client world over a loopback pair, interleaved stepping, the join policy hooks, MCP on both worlds) (§8.3, §16.2) | `src/saiga/engine/app/`, `src/saiga/engine/api/WorldApi.*`, `src/saiga/engine/gameplay/DestroyOwnedBy.*`, `tests/test_engine_app.cpp` | [exists: S16b] |
 
 The rows above describe what exists today; none of it is fixed (§0). **Known deviations in the prototype** (deviation,
-rule, stage that removes it):
+rule, where it is accepted; both stay on the prototype fixture permanently):
 
 - `#pragma omp` per-cell loops in `ForestRenderer.cpp` (the hook samples of `placeTrees`; deterministic, the sum is
   serial): R-PAR-1, accepted inside `vulkan/world/`, narrowed to the prototype fixture (`placeTrees` of `game_world`
-  and racing) until S48 (moved from S27, H18 of `docs/stages/S27_far_content.plan.md`).
+  and racing; H18 of `docs/stages/S27_far_content.plan.md`).
 - Float noise in the prototype height hook (`prototypeHeight`; the surface rule and the tile and pyramid formats are
   integer already): R-CONTENT-1, narrowed in S23a to the prototype fixture: the `HookGenerator` "prototype"
   (`integerOnly()` false, the host warns a networked session) registered by `samples/games/common/`, used by
-  `game_world`, racing, the goldens and the benchmarks until S48 (moved from S27, H18); the flight demo is on the integer
+  `game_world`, racing, the goldens and the benchmarks (H18 of the S27 plan); the flight demo is on the integer
   `OverworldGenerator` since S23c. Every other generator is integer only (the content toolkit, the lint, the committed hashes; §12.1).
 
 ## 4. Terms
@@ -284,8 +283,6 @@ rule, stage that removes it):
 │   sync/       extract (ECS -> RenderSink), physics sync                      │
 │   physics/    Jolt integration (physics/*.cpp, physics/internal/; S28)     │
 │   net/        ownership, replication, messages, transports                   │
-│   anim/       skeletons, animation state, pose evaluation                    │
-│   nav/        optional navigation module                                     │
 │   app/        EngineApp (own main loop), benchmark runner, camera rig        │
 │   tools/      engine MCP tools, scenario runner                              │
 │   content/    generation pipeline, prefab stamping (integer math)            │
@@ -355,15 +352,6 @@ Modeled on `saiga_vulkan` (`cmake/Module_CMakeLists.txt` is not used by the modu
 | 2 entities | players, NPCs, animals, items, projectiles, props, crafting stations with behavior | 10^2 - 10^5 resident | ECS (§7) | only what changes |
 | 3 services | renderer, physics, streaming, network, audio, input, MCP | a few | classes owned by `World` | n/a |
 
-- **Promotion** (tier 1/1p -> 2) [planned: S31]: `world.promote<FallingTree>(chunk, key, initial...)` writes a
-  tombstone (stable key, §12.1) into the chunk's modifications and creates an entity of the given `GameObject` class
-  with the same mesh (`RenderInstance`) and transform plus the initial components (e.g. `Collider`, `RigidBody`);
-  signatures in §12.5. A promotion is replicated as a normal spawn message of the new entity. The
-  promotion applies in the requesting step (§11). The tombstone is sent as a normal live modification to every client
-  that has the chunk loaded; clients hide the key when the modification arrives (a gap of up to one snapshot before
-  the entity appears is accepted).
-- **Demotion** (2 -> 1p) [planned: S31]: `world.demote(entity, pieceType)` turns a resting object into a placed piece
-  (game decides when).
 - Rule of thumb: what is numerous and does not change by itself is never an entity.
 
 ## 7. ECS [exists: S07 (Registry, storage, views, visit), S08 (World, commands, structural log, events, hierarchy), S26b (performance)]
@@ -703,7 +691,6 @@ struct WorldConfig                               // game policies (R-MECH-1)
     PhysicsConfig physics;                        // [exists: S28a] capacities, gravity, Jolt's job threads, the
                                                   // terrain height fields (bits 16, block 4), cells, the collision
                                                   // sets, PartColliders on/off (§11; validatePhysicsConfig)
-    bool navigation = false;                      // in S45 (§9.7)
     int interpolationDelaySteps = 6;              // S16: RenderPose samples the buffer this far behind (§13.4)
 };
 
@@ -727,7 +714,6 @@ struct SpaceTemplate                              // S20
     SpaceKind kind = SpaceKind::OpenWorld;        // OpenWorld (height map, sky) or Enclosed (authored scene)
     int baseSpacing = 2;                          // metres: 1 (257 x 257 tiles) or 2 (129 x 129 tiles); game_world: 1
     std::optional<int32_t> seaLevel = 0;          // S20: global water plane in height units, none if empty (§10.9)
-    WaveSet waves;                                // S39: Gerstner waves of the sea (§10.9)
     int32_t sizeChunks = 128;                     // S20: the space covers chunks [0, sizeChunks)^2 (128 = 32 km);
                                                   // pyramid, tiles and the region quadtree are bounded by it
     double simulationRadius = 384, fullRadius = 1000;   // §12.3; fullRadius exists from S23a (stamping),
@@ -897,8 +883,6 @@ class World
     void setRenderMesh(Entity e, const std::string& name);   // RenderInstance's name (a command during a step) [S19b]
     ExtractSystem& extract();                // catchUp, interpolatedPose (§10.3) [S19b]
     PhysicsWorld& physics();                 // §11 [exists: S28a]; queries need reads(SystemResource::Physics)
-    Animation& anim();                       // §10.6 [planned: S34]
-    Navigation& nav();                       // §9.7 [planned: S45]
     bool requestTransition(Entity e, Entity link);   // §12.4 [exists: S21, A7; S24: an arrival, returns bool]: any root
                                                      // (players, vehicles, driver entities); the pose copied
     bool requestArrival(Entity e, SpaceId space, const Vec3& position,
@@ -928,7 +912,6 @@ class World
                                                                        // enclosed space (its floor plane; the
                                                                        // physics floor equals it, S28a);
                                                                        // S23a: from the space's generator (§12.1)
-    double waterHeight(SpaceId space, double x, double z) const;       // §10.9 [planned: S39]
     Entity resolve(PersistentId id) const;                             // §9.6 [exists: S10]
     template <class... C> View<C...> ownedBy(uint8_t peer);   // §13.3 [exists: S16: one lookup per entity in the
                                                               // cached owner table]
@@ -1004,10 +987,10 @@ generic change detection (only the `Transform` flags), access declarations per s
 | 5 Physics | owner poses in (S16: `ownerPoseSystem`, host), then `physicsSystem` [exists: S28a]: the structural log (bodies removed at once, (re)created in log order), the collision sets (worlds without streaming), per body in entity order the space, frozen / held state, game moves, kinematic targets, velocity pushes and RigidBody field changes, Jolt's update per space in `SpaceId` order, the write-back of active dynamic bodies in entity order, kinematic children, sorted contacts -> `ContactEvent`s; character movers from S29 (§11) | host; clients consume the log and keep their collision sets |
 | 6 Transform | hierarchy, spatial grid, chunk membership | all |
 | 7 Streaming | S24 (streaming worlds): the residency update (centres, requests, unloads, the pool's completions applied), the `Simulated` evaluation, then stamping (§12.3; S23a's `chunk_stamp` alone without streaming). Before phase 1 of a streaming world the step-start refresh when the centres changed between steps and the evaluation of the changes made between steps (G5); phase 1's `spaceTransitionSystem` completes arrivals whose island is resident | all |
-| 8 Extract | changed transforms and animation -> `RenderSink` (§10.3); host: replication (§13.4); owners: owner-authoritative state (§13.3); structural log consumed. S16: after the phase's systems and their flush the World calls the replication (host) or the owner state and the `Ping` (clients), then the interpolation system (`RenderPose`); the game's phase-8 systems run before them (they are registered after the engine's), and only these calls can abort after the bookkeeping was staged | all |
+| 8 Extract | changed transforms -> `RenderSink` (§10.3); host: replication (§13.4); owners: owner-authoritative state (§13.3); structural log consumed. S16: after the phase's systems and their flush the World calls the replication (host) or the owner state and the `Ping` (clients), then the interpolation system (`RenderPose`); the game's phase-8 systems run before them (they are registered after the engine's), and only these calls can abort after the bookkeeping was staged | all |
 
 Commands are applied after every phase; events of this step become readable in the next step. Terrain and piece
-edits and promotions apply at the flush of the phase that requested them (between steps: immediately) (§12.2, §11);
+edits apply at the flush of the phase that requested them (between steps: immediately) (§12.2, §11);
 clients apply received live modifications in phase 1. S22: phase 8 (host) sends the ordered host state list
 (`Replication::hostStateList`: the terrain modifications of the step and of the edits between steps; S23b: the
 `TombstoneModification`s, a tombstone appended to the last entry if that is one of the same space with fewer than 4096
@@ -1204,7 +1187,7 @@ is no `config.ini`.
   6. render [exists: S19b]: the extract's catch-up (`ExtractSystem::catchUp`, §10.3), the game's
      `GameRenderHooks::beforeRender(app, alpha)` (the camera from `interpolatedPose` with `setViewCamera`, cosmetic
      instances, the prototype's settings and time), then the sink's `setInterpolation(world.alpha())` and `setCamera`
-     with the view camera, then `RenderScene::renderFrame`, which records and submits the frame (ImGui and game UI
+     with the view camera, then `RenderScene::renderFrame`, which records and submits the frame (ImGui
      included) and presents (no game callbacks in the recording; before S19b the game's `transfer` hook set the camera
      and the demos' meshes drew in the `render` hook). Skipped when rendering is disabled or no frame can be presented
      (`beforeRender` is not called with `--no-render`); frame callbacks registered with `onFrameRendered` run after each
@@ -1245,7 +1228,7 @@ struct EngineAppSetup
     bool headless = false;                                    // no window, offscreen images, no input
     int width = 1600, height = 900;
     bool vsync = true, validation = false;
-    RenderSceneParameters render;                             // MSAA samples (S13), tone map, exposure (S17); quality (S37)
+    RenderSceneParameters render;                             // MSAA samples (S13), tone map, exposure (S17)
     void (*scenarios)(ScenarioList&) = nullptr;               // for run_scenario
     void (*gameTools)(McpServer&, EngineApp&) = nullptr;      // game_* tools
     GameRenderHooks renderHooks;                              // S19b: init, shutdown, beforeRender, gui
@@ -1487,13 +1470,13 @@ not requested and resident on this peer (positions clamped to the space's chunk 
 Game systems that read events check `world.simulated(target)` before acting on a frozen target (the engine's
 `behaviourEventSystem` does; S24, §12.3).
 
-`update` writes intent; movement, animation, physics, damage, replication and rendering are systems over all entities.
+`update` writes intent; movement, physics, damage, replication and rendering are systems over all entities.
 Reusable mechanics (telegraphed attacks, projectiles, summons, status effects) are components plus systems.
 
 | Situation | Use |
 |---|---|
 | Unique or state-machine-heavy behavior (boss, quest NPC, player logic) | `GameObject` subclass, state in `<Name>State` |
-| Many similar simple objects (projectiles, particles, props) | components + system |
+| Many similar simple objects (projectiles, props) | components + system |
 | Reusable mechanic | component + system |
 | Numerous static content | tier 1; player-built: tier 1p |
 
@@ -1571,20 +1554,13 @@ in the same phase returns the pending ID) and accepts entities reserved in the s
   is in the world-state file or in one record of a commit, never both (G4).
 - The stored groups are part of `save()` (`EGRP`, §15.1) and of `world.hash()` (§17.4).
 
-### 9.7 Navigation (optional module) [planned: S45]
-
-`engine/nav/`: per-chunk navigation data (grid or navmesh) generated from terrain, authored space geometry and placed
-pieces, updated on edits, streamed with the full radius; `nav.findPath(space, from, to)`. Games enable it in
-`WorldConfig` if their NPCs path-find; otherwise steering only.
-
 ## 10. Rendering
 
 ### 10.1 RenderScene [exists: S13 frame shell, S17 HDR frame, S18 instances, S19a prototype passes, S20 terrain]
 
 The interface between the engine and `saiga_vulkan`; knows meshes, materials, regions and instances, not entities. Class
 `RenderScene` in `src/saiga/vulkan/scene/RenderScene.h`, value types (`MeshLods`, `MaterialData`, `StaticInstance`,
-`DynamicPose`, `RenderSceneParameters`, `QualityTier`, `EnvironmentState`, `LightData`, `WaterData`, `EmitterData`,
-`FogVolumeData`, `TerrainTileData`, `TerrainPyramidData`, `GrassMaskData`, `MeshId`, `MaterialId` and the handle types)
+`DynamicPose`, `RenderSceneParameters`, `EnvironmentState`, `LightData`, `TerrainTileData`, `TerrainPyramidData`, `GrassMaskData`, `MeshId`, `MaterialId` and the handle types)
 in `src/saiga/vulkan/scene/RenderSceneTypes.h`; `ChunkId`/`RegionId` from `saiga_core`. Constructed with
 `RenderScene(VulkanWindow&, const VulkanParameters&, const RenderSceneParameters&)` (S17 keeps the S13 constructor
 instead of `(VulkanBase&, VulkanWindow*, ...)`: its `VulkanRenderer` creates the device; a `HeadlessWindow` gives
@@ -1642,8 +1618,7 @@ void addMesh(MeshId id, const std::string& name, const MeshLods& lods, MaterialI
                             // 1..4 LODs, non-decreasing endDistance (asserted; equal: an empty LOD, never
                             // selected); one material; MeshLods::farCompensate (S27a: the far size compensation
                             // of far-managed instances, a bit of the mesh record); the impostor LOD: MeshLods::impostor
-                            // (S27c, §10.4: it starts at the last LOD's end, finite and below its endDistance);
-                            // skin: S34
+                            // (S27c, §10.4: it starts at the last LOD's end, finite and below its endDistance)
 void setMeshLodDistances(MeshId id, const std::vector<float>& endDistances, float boundsPadding);
                             // S19a: rewrites only the mesh record (same LOD count; no geometry upload, no bucket
                             // rebuild); the sets keep their unpadded AABB and largest scale, so their bounds follow
@@ -1664,7 +1639,7 @@ MeshId addGeneratedMesh(RegionId region, const MeshLods& lods, MaterialId materi
 void removeGeneratedMesh(MeshId mesh);                                                 // [S30]; drawn like others
 InstanceHandle addDynamic(MeshId mesh);                    // drawn after its first setDynamic
 void setDynamic(InstanceHandle h, const ChunkId& chunk, const DynamicPose& prev, const DynamicPose& curr,
-                uint32_t boneOffset = 0);                  // poses relative to the chunk; boneOffset from S34
+                uint32_t boneOffset = 0);                  // poses relative to the chunk; boneOffset unused
 void removeDynamic(InstanceHandle h);
 void setCamera(SpaceId space, const Vec3& position, const Quat& rotation, double fovy);   // double; fovy in radians;
                             // looks along -z; aspect from size(), nearPlane from the parameters (reversed-Z, infinite
@@ -1699,7 +1674,6 @@ void setImpostorDebug(bool on);                    // the debug tint per imposto
 ```
 
 ```cpp
-// planned
 // [exists: S20] as in RenderSink: setTerrainPyramid, setTerrainTile, removeTerrainTile, setGrassMask,
 // removeGrassMask, clearTerrain, patchTerrainTile, patchTerrainPyramid, terrainUploadsPending; plus
 // setFoliageTexture(foliageSeed) (S36: replaces S20's setPrototypeEnvironment(settings, seed), whose sun and fog are
@@ -1709,16 +1683,11 @@ void setImpostorDebug(bool on);                    // the debug tint per imposto
 // [exists: S36b] addLight(chunk, LightData) -> LightHandle, setLight, removeLight (the extract's entity lights), the
 // bulk path addLights(chunk, vector<LightData>) -> LightListHandle / removeLights (S30's piece lights, one list per
 // chunk), localLights (the CPU table), frameLights, lightClusters, shadowAtlas (statistics, previews, tests)
-// [planned: S38 fog volumes, S39 water, S41 emitters, S42 clouds]
 void setEnvironment(const EnvironmentState& env);   // sun/moon direction and intensity, sky, weather, fog, clouds
-// No absolute time reaches a shader: EnvironmentState carries per-effect phases (wind, foliage, flicker, particles)
-// computed in double on the CPU modulo each effect's period, as for the waves (§10.9).
+// No absolute time reaches a shader: EnvironmentState carries per-effect phases (wind, foliage, flicker) computed in
+// double on the CPU modulo each effect's period.
 LightHandle addLight(ChunkId chunk, const LightData& light); void setLight(LightHandle, const LightData&);
 void removeLight(LightHandle);
-void setWater(SpaceId space, const WaterData& water);   // sea level and waves (§10.9)
-FogVolumeHandle addFogVolume(ChunkId chunk, const FogVolumeData& volume); void removeFogVolume(FogVolumeHandle);
-EmitterHandle addEmitter(InstanceHandle attachTo, ChunkId chunk, const EmitterData& emitter);   // invalid handle:
-void removeEmitter(EmitterHandle);                                  // fixed position from EmitterData
 ```
 
 - **Mesh pool** [exists: S18] (`MeshPool`): one vertex buffer (`MeshVertex`, 28 bytes: position, octahedral normal as
@@ -1772,7 +1741,7 @@ void removeEmitter(EmitterHandle);                                  // fixed pos
   alpha-masked, two-sided, alpha-masked two-sided) with `formats()`; `instance.vert` reads `compacted[gl_InstanceIndex]`
   -> the instance -> the mesh record -> the material and passes the material and the color word (`flat uint`) to
   `flat.frag`: the flat-color model with a fixed sun and ambient (S36 adds lighting) and the material's emissive;
-  `SmoothTextured` without textures renders its base color (textures in S43); S17's output contract (clay mode: display
+  `SmoothTextured` renders its base color (no textures); S17's output contract (clay mode: display
   values, clamped, own sRGB encoding; otherwise linear times `preExposure()`).
 - The host renders only the space and regions around its own camera; chunks resident only for remote players get no
   GPU uploads.
@@ -1789,7 +1758,7 @@ void removeEmitter(EmitterHandle);                                  // fixed pos
   §17.7).
 - Required device feature (asserted): `drawIndirectFirstInstance`; without `multiDrawIndirect` (or with
   `RenderSceneParameters::allowMultiDrawIndirect = false`) draws are issued one by one.
-- **Prototype content** [exists: S19a; transitional; S20 replaced `setPrototypeTerrain` and the `HeightField` by the
+- **Prototype content** [exists: S19a; S20 replaced `setPrototypeTerrain` and the `HeightField` by the
   engine terrain and `setPrototypeEnvironment`, below] (`vulkan/scene/PrototypeWorld.h`, S19a's interface):
 
 ```cpp
@@ -1818,8 +1787,8 @@ uint32_t packPrototypeFoliageColor(int layer, float ao, float wind);   // the Pr
   any time, the frame asserts "PrototypeFoliage instances need the foliage texture of setFoliageTexture" when an
   instance set or a dynamic
   instance draws a mesh of the class and the texture does not exist; a game registers its foliage material with its
-  world, whose sink replays it before the render hooks set the environment). Transitional exception to the camera-relative
-  rule: the foliage rebuilds its float world xz (`position + (hi + lo) + camera.xz`) for the per-tree wind phase
+  world, whose sink replays it before the render hooks set the environment). Exception to the camera-relative
+  rule (the prototype fixture): the foliage rebuilds its float world xz (`position + (hi + lo) + camera.xz`) for the per-tree wind phase
   (valid within the prototype's 8 km). The scene draws read the **lighting block** (set 1, `SceneLighting`, owned by
   `SceneLightingSet` since S36a1b): S36a1c: the environment's light (§10.7) or clay's studio environment (S18's fixed
   light, or `prototypeStudio()` with the foliage texture); one light model (`shadeSurface`), the camera-relative position
@@ -1827,8 +1796,8 @@ uint32_t packPrototypeFoliageColor(int layer, float ao, float wind);   // the Pr
 - **Engine side** [exists: S19b]: `RenderInstance {std::string mesh;}` (`engine/components/RenderInstance.h`; a cached
   `MeshId`, not visited) selects what an entity renders, by the name of a mesh registered in the `World` (like `DataRef`:
   `visit` needs no World context, saves keep names, `world.hash()` hashes the name, so it does not depend on the
-  registration order). An empty name: tracked by the extract, not drawn (`interpolatedPose` of a character before
-  S34). Registered `Replicate::HostReliable` (rarely changing; names stay out of the snapshots) and saved. Every write of
+  registration order). An empty name: tracked by the extract, not drawn (e.g. for
+  `interpolatedPose` of a driver entity or a character drawn by cosmetic instances, the platformer hero). Registered `Replicate::HostReliable` (rarely changing; names stay out of the snapshots) and saved. Every write of
   the name goes through `World::renderMeshWritten` (`World::setRenderMesh`, the world API's `set_component` /
   `add_component` / `spawn`, the `add` path, the client's `Spawn` / `ComponentChange` / `Resync` apply): it resolves
   aliases (`World::registerMeshAlias(old, name)`), refuses an unknown name (the API: an error, nothing changes;
@@ -1882,7 +1851,7 @@ class RenderSink   // engine/sync/RenderSink.h [exists: S19b]; types from saiga/
     // [planned: S30] addGeneratedMesh(RegionId, const MeshLods&, MaterialId) -> MeshId, removeGeneratedMesh(MeshId)
     // [exists: S20] (A8, A9, A21): sent only through TerrainSystem's send point. A pyramid of another space or layout
     // starts a new GPU terrain set (D5; the sink drops the old set's tiles and masks itself, no removal calls) and
-    // carries the sea level until S39's setWater; a set tile or mask is replaced in place; masks leave with the grass
+    // carries the sea level; a set tile or mask is replaced in place; masks leave with the grass
     // radius. Tiles and patches are absolute int32 heights (no per-tile reference, E2): a patch is a sub-rectangle of
     // the tile's (pyramid's) sample grid, copied at the call, queued behind a pending full copy, ignored and counted
     // without a layer or for another space. S22 is the first caller of the patches
@@ -1901,8 +1870,6 @@ class RenderSink   // engine/sync/RenderSink.h [exists: S19b]; types from saiga/
     // VulkanRenderSink -> RenderScene::setFarParameters, RecordingRenderSink records the last), staticInstanceLimit()
     // and reserveStaticInstances(count) (RenderScene::staticInstanceLimit / reserveInstances: the far system's
     // effective cap and its reservation)
-    // [planned: S38 fog volumes, S39 water, S41 emitters, S42 clouds]: add/removeFogVolume, setWater,
-    // add/removeEmitter (as in RenderScene)
 };
 ```
 
@@ -2200,11 +2167,11 @@ tracks nothing and costs nothing):
     variants (flat colours with the palette and the alpha mask; the prototype foliage's texture and colours) in
     orthographic frames around the sphere, reads back and dilates. `--bake-impostors [dir]` writes every mesh's file.
 
-### 10.5 Frame structure and post-processing [exists: S17 (HDR frame), S19a (prototype passes, pre-pass, depth resolve); planned: S37 (post chain)]
+### 10.5 Frame structure and post-processing [exists: S17 (HDR frame), S19a (prototype passes, pre-pass, depth resolve)]
 
 - **Frame** [exists: S17]: `RenderScene` renders the scene into an HDR target (R16G16B16A16 float, MSAA with
-  `RenderSceneParameters::msaaSamples` clamped to the device's counts (by quality tier: S37), reversed-Z D32), resolves
-  it, composites the tone-mapped result into the swap chain image (or offscreen image), then ImGui and the game UI draw
+  `RenderSceneParameters::msaaSamples` clamped to the device's counts, reversed-Z D32), resolves
+  it, composites the tone-mapped result into the swap chain image (or offscreen image), then ImGui draws
   on top (single-sampled, in the same pass as post). Frame synchronization (frames in flight, timeline semaphore,
   deferred deletion) reuses `VulkanBase`; the HDR targets are shared by the frames in flight (sync2 barriers at the
   frame start and after the scene pass). GPU sections `transfer`, `cull` (S18: the culling passes, §10.2), `depth`
@@ -2218,79 +2185,44 @@ tracks nothing and costs nothing):
 - **Pre-exposure** [exists: S17, §10.1]: shaders write radiance multiplied by the previous frame's exposure, or by this
   frame's when the exposure changed by more than a factor of 16 (half floats end at 65504, small values lose precision;
   the sun disc is clamped); exposure is applied before tone mapping.
-- **Pass order** (stage in brackets; the pass exists from then on, the list is the target order):
-  1. shadow maps (cascades, far terrain horizon map, local light atlas; cached, §10.7) [exists: S36a2: the `shadow`
-     section with `shadow.cascades` (the updated cascades' depth passes) and `shadow.horizon` (the horizon map's chain
-     and rows) after `cull`; S36b: `lights` (the clustered light culling, after `cull`) and `shadow.atlas` (the shadow
-     atlas's faces)]
-  2. depth pre-pass (opaque content) [exists: S19a: the terrain and water draw and the opaque instance classes, the same
-     vertex shader with `invariant gl_Position`, then the scene pass with `EQUAL` and no depth write; off for the
-     prototype (`PrototypeSettings::depthPrePass`: its terrain already draws first, so the pre-pass only removes terrain
-     self-overdraw and measured slower); alpha-tested content (grass, foliage) keeps its depth-writing draw in the
-     scene pass (a deviation, revisited with S37's budgets)]
-  3. depth resolve (single sample; used by AO, fog, clouds, water, DOF) [exists: S19a: the depth resolve attachment of
-     the scene pass with `SAMPLE_ZERO` (lavapipe supports only it; reversed-Z "nearest" would be `MAX`, not needed
-     before S37's consumers), so grass, foliage and the callback's meshes are included; with 1 sample the depth image
-     itself carries `SAMPLED` usage; left in `eShaderReadOnlyOptimal`]
-  4. ambient occlusion (half resolution, normals reconstructed from depth) [S37]
-  5. opaque passes (terrain, instances, skinned characters, grass); they sample the AO texture (white before S37) and
-     apply it to the ambient term and, as specular occlusion, to the environment specular [S19]
-  6. sky [S19a: prototype sky, last in the scene pass (`EQUAL` at depth 0); S36a1c: the atmosphere in the physical path
-     (pass 1 of S36a1c, the `environment` section after transfer, computes its LUTs and the environment map), S20's
-     gradient with the studio light in clay mode]
-  7. MSAA resolve, tone-map weighted (custom resolve, not `resolveMode`, so bright edges do not alias: every sample
-     sanitized and weighted with `1 / (1 + luma(c * exposure / preExposure))`) [exists: S17]; in clay mode (Identity)
-     the hardware average (`resolveMode` average in the scene pass): the weighted resolve of display values would
-     darken anti-aliased edges far outside the golden tolerance
-  8. transparents on the far side of the water surface [S39]
-  9. water (§10.9) [S19a: the prototype plane stays a mode of the terrain draw in the opaque MSAA pass (a deviation:
-     after the resolve it would change the shoreline beyond the golden gate); S39: full water]; the refraction source is a copy of the HDR color taken
-     after pass 8 [S39; before S39 directly after pass 7]; writes its depth into the resolved depth (a copy is kept for
-     refraction and foam)
-  10. analytic fog composite on opaque and water: analytic height fog to the horizon, beyond the froxel range when
-      volumetric fog is on [S36-S38; S19a: the prototype's in-shader fog stays (per sample, before the clamp and
-      encoding; also in the instance shaders): a composite would change foliage edges beyond the golden gate; S36a1c:
-      the fog colour is the atmosphere's sky at the horizon, every scene fragment has its relative position (the
-      `SCENE_FOG` variant is gone)]
-  11. clouds composite (§10.11), applying analytic fog at their own (march) depth: 2D layer [exists: S36a1c: a mesh in
-      the MSAA scene pass after the sky, not a composite after the resolve]; ray march from the volumetric fog far
-      plane with depth-aware upsample [S42]
-  12. froxel volumetric fog composite inside its range (§10.5.1), nearest to the camera [S38]
-  13. transparents and particles on the camera side (sorted back to front per object; they apply fog in their own
-      shaders) [S39: transparents; S41: particles]
-  14. post chain: depth of field, bloom, exposure, tone mapping, color grading, upscaling of a reduced render
-      resolution (spatial: bilinear plus sharpening) [exists: S17 exposure and the ACES / identity tone map; S37: full
-      chain]
-  15. UI (ImGui, game UI) on the swap chain [exists: S13; S17: in the post pass]
-- **Anti-aliasing**: MSAA with alpha to coverage for foliage on every tier (sample count per tier). The Low tier
-  (Steam Deck) lowers the render scale and upscales spatially in the post chain. No temporal anti-aliasing, temporal
-  upscaling or motion vectors (§20). Each effect is switchable per game and tier (R-MECH-1).
+- **Pass order** (stage in brackets; the numbers are stable names used by the stage plans and have gaps):
+  - (1) shadow maps (cascades, far terrain horizon map, local light atlas; cached, §10.7) [exists: S36a2: the `shadow`
+    section with `shadow.cascades` (the updated cascades' depth passes) and `shadow.horizon` (the horizon map's chain
+    and rows) after `cull`; S36b: `lights` (the clustered light culling, after `cull`) and `shadow.atlas` (the shadow
+    atlas's faces)]
+  - (2) depth pre-pass (opaque content) [exists: S19a: the terrain and water draw and the opaque instance classes, the
+    same vertex shader with `invariant gl_Position`, then the scene pass with `EQUAL` and no depth write; off for the
+    prototype (`PrototypeSettings::depthPrePass`: its terrain already draws first, so the pre-pass only removes terrain
+    self-overdraw and measured slower); alpha-tested content (grass, foliage) keeps its depth-writing draw in the scene
+    pass (a deviation)]
+  - (3) depth resolve (single sample) [exists: S19a: the depth resolve attachment of the scene pass with `SAMPLE_ZERO`
+    (lavapipe supports only it; reversed-Z "nearest" would be `MAX`), so grass, foliage and the callback's meshes are
+    included; with 1 sample the depth image itself carries `SAMPLED` usage; left in `eShaderReadOnlyOptimal`]
+  - (5) opaque passes (terrain with the water plane, instances, grass) [S19]
+  - (6) sky [S19a: prototype sky, last in the scene pass (`EQUAL` at depth 0); S36a1c: the atmosphere in the physical
+    path (pass 1 of S36a1c, the `environment` section after transfer, computes its LUTs and the environment map), S20's
+    gradient with the studio light in clay mode]
+  - (7) MSAA resolve, tone-map weighted (custom resolve, not `resolveMode`, so bright edges do not alias: every sample
+    sanitized and weighted with `1 / (1 + luma(c * exposure / preExposure))`) [exists: S17]; in clay mode (Identity)
+    the hardware average (`resolveMode` average in the scene pass): the weighted resolve of display values would
+    darken anti-aliased edges far outside the golden tolerance
+  - (9) water (§10.9): the plane is drawn in pass (5) as a mode of the terrain draw in the opaque MSAA pass [S19a: a
+    pass after the resolve would change the shoreline beyond the golden gate]
+  - (10) height fog: analytic height fog to the horizon [S19a: the prototype's in-shader fog (per sample, before the
+    clamp and encoding; also in the instance shaders), not a composite: a composite would change foliage edges beyond
+    the golden gate; S36a1c: the fog colour is the atmosphere's sky at the horizon, every scene fragment has its
+    relative position (the `SCENE_FOG` variant is gone)]
+  - (11) clouds (§10.11): the 2D layer [exists: S36a1c: a mesh in the MSAA scene pass after the sky, not a composite
+    after the resolve]
+  - (14) post: exposure and tone mapping [exists: S17 exposure and the ACES / identity tone map]
+  - (15) UI (ImGui) on the swap chain [exists: S13; S17: in the post pass]
+- **Anti-aliasing**: MSAA with alpha to coverage for foliage. No temporal anti-aliasing, temporal upscaling or motion
+  vectors (§20). Each effect is switchable per game (R-MECH-1).
 - **Clay mode** (`WorldSettings::shading = WorldShading::Clay` [exists], the prototype's gray look) is a debug shading
   mode, used for golden images; it bypasses materials and tone mapping (identity), keeps geometry and lighting.
 
-#### 10.5.1 Volumetric fog [planned: S38]
+### 10.6 Camera [planned: S35]
 
-Froxel grid aligned to the view frustum (default 160 x 90 x 64 at High, exponential depth slices up to 300 m; Medium
-half resolution, Low off), filled in compute with density from `Weather` (fog density, height falloff), fog volumes
-(`FogVolume` component -> `RenderScene::addFogVolume`, S38) and the cloud density field (§10.11); lit by sun/moon
-(cascade shadows) and the clustered local lights; temporally filtered (reprojection of the froxel grid with the previous
-camera); integrated front to back into a scattering/transmittance volume sampled by the froxel fog composite (opaque and
-water, §10.5 pass 12) and the transparent shaders. Beyond its range the analytic height fog continues to the horizon
-with matching density at the boundary. Files: `shader/vulkan/render/volumetric_fog_*.comp`, pass in `RenderScene`.
-
-### 10.6 Characters, animation and camera [planned: S34 (characters, animation), S35 (camera)]
-
-- Skinned meshes (glTF via assimp) with low bone counts; GPU skinning in the vertex shader from a bone palette buffer
-  (`boneOffset` in the dynamic instance, reserved from S18). Skinned meshes have LODs (fewer bones and triangles) and an
-  impostor as the far LOD; the animation update rate scales with distance.
-- `AnimationState` (clips, times, blend weights) is simulation state, `OwnerAuthoritative` for owned characters (written
-  by a `RunOn::Both` animation-control system on the owner), replicated otherwise. Render poses are evaluated per frame
-  at the interpolated animation time for visible characters (`engine/anim/`, `JobPool::parallelFor`, writes no
-  components), not replicated; step-rate evaluation exists only for `evaluateBone`. Visual attachments (weapons, carried
-  items) are `RenderAttachment {Entity parent; uint16 bone; offset}`, resolved in the extract or on the GPU; the
-  simulation `Transform` of an attached entity follows a fixed socket offset from the parent's root, so simulation never
-  depends on pose LOD. Gameplay that needs bone positions (hit boxes) calls `anim.evaluateBone(e, bone)`, evaluated from
-  `AnimationState` at full rate, independent of LOD.
 - Third-person camera rig (`engine/app/`): orbit around the local player, collision against terrain, instances and
   pieces, look input applied per frame (§8.3); games configure it.
 
@@ -2302,8 +2234,8 @@ with matching density at the boundary. Files: `shader/vulkan/render/volumetric_f
   visibility). [exists: S36a1a]
 - **Shading model**: physically based (GGX specular with energy-conserving diffuse, metal/roughness from the
   materials, §10.8), light intensities in physical units (sun illuminance in lux, local lights in lumen). S36 uses a
-  fixed or per-time-of-day exposure from a game parameter (goldens use the fixed exposure of §17.6); auto exposure with
-  per-game limits (S37) handles day and night. Both material models use it. [exists: S36a1: `shadeSurface` of
+  fixed or per-time-of-day exposure from a game parameter (goldens use the fixed exposure of §17.6). Both material
+  models use it. [exists: S36a1: `shadeSurface` of
   `shader/vulkan/scene/lighting/lighting.glsl` in every scene pass (`pbr.glsl`: GGX, height-correlated Smith, Schlick,
   the multi-scatter compensation with the BRDF LUT; the direct light of the sun and the moon through the atmosphere's
   transmittance LUT per pixel, the shadow light's cloud shadow); one light model since the a1c flip (the S19a model,
@@ -2313,8 +2245,7 @@ with matching density at the boundary. Files: `shader/vulkan/render/volumetric_f
   with the foliage texture, without fog in an enclosed space; `RenderScene::setStudioEnvironment` overrides it), so clay
   reproduces S19a exactly and ignores time, weather, sky and clouds; flat-colour instances keep their material colour.
   Games with an environment render **ACES by default** (`enableEnvironment` of `samples/games/common`; `--tonemap
-  identity` gives the clay view). Until S43's materials the prototype's surfaces have constant albedo colours in the
-  physical path (`PrototypeSettings::colors`: ground, rock by slope, shore, water, grass, leaves, bark). [exists:
+  identity` gives the clay view). The prototype's surfaces have constant albedo colours in the physical path (`PrototypeSettings::colors`: ground, rock by slope, shore, water, grass, leaves, bark). [exists:
   S36a1]
 - `WorldTime` fields: `double timeOfDay` (hours, [0, 24)), `int64 day`, `double rate` (game seconds per simulated
   second, a time multiplier in [-3600, 3600]; 0 freezes the time; replicated and saved, so agents and the UI change the
@@ -2359,8 +2290,8 @@ with matching density at the boundary. Files: `shader/vulkan/render/volumetric_f
 - **Shadow light** [exists: S36a2]: the sun while its ground illuminance (the top illuminance through an air-mass model
   of the clear atmosphere) is above the moon's, with a hysteresis of a factor 2 (no alternation), else the moon; none
   when both are below the horizon (no cascade, factor 1). Clay's shadow light is the studio sun.
-- **Sun and moon cascades** [exists: S36a2] (`CascadedShadows`, `LightingParameters` a2 fields, cascade count and
-  resolution per quality tier from S37): splits `lambda * log + (1 - lambda) * linear` up to `shadowDistance`; light
+- **Sun and moon cascades** [exists: S36a2] (`CascadedShadows`, `LightingParameters` a2 fields: cascade count and
+  resolution): splits `lambda * log + (1 - lambda) * linear` up to `shadowDistance`; light
   space with z towards the light and x = `normalize(cross(north, z))` (north = -z, (1, 0, 0) near the zenith); a cascade
   updated every frame is fitted to the bounding sphere of its frustum slice (rotation invariant), a staggered one
   (`cascadeInterval` > 1) around the camera with the slice's far corners plus the camera's move until its next update
@@ -2374,7 +2305,7 @@ with matching density at the boundary. Files: `shader/vulkan/render/volumetric_f
   lacks linear filtering); a blend band at each rectangle's border into the next cascade (beyond the last: lit). Casters:
   the multi-view culling (§10.2) with the classes' `ShadowPipelineTable` (opaque, alpha-masked, two-sided, the
   prototype foliage with the frame's wind phases; the impostor classes (S27c, `shadow_impostor.vert/.frag` with set 2,
-  §10.4); a class without an entry casts nothing: S34's skinned class registers its entry) and the **terrain** up to `cascadeCasterDistance` towards the light at every
+  §10.4); a class without an entry casts nothing) and the **terrain** up to `cascadeCasterDistance` towards the light at every
   elevation with the main view's LOD and morph (`TerrainPass::selectForShadow`, D24). Golden mode (`forceFullUpdates`)
   updates every cascade every frame. Defaults (Q6, measured): 4 x 2048 at 1500 m (the game sets more, flight 2500 m).
 - **Far terrain horizon map** [exists: S36a2] (`HorizonShadows`, D11, D25): a world-anchored RG32F map (1024^2 over
@@ -2391,11 +2322,11 @@ with matching density at the boundary. Files: `shader/vulkan/render/volumetric_f
 - Receivers: `shadowFactor = cascades x horizon x clouds` (`shadows.glsl`, evaluated once per fragment; the grass
   evaluates it per vertex, the terrain has a variant without the cascade and horizon code while both are off).
 - **Local lights** (point and spot; color, intensity, range, optional flicker): clustered forward light culling with a
-  light budget per quality tier. **Shadowed local lights**: the most important shadowed lights take tiles of a shadow
-  atlas until it is full: a **tile budget** (64 tiles of 512 at High = 10 point or 64 spot lights; S37 maps tiers to
-  it); the rest are unshadowed. The atlas is **cached**: a face is re-rendered only when its light or a caster in its
-  range changed, with static and dynamic casters in separate layers and a per-tier budget of re-rendered faces per
-  frame. Lights come from entities (`LightSource` component, presentation, host-authoritative: its on/off state is
+  light budget. **Shadowed local lights**: the most important shadowed lights take tiles of a shadow
+  atlas until it is full: a **tile budget** (64 tiles of 512 = 10 point or 64 spot lights); the
+  rest are unshadowed. The atlas is **cached**: a face is re-rendered only when its light or a caster in its
+  range changed, with static and dynamic casters in separate layers and a budget of re-rendered faces per frame
+  (`facesPerFrame`). Lights come from entities (`LightSource` component, presentation, host-authoritative: its on/off state is
   replicated reliably from the host, an owner switches its light through the game's systems)
   and from placed pieces (per-chunk light lists in the 1p data, §12.5, so a base with hundreds of torches creates no
   entities). [exists: S36b, M5 of the S36 plan:
@@ -2430,44 +2361,44 @@ with matching density at the boundary. Files: `shader/vulkan/render/volumetric_f
     dynamic faces first, then the invalid static faces by importance and age, at most `facesPerFrame`; a light is
     unshadowed until each of its faces was rendered once. Receivers (`atlas_shadow.glsl`): the face by the major axis,
     one 2 x 2 linear comparison, a bias in D16 steps and a normal offset in texels.]
-- **Indirect light: ambient + ambient occlusion only.** Sky ambient (from the sky color, §10.11, per-space ambient
-  settings for dungeons and caves) modulated by screen-space ambient occlusion. Accepted limitation: interiors of
+- **Indirect light: ambient only.** Sky ambient (from the sky color, §10.11, per-space ambient settings for dungeons
+  and caves), modulated by the surface's own occlusion term (e.g. the foliage's per-vertex value); no screen-space
+  occlusion. Accepted limitation: interiors of
   player-built houses do not darken by themselves (caves and dungeons are separate spaces with their own ambient,
   §12.4); games use per-space ambient, light placement and
   exposure to compensate. The lighting code keeps indirect light behind one interface (`AmbientProvider`), so probe-
   or occlusion-based methods can be added later without changing materials or passes. [exists: S36a1: `SkyAmbient`
   (the only `AmbientProvider`) gives the environment map's SH9 irradiance times `ambientScale`, at least `minAmbient`;
-  the AO input is white until S37]
-- **Reflections**: a sky environment map (re-rendered as the time of day changes) for specular everywhere;
-  screen-space reflections on water (§10.9). No local reflection probes. [exists: S36a1c: `EnvironmentMap`: a capture
+  the occlusion term is the mesh's (1 without one)]
+- **Reflections**: a sky environment map (re-rendered as the time of day changes) for specular everywhere. No
+  screen-space reflections, no local reflection probes. [exists: S36a1c: `EnvironmentMap`: a capture
   cube (the sky-view LUT without the sun disc, the ground below the horizon, the 2D clouds) with box mips, a front and
   a back prefiltered cube (`environmentResolution`, 5 GGX mips, 32 samples of a fixed set) and SH9 from the capture's
   32 x 32 box mip; a re-capture is due when the sun or moon moved more than `environmentUpdateDegrees`, the weather or
   the camera height changed, and is spread over 7 frames (capture, one mip per frame, the SH); the back is swapped in
   only when complete; `forceFullUpdates` and the first capture do it in one frame]
 - **Night**: moonlight, minimum ambient and exposure limits are parameters; how dark the night is is game policy.
-- Weather parameters feed fog, sky, wetness and snow in the material shaders.
+- Weather parameters feed the fog (rain scales its density), the sky and the clouds; `snowCover`, `waveAmplitude` and
+  `waveSteepness` are state only (no consumer).
 - Nothing far away bakes lighting (§10.4).
 - Not provided: global illumination with bounce light, contact shadows, foliage translucency (can be added as options
   later).
 
-### 10.8 Materials [exists: S18 (data model); planned: S43 (full set)]
+### 10.8 Materials [exists: S18 (data model)]
 
 The engine supports two shading models; a game uses either or both (per material, R-MECH-1):
 
 | Model | Data | Normals |
 |---|---|---|
 | **Flat colors** | per-vertex color or palette index (one palette texture per game), roughness/metalness per palette entry | flat (face normals; vertices duplicated per face at mesh import) |
-| **Smooth textured** | low-resolution albedo texture (point or linear filtered, game choice), optional normal map, roughness | smooth vertex normals, optional normal map |
+| **Smooth textured** | the material's base color, roughness and metalness (no textures) | smooth vertex normals |
 
-- Common: alpha-tested masks for foliage (alpha to coverage), emissive color (fires, glowing objects), wind
-  parameters, two-sided flag; wetness and snow from weather applied by the shader.
-- Material parameters are a data file type (`data/<game>/material.json`, S43); `WorldSetup::renderAssets` reads them and
-  calls `registerMaterial` (before S43 materials are registered in code). Meshes reference materials by name; textures
-  go into texture arrays per format to keep draws batched (one material buffer, indices per instance/mesh, no
-  per-material descriptor sets).
+- Common: alpha-tested masks for foliage, emissive color (fires, glowing objects), two-sided flag; wind weights in the
+  prototype foliage.
+- Materials are registered in code (`registerMaterial`, from `WorldSetup::renderAssets`). Meshes reference materials
+  by name; one material buffer with indices per mesh keeps draws batched (no per-material descriptor sets).
 - Impostor baking (§10.4) bakes albedo, normal and material parameters, so far content relights correctly (S27c: the
-  flat-colour model, the `SmoothTextured` base colour and the prototype foliage; textured parameters with S43).
+  flat-colour model, the `SmoothTextured` base colour and the prototype foliage).
 - **Data model** [exists: S18]: `struct MaterialData { ShadingModel model; bool usePalette; vec4 baseColor; float
   roughness, metalness; vec3 emissive; bool alphaMask, twoSided; uint8_t pipelineClass; }` (`pipelineClass` 0 derives
   the class from `alphaMask` / `twoSided`: opaque, alpha-masked, two-sided, alpha-masked two-sided; S19a adds
@@ -2479,38 +2410,18 @@ The engine supports two shading models; a game uses either or both (per material
   alpha * `baseColor.a` < 0.5. Palette and materials may change after the first frame (rewritten by transfer
   commands, reached through the per-frame descriptor sets).
 
-### 10.9 Water [planned: S39]
+### 10.9 Water plane [exists: S20]
 
-- **Sea level**: one global water plane per open-world space at `SpaceTemplate::seaLevel` (integer height units;
-  enclosed spaces have none unless set). Everything below sea level is water, including pits dug inland (accepted,
-  as in Valheim): there are no water extents, no lakes at other levels and no fill logic; digging below sea level
-  simply exposes water. Rivers are channels carved below sea level by the world plan (§12.1): there is no sloped water.
-  The terrain is a height field, so there is no water under solid ground.
-- **Waves**: a fixed set of Gerstner waves per space (`SpaceTemplate::waves`: directions, wavelengths, speeds); weather
-  scales only amplitude and steepness (a replicated value in `Weather`, blended slowly). The waves are a function of
-  position and the simulation clock `world.time()` (never `WorldTime`, which games may skip). `world.waterHeight(space,
-  x, z)` (double) inverts the horizontal displacement with a fixed number of iterations. The shader gets each wave's
-  phase at the camera origin (computed in double on the CPU, modulo 2 pi) and adds only the camera-relative part; CPU
-  and GPU agree within a tolerance. On clients `world.time()` is the estimated host time (§13.4).
-- **Buoyancy** (needs S28 physics): bodies with `Buoyancy {sample points, volume}` sample `waterHeight` in phase 5 and
-  get forces through `PhysicsWorld`.
-- **Exclusion volumes**: meshes (e.g. a boat's interior) that mask the water surface and the underwater test, so hulls
-  stay dry.
-- **Rendering**: camera-centered clipmap grid displaced in the vertex shader (to the horizon at High), refraction from
-  the resolved scene color and depth, sky and screen-space reflections (per tier), shore foam from the terrain depth.
-- **Underwater**: when the camera is below the surface (and not in an exclusion volume): underwater
-  fog and absorption, the surface seen from below, optional caustics, a post effect at the water line.
+- One global water plane per open-world space at `SpaceTemplate::seaLevel` (integer height units; none if empty;
+  enclosed spaces have none). Everything below sea level is water, including pits dug inland (accepted, as in
+  Valheim): there are no water extents, no lakes at other levels and no fill logic; digging below sea level simply
+  exposes water. The terrain is a height field, so there is no water under solid ground. Rivers are channels carved
+  below sea level by the world plan (§12.1): there is no sloped water.
+- The plane is a mode of the terrain draw (`TerrainPass`, snapped to 4096 m) in the opaque MSAA pass (§10.5 pass 9),
+  shaded with the prototype's water colour. It is presentation only: there are no waves, no water height query and no
+  buoyancy.
 
-### 10.10 Particles and effects [planned: S41]
-
-- GPU particle system: emitters (data files: spawn rate, lifetime, velocity, size and color curves, texture atlas,
-  blend mode, lit or unlit) simulated in compute shaders, rendered sorted back to front per emitter, budget per
-  quality tier.
-- Effects are presentation: emitters are attached to entities (`ParticleEmitter`, `Replicate::Never`) or started by
-  cosmetic events (§13.4); they never affect simulation state.
-- Rain and snow are screen/camera-local particle fields driven by `Weather`.
-
-### 10.11 Sky and clouds [exists: S36a1c (atmosphere, sun, moon, stars, the 2D cloud layer and its shadows); planned: volumetric clouds S42]
+### 10.11 Sky and clouds [exists: S36a1c (atmosphere, sun, moon, stars, the 2D cloud layer and its shadows)]
 
 - Physically based atmosphere (sun and moon, time of day from `WorldTime`), stars at night; the sky color also drives
   ambient light and fog color. [exists: S36a1c: `Atmosphere`, Hillaire 2020: the transmittance (256 x 64) and
@@ -2519,38 +2430,24 @@ The engine supports two shading models; a game uses either or both (per material
   the limb-darkened sun disc (clamped below the fp16 limit after the pre-exposure), the moon disc lit by the sun
   direction and hashed stars in the celestial frame (at least 1.5 px, no twinkle); the fog colour is the sky-view LUT
   at the horizon in the view's azimuth; cloudiness greys the sky, rain multiplies the fog density]
-- **Clouds**, two mechanisms (game and quality tier choose, R-MECH-1):
-  - **2D cloud layer**: a textured layer at a fixed altitude driven by `Weather` (cloudiness, `cloudOffset`); cheap,
-    Steam Deck tier and fallback; its coverage texture is projected as the cloud shadow. [exists: S36a1c:
+- **Clouds**:
+  - **2D cloud layer**: a textured layer at a fixed altitude driven by `Weather` (cloudiness, `cloudOffset`); its
+    coverage texture is projected as the cloud shadow. [exists: S36a1c:
     `CloudLayer`: a tiling 1024^2 R8 fBm coverage of 16 km from `CloudSettings::seed` (the cloudiness mapped through
     the noise's histogram, so the mean coverage follows it), a camera-centred polar grid at `CloudSettings::altitude`
     with the earth's curvature and an alpha fade over the outer 30% of its radius, drawn in the MSAA scene pass after
-    the sky (`scene.clouds`, depth tested, premultiplied); `cloudShadow()` in `shadows.glsl` (S42's hook) projects the
+    the sky (`scene.clouds`, depth tested, premultiplied); `cloudShadow()` in `shadows.glsl` projects the
     receiver along the shadow light to the layer (1 at and above it, the mean coverage beyond `shadowFade` of the
     projected distance); the clouds are in the environment map]
-  - **Volumetric clouds (optional)**: a cloud band between two altitudes per space (e.g. 600-1500 m; mountains reach
-    into and above it). Density from tiling 3D noise textures shaped by `Weather` (cloudiness, `cloudOffset`) and
-    optional per-region coverage maps from the world plan. Ray-marched in a compute pass at reduced
-    resolution with temporal reprojection, **depth aware** (the march stops at the scene depth, so clouds wrap around
-    mountains and lie in valleys), lit by sun/moon with a short light march and ambient from the sky.
-  - **Inside and above the clouds**: the same density field feeds the froxel volumetric fog near the camera (§10.5.1),
-    so hiking up a mountain walks through the cloud as fog and comes out on top with the cloud layer below; seen from
-    above, the clouds are rendered with the same ray march looking down, and terrain and far content below are
-    attenuated by the clouds' transmittance.
-  - **Cloud shadows**: a top-down transmittance map over the camera region (updated incrementally) darkens terrain,
-    instances and water and is used by the volumetric fog; beyond the map, cloud shadows fade to the average
-    transmittance.
 - Clouds are presentation: they never affect simulation state; `Weather` (replicated) makes all peers see the same
-  coverage, the exact shapes may differ slightly between peers (not replicated).
+  coverage.
 
 ### 10.12 View distance
 
-At the High tier terrain and forests are visible to the horizon (20+ km): terrain through the coarse levels and the
-pyramid (§12.2), forests through the region quadtree with impostors at every level (§10.4), water to the horizon.
-Lower tiers reduce the far-content budgets and distance and hide the edge with fog (§17.9). S27a: the far content's
-view distance is `FarContentSettings::viewDistance` (default 30 km; nodes beyond it are dropped, every far-managed
-instance fades out before it), a runtime setting with `levelRatio`, `fullDistance` and `minPixels` (S37 maps the tiers
-to them).
+Terrain and forests are visible to the horizon (20+ km): terrain through the coarse levels and the pyramid (§12.2),
+forests through the region quadtree with impostors at every level (§10.4), the water plane to the horizon. S27a: the
+far content's view distance is `FarContentSettings::viewDistance` (default 30 km; nodes beyond it are dropped, every
+far-managed instance fades out before it), a runtime setting with `levelRatio`, `fullDistance` and `minPixels`.
 
 ## 11. Physics (Jolt) [exists: S28a (core), S28b (vehicles); planned: S29 (characters, proxies)]
 
@@ -2660,7 +2557,7 @@ class PhysicsWorld
   `ScaledShape`). A tombstone rebuilds the cells that held the changed keys, a placement version change every cell, a
   terrain edit the cells of re-snapped instances in its box. Measured (S28a, 10^4 boxes per chunk, RelWithDebInfo):
   `StaticCompoundShape` rays 0.44 us, `MutableCompoundShape` 0.61 us, spheres equal, a cell rebuild about 0.09 ms in
-  both: static is kept (`PhysicsConfig::mutableCells` false). Piece edits and promotions (S30, S31) reuse the cells;
+  both: static is kept (`PhysicsConfig::mutableCells` false). Piece edits (S30) reuse the cells;
   their 10^4-pieces rebuild cost is measured in S30 (a shape filter is the planned fallback, §20).
 - **Collision assets and the hash** (P15, P14): `WorldSetup::collisionAssets` (§7.9). Host and clients must agree on
   their colliders: `collisionHash` (the terrain collider parameters, the setup statics with their assets and, per
@@ -2670,8 +2567,8 @@ class PhysicsWorld
   covered by `prefabCollisionHash` over the host's plans (generation info), which a client compares over the plans it
   adopts or has; `JoinRequest` also carries the static collision hash (no slots) for worlds without generation info.
 - **`ownerImpulse`** (P18): host-owned roots in S28a (`physics().addImpulse`); a client-owned root is refused until S29.
-- **Characters**: `JPH::CharacterVirtual` for players and important characters (this is `characterMoveSystem`; with
-  `RideFrame` it uses the platform pose written by this step's Jolt update; after the step, entity order,
+- **Characters**: `JPH::CharacterVirtual` for players and important characters (this is `characterMoveSystem`; after
+  the step, entity order,
   `CharacterVsCharacterCollisionSimple`). A cheaper mover for many creatures is added when a game needs it. Every
   character has `Collider` + `RigidBody{Kinematic}`: on its owner this body is the `CharacterVirtual` inner body
   (`mInnerBodyShape`); on the host for client-owned characters, and on clients for remote characters, it is the
@@ -2863,7 +2760,6 @@ class Generator   // engine/content/Generator.h [exists: S23a]; implemented by g
 struct WorldPlan { uint64_t seed; GenerationTemplate space;              // set by the pipeline
                    std::vector<Site> sites; std::vector<SpaceInstance> spaces;
                    PlanGrid biomes, rivers;                             // integer grids at plan resolution
-                   PlanGrid cloudCoverage;  // [S42] presentation only, not in the content hash
                    std::map<ChunkId, std::vector<uint32_t>> sitesByChunk; };   // filled by the pipeline
 struct Site { uint32_t key; std::string prefab; uint16_t prefabVersion; int64_t x, z;   // integer metres
               uint8_t quarterTurns; int32_t baseHeight;   // prefab y = 0 (convention: the natural height there)
@@ -2876,7 +2772,8 @@ struct Candidate { uint16_t meshSlot; int32_t x, z;   // 1/256 m, chunk relative
                    uint16_t yaw;                         // index into the integer sin/cos table
                    uint16_t scale;                       // 1/1024
                    uint32_t flags; };                    // game bits: hashed, not interpreted
-enum SlotFlags : uint32_t { ReSnapOnEdit = 1, TombstoneOnEdit = 2, Cosmetic = 4 };   // per slot: one edit flag
+enum SlotFlags : uint32_t { ReSnapOnEdit = 1, TombstoneOnEdit = 2, Cosmetic = 4 };   // per slot: one edit flag;
+                                                                                     // Cosmetic: no collider (§11)
 // GeneratorId 0 is the engine's FlatGenerator (flat, no terrain, legacy); a template names its generator
 // (SpaceTemplate::generator). Registration checks (every build): at most 200 slots (200-255 are engine keys),
 // candidatesPerChunk <= 2^24, unique slot names, one edit flag per slot, per version 1..version() keptCount(v, slot, 0)
@@ -2892,7 +2789,7 @@ void GeneratorList::add(GeneratorId id, std::shared_ptr<const Generator> generat
 - `HookGenerator` (`engine/terrain/`, not content, not linted) adapts an S20 height hook (`TerrainHeightHook`, called
   with `plan.seed`) to the interface: clamped heights, no slots or sites, `legacyTerrain`, with terrain, S20's grass
   rule for its masks (S23b: its exact thresholds, `grassRule()`, are the terrain's mask rule of a legacy space, §10.1). The games' prototype fixture is the `HookGenerator` "prototype" (float noise, `integerOnly()`
-  false; `samples/games/common/PrototypeSpace.h`), used by `game_world` and racing until S48 (moved from S27, H18 of the S27 plan; flight until S23c).
+  false; `samples/games/common/PrototypeSpace.h`), used by `game_world` and racing (H18 of the S27 plan; flight until S23c).
 - **The first game generator** (S23c; S27e: version 2, placement only, the hierarchical counter order and the thinning
   curves of §10.4, its entry and far block in flight's hash file, §18.4): flight's `OverworldGenerator` "flight_overworld" v1
   (`samples/games/flight/content/`, linted): land over the whole 32 km space at base spacing 1 (after the live demo:
@@ -3034,8 +2931,8 @@ it) (S23a: a space's height comes from its generator; an enclosed space has none
   (D5, D6): `readiness(space, camera, radius)` is the fraction of the pyramid plus the desired tiles within the radius
   sent to the sink; the sink holds one GPU terrain set (the camera's space), rebuilt on a space or layout change
   (`clearTerrain` for a view space without terrain); other spaces keep only their CPU pyramid.
-- **Terraforming** [exists: S22] (engine mechanism; whether, where and how strongly a game terraforms is policy, R-MECH-1;
-  limits and protected areas: S44): `void World::editTerrain(SpaceId space, const TerrainBrush& brush)` with
+- **Terraforming** [exists: S22] (engine mechanism; whether, where and how strongly a game terraforms is policy, R-MECH-1,
+  as are limits and protected areas): `void World::editTerrain(SpaceId space, const TerrainBrush& brush)` with
   `TerrainBrush {enum Op : uint8_t {Add, Subtract, Flatten, Smooth, Count} op; Vec3 center; double radius, strength;}`
   (`engine/terrain/TerrainBrush.h`, a nested visit struct). center x, z is the brush centre, y the Flatten target (finite
   for every op, used only by Flatten); radius in (0, `kMaxBrushRadius` = 128 m] (a brush touches at most 2 x 2
@@ -3092,8 +2989,8 @@ it) (S23a: a space's height comes from its generator; an enclosed space has none
     queues the boxes per installed node, drained `resnapsPerUpdate` instances per update; tombstone-on-edit reaches the
     nodes through `onRecordChanged`); region summaries are derived, not stored (`FarSummary`; S27b: a streaming host bumps
     the chunk's revision and resends the summaries of the subscribed nodes, a streaming client's coarse terrain merges
-    their level-L deltas, §13.2). Collider patches [exists: S28a: synchronous, every peer, §11 (P13)],
-    nav patches [S45] and far meshes [S30] follow with their stages (S27c: an impostor is per mesh, an edit rebuilds none).
+    their level-L deltas, §13.2). Collider patches [exists: S28a: synchronous, every peer, §11 (P13)];
+    far meshes [S30] follow with their stage (S27c: an impostor is per mesh, an edit rebuilds none).
   - **Reads**: `int32_t World::terrainSample(space, i, k)` = `clampTerrainHeight(base + delta)` (never allocates; the
     clamp bounds received or loaded sums, which are not checked against the base); `World::terrainEdits()` (the
     `TerrainEditStore`, read-only).
@@ -3224,7 +3121,7 @@ it) (S23a: a space's height comes from its generator; an enclosed space has none
   below an entity is not resident, its mover holds it (no gravity, no movement) on the peer that owns it, and host
   bodies there stay frozen. `ScenarioWorld` loads synchronously (results apply in the requesting step), so scenarios
   stay reproducible (§8.6).
-- **Edits of non-resident or pending chunks**: `editTerrain`, piece edits, tombstones and promotions on a chunk that
+- **Edits of non-resident or pending chunks**: `editTerrain`, piece edits and tombstones on a chunk that
   is not resident build the base rectangle they need synchronously on the main thread (heights are point-evaluable,
   §12.1; from S25 the stored base or modification state is loaded synchronously) and update the chunk's modification
   state and sequence number. A streaming result carries only base content and is applied together with the chunk's
@@ -3252,7 +3149,7 @@ it) (S23a: a space's height comes from its generator; an enclosed space has none
 - Host load: each scattered player adds a simulation island; the budgets of §17.10 assume up to 4 islands, and games
   may limit how far players spread (policy). `maxSimulationIslands` is a soft limit: exceeding it emits
   `IslandLimitEvent {count}` and a statistic, the engine keeps simulating; with `WorldConfig::hardIslandLimit` set,
-  `requestArrival` returns false. A Steam Deck can host small sessions (default: 4 players, 2 islands).
+  `requestArrival` returns false.
 
 ### 12.4 Spaces and transitions [exists: S21, S23a (space instances from the plan, stamped entrances), S24 (arrivals), S25 (space unloading)]
 
@@ -3260,13 +3157,12 @@ it) (S23a: a space's height comes from its generator; an enclosed space has none
   from prefabs or generated, with their own chunk grid, static mesh geometry and colliders, ambient light and fog
   settings; `SpaceKind::Enclosed` has no sky and no height map.
 - An **entrance** connects two spaces: an entity with `SpaceLink {SpaceId target; Vec3 arrival; Quat
-  arrivalRotation}` (a prefab-stamped entity from S23a, its target and arrival from the plan; a piece that is an
-  entrance is promoted to an entity).
+  arrivalRotation}` (a prefab-stamped entity from S23a, its target and arrival from the plan).
   Interacting with it starts a **transition**:
   1. the host (`World::requestTransition(player, link)`, called by the game; the engine offers an optional
      `spaceLinkSystem` (phase 4, host) that calls it for an `InteractEvent` whose target has `SpaceLink`) starts an
      arrival (§12.3) in the target space;
-  2. the player's peer shows a **loading screen** (game UI; progress = resident fraction of the required chunks,
+  2. the player's peer shows a **loading screen** (ImGui by default, the game may replace it; progress = resident fraction of the required chunks,
      colliders and GPU data around the arrival point);
   3. when the host's arrival completes (§12.3), the host moves the player with `moveToSpace` without waiting for the
      client; the client keeps its loading screen and its mover holds the character until its own chunk snapshots are
@@ -3326,7 +3222,7 @@ compound cells of its static parts with collision assets and the floor plane, §
   counts as built) is below 1 after the frame's stream (an enclosed, flat or still resident target shows
   nothing). Progress is the running maximum; a load ends at readiness 1 with no pending terrain uploads, at a complete
   point (§8.3), or after `loadingMaxFrames` (a log line). `EngineAppSetup::{loadingRadius = 256, loadingMaxFrames =
-  600, showLoadingScreen, loadingScreen}`: the engine's default (`drawLoadingScreen`, ImGui until S46) is an opaque
+  600, showLoadingScreen, loadingScreen}`: the engine's default (`drawLoadingScreen`, ImGui) is an opaque
   background over the viewport, the space's name and a progress bar; the game may replace it. Not with `--no-render`;
   with `--coop` the client world's camera decides. **S24** (G19): while the app's local player root has a pending
   arrival (the host's component or the replicated one on a client), the load of the target space runs from the request
@@ -3345,7 +3241,7 @@ compound cells of its static parts with collision assets and the floor plane, §
   into it) from the in-memory space group. Replication: no `Despawn` for the bound NetId, the client keeps its state
   entity with stale values until the reload's bound spawn. The state does not advance while unloaded (policy).
 
-### 12.5 Placed pieces (tier 1p) [planned: S30, extended in S31]
+### 12.5 Placed pieces (tier 1p) [planned: S30]
 
 - Per chunk arrays of pieces: mesh, transform (double in the simulation data, region-relative float for rendering),
   `InstanceKey`, owner (`characterId`), an optional light (piece types with a light source, e.g. torches, §10.7), and a
@@ -3366,13 +3262,8 @@ void World::removePiece(PieceKey key);
 template <class State> State& World::pieceState(PieceKey key);             // marks the piece changed
 std::vector<PieceKey> World::piecesInBox(SpaceId space, const Vec3& min, const Vec3& max) const;
 std::vector<PieceKey> World::pieceNeighbours(PieceKey key) const;           // touching pieces
-template <class T, class... C> Entity World::promote(ChunkId chunk, InstanceKey key, C&&... initial);   // tier 1
-template <class T, class... C> Entity World::promote(PieceKey piece, C&&... initial);                    // tier 1p
-PieceKey World::demote(Entity e, PieceTypeId type);                         // entity -> placed piece
 void World::tombstone(ChunkId chunk, InstanceKey key);                      // tier 1 [exists: S23b]
-void World::editGrass(SpaceId space, const Vec3& center, double radius, double density);   // S31: edited grass mask
 ```
-- A piece with behavior (a crafting station with a timer) is promoted to an entity while it is active (game decides).
 - `World::tombstone` [exists: S23b]: host only (a client call stops in every build, R-NET-2); validated at the call in
   every build, also during a step (`SAIGA_EXIT_ERROR`; `checkTombstone` reports without stopping): the space, the chunk
   range (D12), the slot, `counter < candidatesPerChunk(slot)`, an open-world space (S22's sequences; an enclosed space
@@ -3576,7 +3467,7 @@ of `docs/stages/S27_far_content.plan.md`):
   summary (`FarSummary::farBases`, kept by partial resends; part of the far cache key, so a base built before they
   arrived is rebuilt).
 
-### 13.3 Ownership [planned: S16; moving platforms: S40]
+### 13.3 Ownership [planned: S16]
 
 - Every replicated root entity has `NetOwner {uint8_t peer}` (host = 0); ownership is defined on roots, descendants
   inherit their root's owner, `NetOwner` on a child asserts. Entities without `NetOwner` belong to the host. Each
@@ -3600,21 +3491,9 @@ of `docs/stages/S27_far_content.plan.md`):
   rerun of a phase-1 `spaceTransitionSystem` moves it once (its `PendingTransition` removal was dropped with the
   phase's commands).
 - **No runtime ownership transfer**: ownership is set when an entity is created (player characters at join,
-  `setOwner`) and never changes. Vehicles, platforms and carried objects stay host-owned; a driving client sends its
+  `setOwner`) and never changes. Vehicles and carried objects stay host-owned; a driving client sends its
   input (`PlayerInput`, `PlayerAction`) and the game's vehicle control system on the host moves the vehicle, so steering
   has one round trip of latency (§20). A client holds its character while the collision chunk below it is not resident.
-- **Moving platforms** (boats, rafts, lifts) [planned: S40]: a character standing on a moving body gets
-  `RideFrame {Entity platform; Vec3 localPosition = Vec3::Zero(); Quat localRotation = Quat::Identity();}`
-  (registered `OwnerAuthoritative`, saved; set and cleared by the mover from ground contact).
-  - State: while `RideFrame` is set, the authoritative state of the character is its pose relative to the platform.
-    It is sent relative to the platform; each peer derives `Transform` from it and its own platform pose (host: the
-    platform's `Transform`; clients: the proxy, i.e. the interpolated render pose; platforms are always host-owned).
-  - Movement: the mover runs the character controller in the platform's local frame (platform shape static, gravity
-    and platform acceleration transformed into the frame). The local-frame move is followed by a world-space
-    collide/sweep of the resulting pose against all other layers (platform body filtered out), so riders collide with
-    docks, terrain, other boats and characters.
-  - Leaving: ground contact on a non-platform body clears `RideFrame`. Entering and leaving the frame converts pose
-    and velocity.
 
 S16 implementation (`engine/net/NetOwner.h`, `Replication.*`): `World::setOwner(root, peer)` (host, before the spawn
 was sent; asserts a child, a `Player` whose `Player.peer` differs and a later call); `add<Parent>` on an entity with
@@ -3822,7 +3701,7 @@ asynchronous client stepping comes from a seeded `Rng`); two runs give equal hos
   like the world API's `spawn` (`ComponentJson::mergeComponentValues`: a component the class added is merged, any other
   added with its default and merged). Each prefab has a content hash over its integer content (not the component
   values: a changed value in a released prefab is a review rule, §15.3). Authored by hand; no editor is planned.
-- Meshes: procedural or model files (glTF via assimp) [exists: S18 static import; planned: skinned meshes S34];
+- Meshes: procedural or model files (glTF via assimp) [exists: S18 static import];
   impostors baked offline with `--bake-impostors [dir]` (S27c, any engine game, headless: the `.impostor` files of every
   mesh with `MeshLods::impostor`, §10.4); LOD baking (geometric simplification) stays a later tool (not planned). `bool importMeshLods(const std::string& file, MeshLods& out,
   MaterialData* material, std::string& error, const MeshImportOptions& = {})` (`saiga/vulkan/scene/MeshImport.h`,
@@ -4536,10 +4415,10 @@ and an atlas face; `tests/test_engine_far_render.cpp`: the sink's files, the gol
     goldens do not move with the atmosphere, clouds or exposure), the wind phases 0 (S36: `EnvironmentState::phases`
     empty or no environment; S19a: `setTime(0)`), fixed seed, camera, 512 x 512, captured after 5 frames; small scenes
     (<= 1 km, <= 10^4 instances).
-  - Golden mode uses a fixed exposure and forces a full (non-incremental) update of every incremental effect (volumetric
-    fog and cloud history, horizon and cloud shadow maps, shadow atlas) in the captured frame [exists: S36a1c: a fixed
-    EV100 (`ExposureMode::Fixed`) and `LightingParameters::forceFullUpdates` (the environment map); the later effects
-    by their stage].
+  - Golden mode uses a fixed exposure and forces a full (non-incremental) update of every incremental effect (the
+    environment map, the shadow cascades, the horizon map, the shadow atlas) in the captured frame [exists: S36a1c: a
+    fixed EV100 (`ExposureMode::Fixed`) and `LightingParameters::forceFullUpdates` (the environment map); S36a2 and
+    S36b: the shadow maps].
   - The lighting goldens (S36a1c, `tests/test_engine_lighting_render.cpp`, `LightingGolden.*`): a `World` with the
     environment enabled on a `VulkanRenderSink`, the `mountainRidgeHook` terrain (4 km at 2 m), 200 `PrototypeFoliage`
     trees and three boxes, 512 x 512 with 4 samples, ACES: `lighting_noon` (12:00, EV100 15), `lighting_sunset`
@@ -4643,7 +4522,7 @@ and an atlas face; `tests/test_engine_far_render.cpp`: the sink's files, the gol
   ImGui and defragmentation off; the `gpu_ms` keys stay S03's (`WorldBenchmark::gpuKeys`), from S19a computed from
   `RenderScene`'s sections: `trees` = `scene.instances`, `upload + cull` = `transfer` + `cull`, `terrain + water` =
   `depth.terrain` + `scene.terrain`, `grass` = `scene.grass`, `sky` = `scene.sky` (S36a1c: + `scene.clouds` +
-  `environment`; `wireframe` dropped); `quality` is `"default"` until S37. S36a1c: `game_world` renders ACES with its
+  `environment`; `wireframe` dropped); `quality` is `"default"`. S36a1c: `game_world` renders ACES with its
   environment (10:00 frozen, cloudiness 0.3; the JSON's `lighting` block `{time, cloudiness, ev100, tone_map,
   features}`), so the committed baselines of `flyover` and `forest` are ACES numbers from S36a1c on (the clay numbers
   of `--tonemap identity` are reported once in the plan's Results). S36a2: the `gpu_ms` key `shadows` = `shadow` (its
@@ -4688,8 +4567,7 @@ and an atlas face; `tests/test_engine_far_render.cpp`: the sink's files, the gol
   known when frame N + 1 is recorded, its GPU times when it has completed (a few frames later, from the app's
   `gpuFrameSample`); samples are matched by `RenderScene` frame number (until S18: `WorldRenderer::FrameTimes` and
   `frameCallbacks`, removed with the world renderer's query pool).
-- The `game_world` benchmarks run on its 32 km space (since S36 at its centre; S48 moves `game_world` to generated
-  content), from S37 at each tier's resolution of §17.10.
+- The `game_world` benchmarks run on its 32 km space (since S36 at its centre; the prototype fixture).
 - **Crossing** [exists: S27e] (`game_flight --benchmark crossing`, also `--headless`; `samples/games/flight/
   FlightCrossing`): a benchmark `Player` (no input, no plane) moves each step from (1024, 16384) to (31744, 16384) at
   200 m/s (60 warm-up frames, then 9216 measured frames of one 60 Hz step each, `EngineApp::setFixedFrameTime`), 300 m
@@ -4702,8 +4580,8 @@ and an atlas face; `tests/test_engine_far_render.cpp`: the sink's files, the gol
   `gpu_frame_ms` (the whole GPU frame and RenderScene's sections), `streaming_stalls` (steps with the player on a chunk
   that is not ready, over the whole run) with a `streaming` block, `far {cache, nodes_per_level, resident_instances,
   drawn_impostors, far_instances, band_ms, node_builds, memory_hits, disk_hits, cache_hits, cache_misses, max_pending,
-  installs, swaps, resident_bytes}`, `impostors`. The frame times are reported, not gated (tech demo; S37 gates the
-  tiers): the exit code is non-zero on streaming stalls, a missing measured frame, a changed size or an unwritten
+  installs, swaps, resident_bytes}`, `impostors`. The frame times are reported, not gated (tech demo): the exit
+  code is non-zero on streaming stalls, a missing measured frame, a changed size or an unwritten
   result (and a missing or stale impostor file, refused before the first frame). The cold run's result is the
   development GPU's baseline in `data/tests/benchmarks.json` (`crossing`); measured values in the S27 plan's Results.
 - Culling benchmark [exists: S18] `samples/vulkan/sample_vulkan_scene_benchmark` (built by the bench recipe of AGENTS.md
@@ -4767,7 +4645,7 @@ and an atlas face; `tests/test_engine_far_render.cpp`: the sink's files, the gol
 - `data/tests/benchmarks.json` [exists] maps GPU name -> benchmark -> result; a regression of more than 5% must be
   explained. Local only. The S03 baseline is for the development GPU (an NVIDIA RTX 5080 Laptop GPU at 1920 x 1080):
   it is not the budget reference of §17.10 (an RTX 3060 / RX 6600 class card at 1440p); a baseline on that class is
-  added in S37, which checks the budgets. A benchmark run turns ImGui and memory defragmentation off, so the result
+  added when such a card is available. A benchmark run turns ImGui and memory defragmentation off, so the result
   does not depend on `config.ini`. Run-to-run noise (S03, release build, two runs each): the `cpu_ms` median 0.5-0.7%,
   its p95 1.5-1.9% (frame pacing makes the p95 the noisier value), the GPU pass medians about 1% (passes below 0.1 ms
   up to 5%, timer resolution); compare medians, and repeat a run before reporting a regression of the frame interval.
@@ -4777,42 +4655,25 @@ and an atlas face; `tests/test_engine_far_render.cpp`: the sink's files, the gol
 | What | Required action |
 |---|---|
 | Look of the colored rendering, lighting, weather | MCP `screenshot` on a GPU; describe the result in the report |
-| GPU performance and budgets (§17.10) | benchmarks on the reference GPUs |
+| GPU performance and budgets (§17.10) | benchmarks on the reference GPU |
 | Real network conditions beyond the loopback simulation | manual co-op session |
-| Input devices, window behavior, Steam Deck controls | manual |
-
-### 17.9 Quality tiers [planned: S37, parameters from S17]
-
-The first quality parameters exist since S17 (`RenderSceneParameters::msaaSamples`, `toneMap`, `exposure`).
-
-`QualityTier {Low, Medium, High}` selects MSAA samples, render scale (spatial upscaling below 1), shadow cascades and
-resolution, shadowed local lights and re-rendered faces per frame, light budget, instance and grass densities,
-far-content budgets and draw distance (High: to the horizon), fog mechanism (analytic or volumetric), clouds (2D layer
-or volumetric, ray-march resolution), ambient occlusion, depth of field, water reflections and caustics, particle budget
-(`RenderSceneParameters::quality`, the single source; `QualityTier` is defined in `RenderSceneTypes.h`); games can
-override each value. **Tiers never change simulated content**: they only skip rendering of grass (1b) and of tier-1
-generator slots flagged `cosmetic` (no collider, not promotable), by counter as in §10.4. Default Steam Deck tier: Low
-with a reduced render scale, analytic fog, 2D cloud layer, 0-1 shadowed local lights, no depth of field.
+| Input devices, window behavior | manual |
 
 ### 17.10 Budgets (defaults; games may tighten them)
 
-| Target | Tier | Resolution | Frame time | GPU memory |
-|---|---|---|---|---|
-| Desktop reference (RTX 3060 / RX 6600 class) | High | 1440p | <= 16.6 ms (60 fps) | <= 6 GB |
-| Steam Deck | Low | 1280 x 800 | <= 25 ms (40 fps) | <= 3 GB |
-| Desktop reference | Medium | 1440p | no frame-time budget (report only) | <= 6 GB |
+| Target | Resolution | Frame time | GPU memory |
+|---|---|---|---|
+| Desktop reference (RTX 3060 / RX 6600 class) | 1440p | <= 16.6 ms (60 fps) | <= 6 GB |
 
-GPU time per pass at the High tier on the desktop reference (defaults, checked from S37): shadows (cascades, far
-terrain, local atlas) <= 2.5 ms; depth pre-pass + AO <= 1.5 ms; opaque <= 4.5 ms; sky <= 0.2 ms, water <= 0.8 ms,
-volumetric fog <= 0.7 ms, volumetric clouds <= 0.8 ms (sky: S37; water and transparents: S39; volumetric fog: S38;
-particles: S41; volumetric clouds: S42; the rest: S37); transparents <= 0.4 ms, particles <= 0.6 ms; post chain <= 1.5
-ms; rest (UI, culling, uploads) <= 1 ms (sum 14.5 ms, headroom for jitter). Steam Deck: the same split scaled to 22 ms
-at Low. Pass budgets apply to the median; the frame time p95 must stay within the frame time of the table.
+GPU time per pass on the desktop reference (defaults, reported against by the benchmarks): shadows (cascades, far
+terrain, local atlas) <= 2.5 ms; depth pre-pass <= 1.5 ms; opaque (incl. the water plane) <= 4.5 ms; sky <= 0.2 ms;
+post <= 1.5 ms; rest (UI, culling, uploads) <= 1 ms (sum 11.2 ms, headroom for jitter). Pass budgets apply to the
+median; the frame time p95 must stay within the frame time of the table.
 
 Content generation (S23a, release, single-threaded, desktop reference; reported, not a gate): at most 50 ms per 1 m
 chunk (heights, tier 1 and grass of `chunkPlacement`).
 
-Far content (S27e, reported, gated from S37 by the tiers): the flight crossing (§17.7) on the development GPU (RTX 5080
+Far content (S27e, reported, not gated): the flight crossing (§17.7) on the development GPU (RTX 5080
 Laptop, 1920 x 1080, MSAA 4, release) draws about 0.4 M impostors per frame (median; up to 0.96 M) of 1.9 M resident far
 instances; the GPU frame median is about 4.6 ms, of which the culling (`cull`, the count pass over the far sub-sets of
 the main view and the cascades) is about 0.1 ms and the instance draws (`scene.instances`, the impostors included)
@@ -4838,11 +4699,10 @@ write throughput are reported.
 
 Budgets are measured in the release configuration (`SAIGA_ASSERTS` off).
 
-Host CPU: one simulation step with 8 players in up to 4 simulation islands <= 4 ms on the desktop reference CPU; on
-the Steam Deck as host with 4 players / 2 islands <= 6 ms. Main thread per frame (steps + extract + animation +
-recording): <= 10 ms desktop, <= 18 ms Steam Deck. Benchmarks report `cpu_ms` split into step, extract and recording.
-Benchmarks report against these budgets; from S19 they run on both targets when the hardware is available (otherwise
-the missing target is reported as open).
+Host CPU: one simulation step with 8 players in up to 4 simulation islands <= 4 ms on the desktop reference CPU. Main
+thread per frame (steps + extract + recording): <= 10 ms. Benchmarks report `cpu_ms` split into step, extract and
+recording. Benchmarks report against these budgets; they run on the desktop reference when the hardware is available
+(otherwise the target is reported as open).
 
 ### 17.11 Test speed [exists]
 
@@ -4924,7 +4784,7 @@ S28b: the vehicle tests drive one car on the floor plane of a flat space.
 - **MCP tool**: function in `engine/tools/` or the game's tool list (`game_*`); description with reads/changes; test
   through `handleMessage` with the `Poller`.
 - **Render feature**: in `saiga_vulkan`, data through `RenderScene` or pass parameters; headless test; golden image if
-  visible; benchmark and budget check if in a hot path; quality tier settings.
+  visible; benchmark and budget check if in a hot path.
 - **Scenario**: a function `void(ScenarioWorld& w)` added to a `ScenarioList` (engine: `tests/test_engine_scenarios.cpp`;
   game: `EngineAppSetup::scenarios`): spawn through the helpers, `step`/`stepSeconds`/`stepUntil`, `w.check(...)`; call
   `w.world()` each time (the save/load variant replaces the world), add step listeners with `w.addStepListener` and
@@ -4967,7 +4827,7 @@ sky, water and the foliage texture (`kFlightFoliageSeed`, also the seed of the t
 ruin's chest (`FlightChest`) is stamped around `Player` entities only (flying yourself; `--demo` has no player and shows
 the patch, the static parts, tier 1 and grass). Its scenarios `flight_ruin_is_stamped`, `flight_slot_meshes_resolve` and
 `flight_content_hashes` (the game's hash file and its update recipe, §12.1). `game_world` and racing stay on the
-prototype fixture until S48 (moved from S27, H18 of the S27 plan).
+prototype fixture (H18 of the S27 plan).
 
 S27e (H17, H19 of `docs/stages/S27_far_content.plan.md`): flight shows forests, rocks and ruins to the horizon. Its
 generator is `flight_overworld` v2 (placement only; plan and heights are v1's): the hierarchical counter order (trees
@@ -5075,12 +4935,15 @@ checks the far nodes from the circuit (levels 0..4, the farthest set beyond 15 k
   | game classes without `World` (own state, own fixed-step loop in `MainLoop::update`), `GameSampleHost` | game objects in a `World`, `EngineApp` main loop, game scenarios [done: S13b] | S13b |
   | `MeshRenderer` (flat colored meshes, one draw per object, `shader/vulkan/games/`; all three games) | `RenderInstance` entities, level geometry as instance sets, cosmetic dynamics [done: S19b] | S19b |
   | `ChaseCamera` (all three games) | the camera rig (third-person and chase cameras) | S35 |
-  | procedural box animation of the platformer | skinned meshes, animation state and pose LOD | S34 |
   | platformer `CharacterController` | `CharacterVirtual` | S29 |
   | racing `Vehicle` | Jolt's vehicle constraint (`WheeledVehicle`) [done: S28b] | S28 |
   | `GameInput` key helpers | the input action map [done: S13b] | S13b |
   | the render-side pose cache (`PoseHistory`) [done: S19b], the world context for the height field | the extract with `RenderPose` and `interpolatedPose` (S19b), `world.terrainHeight` (S20) | S19b, S20 |
-  | cosmetic dynamic instances of the racing wheels and the platformer's limbs (`CosmeticDynamics`), level geometry registered directly on the scene (`LevelGeometry`) | skinned meshes (S34); level content from the world plan and tier-1 pieces (S23a, S30) | S34, S23a |
+  | level geometry registered directly on the scene (`LevelGeometry`) | level content from the world plan and tier-1 pieces (S23a, S30) | S23a, S30 |
+
+  The platformer's procedural box animation and the cosmetic dynamic instances of the racing wheels and the
+  platformer's limbs (`CosmeticDynamics`) are permanent (the engine has no skinned meshes; the wheels stay cosmetic
+  instances).
 
 ## 19. Migration of the prototype
 
@@ -5097,9 +4960,9 @@ checks the far nodes from the circuit (levels 0..4, the farthest set beyond 15 k
 | `ForestRenderer`, `tree_cull.comp`, `tree.vert`, `foliage.frag` (alpha-tested leaves, also used by the grass) | S18: the generic path in `RenderScene` (instance sets, culling with `tree_cull.comp`'s rule generalized, flat instance shaders) [exists]; S19a: the trees as instance sets (`PrototypeForest`), `tree.vert` / `foliage.frag` ported onto the instance layout as the transitional `PrototypeFoliage` class (`prototype_foliage.vert/.frag`; `foliage.frag` stays for the grass, the shading in `prototype_shading.glsl`), `ForestRenderer` reduced to `placeTrees`, `tree.vert` and `tree_cull.comp` removed [exists] | S18 (done), S19a (done) |
 | `WorldRenderer`, `WorldStatistics.cpp` | A15 (S20): `PrototypeScene` (settings, GUI, forest) plus the engine debug UI's terrain section; `setPrototypeTerrain` became `setPrototypeEnvironment` [exists] | S19a (done), S20 (done) |
 | `TerrainRenderer`, `HeightField`, `terrain.vert`, `terrain.frag`, `heightmap.glsl` | integer multi-level tiles + pyramid (`TerrainSystem`, `TerrainAtlas`, `TerrainPass`, `scene/terrain*`), double camera through a 64 m frame anchor (A2: the (0,0)-(1,1) diagonal) [exists]; edits | S20 (done), extended in S22 |
-| `GrassRenderer`, `grass.vert` | chunk-relative cells (`GrassPass`, `scene/grass.*`), masks from the transitional prototype rule [exists]; generated masks [exists: S23b; legacy spaces keep the prototype rule with the generator's thresholds]; edited masks (S31) | S20 (done) |
-| `sky.vert`, `sky.frag`, `shading.glsl` (clay lighting, height fog), water plane (a mode of `terrain.vert` / `terrain.frag`) | `scene/sky.*`, `scene/terrain_shading.glsl` on `TerrainFrame`, the water plane at the `SpaceTemplate`'s sea level snapped to 4096 m [exists: S20]; sky and lighting replaced in S36, water in S39 | S20 (done) |
-| `FoliageGenerator`, `HeightField::generate`, `placeTrees` | S20: the hook `prototypeHeight` (the noise per point), `placeTrees` over a `PrototypeArea` [exists]; S23a: the hook is the `HookGenerator` "prototype" of the games (`samples/games/common/PrototypeSpace.h`); generation pipeline with integer math (R-CONTENT-1): the flight demo in S23c [exists], `game_world` and racing in S48 (moved from S27) | S23c (flight), S48 (`game_world`, racing) |
+| `GrassRenderer`, `grass.vert` | chunk-relative cells (`GrassPass`, `scene/grass.*`), masks from the transitional prototype rule [exists]; generated masks [exists: S23b; legacy spaces keep the prototype rule with the generator's thresholds] | S20 (done) |
+| `sky.vert`, `sky.frag`, `shading.glsl` (clay lighting, height fog), water plane (a mode of `terrain.vert` / `terrain.frag`) | `scene/sky.*`, `scene/terrain_shading.glsl` on `TerrainFrame`, the water plane at the `SpaceTemplate`'s sea level snapped to 4096 m [exists: S20]; sky and lighting replaced in S36 | S20 (done) |
+| `FoliageGenerator`, `HeightField::generate`, `placeTrees` | S20: the hook `prototypeHeight` (the noise per point), `placeTrees` over a `PrototypeArea` [exists]; S23a: the hook is the `HookGenerator` "prototype" of the games (`samples/games/common/PrototypeSpace.h`); generation pipeline with integer math (R-CONTENT-1): the flight demo in S23c [exists]; `game_world` and racing stay on the prototype hook (H18 of the S27 plan) | S23c (flight) |
 | `tests/test_vulkan_world.cpp` | render tests on `RenderScene` (S19a: the forward-renderer fixture dropped) [exists] + engine tests (S19b: `tests/test_engine_extract.cpp`, the app's view camera in `tests/test_engine_app.cpp`) [exists] | S19a (done), S19b (done) |
 
 The sample keeps running and all tests stay green after every stage.
@@ -5159,7 +5022,7 @@ The sample keeps running and all tests stay green after every stage.
 - **No runtime content-hash check** (§13.2): CI tests generation on every compiler. Add later (per-chunk hash with
   download fallback) if mismatches appear in the field.
 - **MSAA only** (§10.5): no motion vectors, temporal anti-aliasing or temporal upscaling. Add later if foliage
-  aliasing or Steam Deck performance requires it.
+  aliasing requires it.
 - **Global sea plane** (§10.9): no water extents, lakes at other levels or fill on dig. Add later if a game needs dry
   pits below sea level or lakes.
 
@@ -5170,11 +5033,7 @@ The sample keeps running and all tests stay green after every stage.
   height quantization (16 bits; 8 bits drift under patches) and the cell kind and size (static compound cells of 32 m;
   §11).
 - Network library (Steam Networking Sockets and/or ENet, §13.6) and snapshot rate.
-- Game UI framework (HUD, inventory, crafting; stage S46) and audio service (stage S47): designed in their stage plans.
-  Before S46 the loading screen and debug UI use ImGui.
-- Decided in the S44 plan (game content, not engine): what moves with a character file into another world;
-  terraforming limits and protected areas; the target number of pieces per 32 m cell; the island limit policy and the
-  Steam Deck host limits; the commit interval; what remains when a player disconnects.
+- Audio service (stage S47): designed in its stage plan. The loading screen and debug UI use ImGui.
 
 ## 22. Implementation stages
 
@@ -5187,10 +5046,9 @@ when all stages it depends on are done; stages without a dependency between them
 markers `[planned: Sxx]` in this document name the stage that implements an item ("Sxx, extended in Syy" when two stages
 contribute). Stage numbers identify stages; they do not define an order beyond the dependencies. An item that needs two
 stages without a dependency between them is implemented and tested by the stage that is done later; the earlier one
-leaves the documented stub (e.g. S36 renders piece lights if S30 is done, otherwise S30 adds them to the light list; S41
-consumes the cosmetic events of S32 the same way; S36 adds impostor shadows if S27 is done (done by S27c); S34 bakes skinned
-impostors (S27c is done); S43 extends the impostor bake by the smooth-textured material parameters (S27c is done); S23b re-snaps/tombstones tier-1 instances on terrain edits (S22 is done); S35's
-camera collides with pieces through the physics raycast, so S30 needs no camera change). "CI" = headless checks in
+leaves the documented stub (e.g. S36 renders piece lights if S30 is done, otherwise S30 adds them to the light list; S36
+adds impostor shadows if S27 is done (done by S27c); S23b re-snaps/tombstones tier-1 instances on terrain edits (S22 is
+done); S35's camera collides with pieces through the physics raycast, so S30 needs no camera change). "CI" = headless checks in
 GitHub Actions; "local" = GPU checks with MCP.
 
 | Stage | Name | What is implemented | Depends on | Done when |
@@ -5215,13 +5073,13 @@ GitHub Actions; "local" = GPU checks with MCP.
 | S16b | Tech demo co-op (done) | The tech demos on the replication (the demo part of S16's row): driver entities, the demos' replication modes, co-op variants (a second plane, character, car of a client), `--coop` with `hostWorld`, `startWorld`, `stepAll`, the join policy hooks and MCP on both worlds, `EngineAppSetup::networkVariants` on for the games (§8.3, §16.2, §18.4) | S16 | the tech demo co-op variants run host + client over loopback (local); the demo scenarios pass the host + client variants or are local-only with a reason (local) |
 | S17 | HDR frame (done) | Shader target Vulkan 1.3 / SPIR-V 1.6, HDR target, pre-exposure, custom resolve, tone map in the `RenderScene` frame (§10.1, §10.5) | S13 | headless frame test and a tone-map golden (CI) |
 | S18 | Instances and culling (done) | Mesh and material registry, instance buffer, offset table, dynamic instances with GPU interpolation, `setCamera`/`setInterpolation`, GPU culling with compaction and indirect draws, material data model, static mesh import (glTF via assimp into `MeshLods`, flat-color face duplication, palette indices; `saiga/vulkan/scene/MeshImport.h`) (§10.1, §10.2, §10.8, §14) | S17 | culling counts per LOD equal a CPU reference (§17.5 tolerance); dynamic instance interpolation test; an imported glTF mesh renders with face-duplicated flat normals (CI) |
-| S19a | Prototype passes (done) | The prototype's terrain, water, grass and sky inside `RenderScene` (`setPrototypeTerrain`, `PrototypeSettings`), the trees as instance sets with the transitional `PrototypeFoliage` pipeline class, the lighting block, `setTime`, `setMeshLodDistances`, `reserveIds`, the opaque depth pre-pass (off for the prototype) and the `SAMPLE_ZERO` depth resolve, the sub-sections (§10.1, §10.5, §17.7); tech demos: `game_world`, flight and racing render their world through it | S18 | S02 goldens within tolerance with equal drawn counts per LOD (§17.5 tolerance) (CI); culling + instance passes <= the S03 `trees` + `upload + cull` time and the whole frame <= the baseline committed after S18 + 5 %, or an explained budget (local) |
+| S19a | Prototype passes (done) | The prototype's terrain, water, grass and sky inside `RenderScene` (`setPrototypeTerrain`, `PrototypeSettings`), the trees as instance sets with the `PrototypeFoliage` pipeline class, the lighting block, `setTime`, `setMeshLodDistances`, `reserveIds`, the opaque depth pre-pass (off for the prototype) and the `SAMPLE_ZERO` depth resolve, the sub-sections (§10.1, §10.5, §17.7); tech demos: `game_world`, flight and racing render their world through it | S18 | S02 goldens within tolerance with equal drawn counts per LOD (§17.5 tolerance) (CI); culling + instance passes <= the S03 `trees` + `upload + cull` time and the whole frame <= the baseline committed after S18 + 5 %, or an explained budget (local) |
 | S19b | Extract and render sink (done) | `RenderSink`, `VulkanRenderSink`, `RecordingRenderSink`, the extract with interpolation (`RenderPose`, composed children, pending remote roots), the catch-up between steps, `interpolatedPose`, `RenderInstance`, the `World`'s name tables and `renderAssets`, the app's view camera and `beforeRender` (§7.10, §8.3, §10.1, §10.3); tech demos: all three (flight, platformer, racing) render their entities through `RenderScene` (`MeshRenderer` and `PoseHistory` removed; level geometry as instance sets, cosmetic dynamics) | S19a, S16, S16b, S14, S13b | client extract from `RenderPose` flags (CI); tech demo screenshots reviewed (local) |
 | S19c | Debug UI | `DebugUi` (bar with tabs and a performance summary, one docked panel, keys, state), `DebugUiStyle`, the Performance and Engine tabs, the console (`DebugConsole`, MCP tools as commands, `McpServer::callLocal`), the MCP call log (`McpCallLog`, the call observer), `set_ui_tab`, `queueBetweenSteps`; the games and the world prototype's GUI in the tabs (§17.1) | S13, S14 | console, keys, state and call log tests (CI); every tab renders headless and a tab button click selects it (CI, lavapipe); screenshots of each tab reviewed (local) |
 | S19d | Debug UI tools (done) | Entity inspector and editor in its own tab, Entities (F6; `EntityInspector`: `list_entities` with filters and paging, `inspect` as a tree, leaf edits as `set_component` of the whole top-level field with undo; `describe_world.structs`), camera tools (`cameraCommand`: "copy camera" / "paste camera", the camera inputs), profile freeze and freeze on spike (`ProfileFreeze`, the spike report, `freeze_profile`), console argument completion from the input schema (`DebugConsole::completeLine`, the hint line), `set_ui_tab(entity)` (§16.2, §17.1; `docs/stages/S19d_debug_ui_tools.plan.md`) | S19c | inspector, completion, camera command and freeze tests (CI); the inspector and camera clicks (CI, lavapipe); screenshots of the Entities tab, the frozen Performance tab and the camera section reviewed (local) |
 | S20 | Height tiles | `SpaceTemplate` and `WorldConfig::spaceTemplates` (one entry, space 0), `prototypeHeight` hook, `seaLevel`, `kHeightUnit`, terrain surface rule, integer multi-level tiles, int32 GPU tiles in storage buffers (A10 of the S20 plan; planned: R32F), pyramid, CDLOD terrain with a double camera position and region-relative tile data (the prototype shaders are camera relative already), grass and water plane, visual tile streaming (§7.9, §12.2); tech demo: flight over the height tiles | S19 | terrain CPU+GPU memory <= 768 MB for 32 km at 1 m base spacing (`samples/games/world`); origin offset 0 vs 30 km within golden tolerance (tested at 28 672 m, a multiple of the 4096 m root node); a 1 mm camera move moves no vertex > 0.5 px (the GPU displacement differs from the double-precision one by at most 0.5 px); `terrainHeight` equals the integer rule at seeded random points incl. cell diagonals, and the finest CDLOD level has one vertex per sample with its rendered height matching within float tolerance; adjacent tiles of different levels show no background pixel along their border (CI); the S02 goldens are regenerated in a dedicated commit after review; flight demo screenshots reviewed (local) |
-| S21 | Spaces and transitions (done) | Further space instances, `moveToSpace`, entrances, loading-screen transitions (ImGui until S46) (§12.4) | S16, S20, S19b, S16b (A16) | use-a-`SpaceLink` scenario (player ends in space 1 at the arrival pose) incl. save/load and host + client (CI) |
-| S22 | Terraforming (done) | Terrain brushes, synchronous integer result (collider patch from S28), asynchronous visual and nav data, live edit replication to every client (integer results), clients keep all edited tiles (§12.2) | S20, S16 | terraform scenario incl. save/load; host + client end with equal heights, delay 0 and 2 (CI); terraforming benchmark (integer result, encoding, visual patching) within budget (local) |
+| S21 | Spaces and transitions (done) | Further space instances, `moveToSpace`, entrances, loading-screen transitions (ImGui) (§12.4) | S16, S20, S19b, S16b (A16) | use-a-`SpaceLink` scenario (player ends in space 1 at the arrival pose) incl. save/load and host + client (CI) |
+| S22 | Terraforming (done) | Terrain brushes, synchronous integer result (collider patch from S28), asynchronous visual data, live edit replication to every client (integer results), clients keep all edited tiles (§12.2) | S20, S16 | terraform scenario incl. save/load; host + client end with equal heights, delay 0 and 2 (CI); terraforming benchmark (integer result, encoding, visual patching) within budget (local) |
 | S23a | Generation pipeline (done) | Fixed-point toolkit and integer lint, `Generator` interface (integer template view), world plans with sites and space instances (eager), chunk generation, prefabs, stamping from the plan (entities, SpaceLinks), content cache, pinned versions, GENR/CREC, GenerationState, content hashes on all CI compilers with UBSan on Clang (§12.1, §15.3) | S20, S21, S22 | committed content hashes reproduced on all CI compilers; stamp scenario (prefab entity and terrain patch present) in every variant (CI) |
 | S23b | Tombstones and content rendering (done) | Tombstones in chunk records with replication (TombstoneModification, ChunkRecordState; the sequence stays S22's), content render sets (tier 1, static parts), generated grass masks, re-snap and tombstone-on-edit from applied changed boxes, MCP tools, the generated_site golden (§12.1, §12.2, §12.5, §13.1, §16.2) | S23a | a tombstoned instance is hidden on the client in the host + client variants; generated_site golden with its count check (CI) |
 | S23c | Overworld generator (tech demo) (done) | The flight demo's integer OverworldGenerator with ruin sites, the game's committed hashes and scenario (§12.1, §18.4) | S23b | flight_content_hashes and the flight demo screenshot over a ruin (local) |
@@ -5237,26 +5095,13 @@ GitHub Actions; "local" = GPU checks with MCP.
 | S27e | Flight to the horizon | `flight_overworld` v2 with hierarchical slots, far content and impostors in the flight demo, `fullRadius` 1200 m, `--benchmark crossing` (also headless) (§18.4) | S27c, S27d | flight across 32 km at 200 m/s: 0 streaming stalls; p99, max frame time and the far GPU time reported (local); flight demo flight to the horizon reviewed (local) [exists] |
 | S28 | Physics core (done: S28a core, S28b vehicles and the racing demo) | Jolt required by the engine (CMake default, all engine CI jobs), `PhysicsWorld`, terrain and compound colliders, edit patches, bodies (recreated from components on load), `collisionAssets`, contacts (§7.9, §11); tech demo: the racing car on Jolt (vehicle constraint) | S24 | physics scenarios incl. the repeat and save/load variants; an edit on a chunk corner without a rebuild; Jolt's diagonal equals the terrain surface rule (CI); terraforming benchmark re-run with collider patches within §17.10 (local); `AGENTS.md` updated (`SAIGA_WITH_JOLT` default); the racing demo drives on Jolt (local) |
 | S29 | Characters and proxies | `CharacterVirtual` movers, client proxy bodies (§11, §13.3); tech demo: the platformer character on `CharacterVirtual` | S28, S16, S16b | character scenarios incl. host + client (CI); `--benchmark host_step` without clients within §17.10 and with 0 streaming stalls (local); the platformer demo runs on `CharacterVirtual` (local) |
-| S30 | Placed pieces | Piece types, per-chunk piece arrays, stamped pieces of prefabs, rendering, merged far meshes per region and summary input, colliders, light descriptions (through `RenderScene::addLights`, one list per chunk, S36b), queries, live modifications (§12.5); its `game_world` baselines stay on the prototype fixture until S48 | S27, S28 | build-a-wall scenario incl. save/load and host + client (CI); synchronous cell rebuild for a piece edit in a full base cell within the step budget; `host_step` re-run with the placed-piece base (local) |
-| S31 | Promotion and grass edits | `promote`/`demote`, tombstones from interaction, `editGrass` (§6, §12.5) | S30 | chop-a-tree scenario incl. save/load and host + client (CI) |
+| S30 | Placed pieces | Piece types, per-chunk piece arrays, stamped pieces of prefabs, rendering, merged far meshes per region and summary input, colliders, light descriptions (through `RenderScene::addLights`, one list per chunk, S36b), queries, live modifications (§12.5); its `game_world` baselines stay on the prototype fixture | S27, S28 | build-a-wall scenario incl. save/load and host + client (CI); synchronous cell rebuild for a piece edit in a full base cell within the step budget; `host_step` re-run with the placed-piece base (local) |
 | S32 | Network production | Interest radius, snapshot rate (20 Hz), cosmetic events, loss and reordering handling, snapshot packets (§13.4) | S29, S26 | all scenarios pass in the host + client variant with seeded loss and reordering (CI); `--benchmark host_step` with 7 clients within the step budget, upload per client reported against §17.10 (local) |
 | S33 | Sessions and transport | UDP / Steam Networking transport, drop-in/out, character files (§13.6, §13.7, §15.4) | S32, S25, S30 | character file round trip incl. a rejoin of the same world (`Persistent` IDs kept) and a rejoin with the file of an older commit (receives the loaded commit's character); deposit, disconnect, commit, crash, rejoin: no duplicate item; leave and rejoin before the next commit: no item lost; a loopback disconnect removes the group and emits `PlayerDisconnectedEvent` (CI); two-process co-op session over UDP, join data reported against §17.10 (local) |
-| S34 | Skinned characters | Skinned meshes, GPU skinning, animation state and replication, pose evaluation and LOD (§10.6); tech demo: the platformer character skinned, with the animation state machine (replaces the procedural box animation) | S19, S16, S16b | animation scenario (state replication, pose LOD) (CI); screenshots reviewed (local); platformer demo screenshots reviewed (local) |
-| S35 | Camera rig | Third-person camera with collision, gamepad input (§8.3, §10.6); tech demos: all three on the camera rig (third-person for the platformer, chase cameras for the car and the airplane; `ChaseCamera` removed) | S29, S34 | camera collision tests (CI); reviewed in a session (local); tech demo cameras reviewed (local) |
+| S35 | Camera rig | Third-person camera with collision, gamepad input (§8.3, §10.6); tech demos: all three on the camera rig (third-person for the platformer, chase cameras for the car and the airplane; `ChaseCamera` removed) | S29 | camera collision tests (CI); reviewed in a session (local); tech demo cameras reviewed (local) |
 | S36a1a | Lighting: world state and tools (`docs/stages/S36_lighting.plan.md`) | `WorldTime` / `Weather` (always registered; world and space state with `EnvironmentSetup::enabled`), the celestial model, `EnvironmentState` and the environment extract, the exposure rule, the Lighting tab's first sections and the first lighting tools (§10.7) | S19 (S19a, S19b, S19c for the tab), S20, S21, S23b, S23c | scenario `world_time_advances` in every variant (CI) [done] |
 | S36a1b | Lighting: lighting block, PBR, debug core | `SceneLighting` v2 and `SceneLightingSet`, PBR behind a pipeline variant, clay's studio environment, the debug views, previews, `DebugLines`, `capture_lighting`, `probe_lighting` (§10.7) | S36a1a | the five clay goldens unchanged with both pipeline variants (CI) [done] |
 | S36a1c | Lighting: sky, environment map, 2D clouds, games, flip | Hillaire atmosphere with sun, moon and stars, the sky environment map and ambient, the 2D cloud layer and its shadows, the games with the environment and ACES by default (§10.7, §10.11); tech demo: the flight demo by day, at sunset and at night | S36a1b | the four lighting goldens (CI); flight demo screenshots reviewed (local) [done] |
 | S36a2 | Lighting: sun and moon shadows | Multi-view culling, cascaded shadow maps, the far terrain horizon map, their tab sections and tools (§10.2, §10.7); tech demo: the flight demo's shadows at noon, sunset and night | S36a1c | the clay and lighting goldens with shadows (CI); the shadow passes within the 2.5 ms budget (local) [done] |
 | S36b | Lighting: local lights | `LightSource` and its extract, clustered forward light culling, the cached shadow atlas, their tab section, previews, overlays and tools incl. `list_lights` (§10.2, §10.7); tech demo: `game_world` at night with lamps (`--lamps`, `--benchmark night`), the flight demo's navigation and landing lights | S36a2 | `lighting_local_lights` and `lighting_enclosed_lights` goldens (CI); the night benchmark and screenshots reviewed (local) [done] |
-| S37 | Post chain and tiers | AO, DOF, bloom, exposure, grading, render scale with spatial upscaling, quality tiers and budgets incl. Steam Deck (§10.5, §17.9, §17.10); tech demos: post chain and tiers in all three demos; the `game_world` baselines stay on the prototype fixture until S48 | S36, S27 | per-pass budgets met on the desktop reference (or reported as open per §17.10 if no such card is available) and, when available, the Steam Deck (local); benchmark baselines in `data/tests/benchmarks.json` for the desktop reference class (RTX 3060 / RX 6600, §17.10; or reported as open per §17.10 if no such card is available) (local); golden images per tier (CI); tech demo screenshots per tier reviewed (local) |
-| S38 | Volumetric fog | Froxel fog with light shafts, fog volumes, analytic fog to the horizon (§10.5.1); tech demo: flight through volumetric fog | S37 | golden images with fog and local lights (CI); fog within its budget (local); flight demo screenshots reviewed (local) |
-| S39 | Water | Global sea plane, waves, `waterHeight`, buoyancy, exclusion volumes, rendering incl. the transparent pass, underwater (§10.9); tech demos: flight over the sea, racing along the coast | S28, S37 | boat-floats scenario incl. host + client; a pit dug below sea level shows water; golden images above and below water (CI); water within its budget (local); tech demo screenshots reviewed (local) |
-| S40 | Moving platforms | `RideFrame`, local-frame movement, vehicle control through the driver's input, replication relative to platforms (§13.3) | S39, S29 | passenger stays on a host-owned boat steered by a client (turning boat, delay 2, driver and passenger on two different clients) and step-from-boat-to-dock scenarios (CI) |
-| S41 | Particles | GPU particles in the transparent pass, emitters, weather particles (§10.10) | S39 | particle golden images (CI); particle budget (local) |
-| S42 | Volumetric clouds | Depth-aware cloud ray march, fog coupling, cloud shadows (§10.11); tech demo: flight through and above the clouds | S38 | golden images below, inside and above the cloud band (CI); cloud pass within the High-tier budget (local); flight demo screenshots reviewed (local) |
-| S43 | Materials and look | Full material set, colored look (§10.8) | S36 | golden images for both material models (CI); screenshots reviewed (local) |
-| S44 | First gameplay | Player, NPCs and a boss in `samples/games/world` | S31, S35, S43, S46, S47, S48 | a game scenario per feature, passing with `game_world --scenarios` (local); screenshots reviewed (local) |
-| S45 | Navigation (optional) | Navigation module for path-finding NPCs (§9.7) | S30, S20 | path-finding scenarios incl. terrain and piece edits (CI) |
-| S46 | Game UI | UI framework for HUD, menus, inventory and the loading screen; designed in its plan (§21) | S13 | UI layout tests headless (CI); screenshots reviewed (local) |
 | S47 | Audio | Audio service: positional sources, music, mixing by game policy; designed in its plan (§21) | S13 | headless mixer tests (CI); listened to in a session (local) |
-| S48 | Prototype fixture retirement | `game_world` and racing on an integer generator with far content, the float hook and `#pragma omp` gone from the games, the S02 goldens regenerated on generated content, new `game_world` baselines, racing's scenarios re-recorded (H18 of the S27 plan) | S27e | the regenerated goldens (CI); new baselines (local) |

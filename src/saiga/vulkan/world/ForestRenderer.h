@@ -33,8 +33,8 @@ class SAIGA_VULKAN_API ForestRenderer
     };
 
     // S20: places count trees in the area on the prototype hook (deterministic for the seeds): the probabilities from
-    // a 4 m grid of hook samples over the area (OpenMP, the accepted §3 deviation until S23); a tree stands at
-    // float(prototypeSurfaceHeight(area.seed, area.baseSpacing, x, z)) - 0.25 (sunk a little into slopes)
+    // a 4 m grid of hook samples over the area (OpenMP, the accepted §3 deviation of the prototype fixture); a tree
+    // stands at float(prototypeSurfaceHeight(area.seed, area.baseSpacing, x, z)) - 0.25 (sunk a little into slopes)
     static std::vector<TreeInstance> placeTrees(const PrototypeArea& area, int count, uint32_t seed,
                                                 const std::vector<TreeSpecies>& species);
 };

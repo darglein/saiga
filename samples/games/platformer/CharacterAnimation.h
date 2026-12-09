@@ -24,7 +24,7 @@ namespace Game
  *   speed, air: jump and fall poses by the vertical speed) and blends them with smoothed weights that sum to 1; a
  *   landing adds a squash. Evaluated per rendered frame from the fixed-step controller state.
  *
- * Transitional: skinned meshes, animation clips, the state machine and pose LOD of the engine (S34) replace it.
+ * Permanent: the engine has no skinned meshes or animation system.
  */
 enum Joint
 {

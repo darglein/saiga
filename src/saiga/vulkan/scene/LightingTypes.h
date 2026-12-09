@@ -141,8 +141,8 @@ struct EnvironmentSettings
     std::optional<SunOverride> sunOverride;
 };
 
-// The renderer's lighting parameters (RenderSceneParameters::lighting, RenderScene::setLightingParameters; the target
-// of S37's quality tiers; R-MECH-1). Every field is changeable at run time (applied at the next frame start) and has a
+// The renderer's lighting parameters (RenderSceneParameters::lighting, RenderScene::setLightingParameters;
+// R-MECH-1). Every field is changeable at run time (applied at the next frame start) and has a
 // set_lighting key. Part b of S36 adds the local light fields.
 struct LightingParameters
 {

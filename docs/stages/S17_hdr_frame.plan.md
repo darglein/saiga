@@ -79,7 +79,7 @@ hardware encodes). Identity is the clay mode of §10.5: the scene shaders write 
 as today), post copies them clamped to [0, 1] (no transfer on a UNORM target; on an SRGB target post decodes to linear
 first so the hardware encode restores the display value).
 
-Parameters (`RenderSceneParameters`, R-MECH-1; the first quality parameters, §17.9):
+Parameters (`RenderSceneParameters`, R-MECH-1; the first quality parameters, §10.5):
 
 ```cpp
 enum class ToneMap : uint8_t { Identity, Aces };
@@ -89,7 +89,7 @@ struct RenderSceneParameters
     vec4 clearColor = ...;              // a display value; converted to linear when the tone map is not Identity
     bool imgui = true;
     ToneMap toneMap = ToneMap::Identity;
-    float exposure = 1;                 // fixed until S37 (auto exposure)
+    float exposure = 1;                 // fixed (no auto exposure)
 };
 void RenderScene::setToneMap(ToneMap); void RenderScene::setExposure(float);   // at run time
 bool RenderScene::sceneWritesLinear() const;   // toneMap != Identity; the game's shaders read it per frame
@@ -146,8 +146,8 @@ renderer) passes its renderer's base and formats.
 
 ## Out of scope
 
-Auto exposure, bloom, the full post chain, render scale and upscaling (S37), the depth pre-pass, depth resolve and
-the prototype passes moved into `RenderScene` (S19), atmosphere, PBR and lights (S36), quality tiers as a whole (S37),
+Auto exposure, bloom, a post chain, render scale and upscaling, the depth pre-pass, depth resolve and the prototype
+passes moved into `RenderScene` (S19), atmosphere, PBR and lights (S36), quality tiers,
 moving the other Vulkan samples off `VulkanForwardRenderer` (§0: they keep it).
 
 ## Design notes

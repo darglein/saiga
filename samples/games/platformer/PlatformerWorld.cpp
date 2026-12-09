@@ -263,8 +263,7 @@ void HeroBase::onSpawn()
     if (!has<CharacterMotion>()) add<CharacterMotion>();
     if (!has<RunState>()) add<RunState>();
     if (!has<PlayerInput>()) add<PlayerInput>();
-    // Tracked by the extract, not drawn (interpolatedPose; the body parts are the renderer's cosmetic instances until
-    // the skinned meshes of S34)
+    // Tracked by the extract, not drawn (interpolatedPose; the body parts are the renderer's cosmetic instances)
     if (!has<RenderInstance>()) add<RenderInstance>();
     restart();
 }
