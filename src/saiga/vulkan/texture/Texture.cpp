@@ -177,21 +177,8 @@ vk::DescriptorImageInfo Texture::getDescriptorInfo()
 void Texture::setSwizzle(const vk::ComponentMapping& components)
 {
     SAIGA_ASSERT(base && memoryLocation && memoryLocation->data, "Texture::setSwizzle: the texture was not created");
-    vk::ImageView old;
-    {
-        Memory::SafeAccessor acc(*memoryLocation);
-        auto& data = memoryLocation->data;
-        if (data.view_create_info.components == components) return;
-        data.view_create_info.components = components;
-        old                              = data.view;
-        // The defragmentation creates the view of a moved image from view_create_info, so it keeps the mapping.
-        data.create_view(base->device);
-        // Descriptor sets with this texture write the new view when they are bound next.
-        memoryLocation->modified();
-    }
-    // Frames in flight may still use the old view.
-    auto device = base->device;
-    base->deferDelete([device, old]() { device.destroy(old); });
+    // Through the memory: a move by the defragmentation in between would install a view with the old mapping.
+    base->memory.setViewComponents(memoryLocation, components);
 }
 
 vk::ComponentMapping Texture::getSwizzle() const
@@ -324,7 +311,13 @@ void Texture::recordCopy(vk::CommandBuffer cmd, const void* data, size_t size, S
     vk::BufferImageCopy region = staging.getBufferImageCopy(0);
     // vkCmdCopyBufferToImage: the buffer offset must be a multiple of the texel size.
     SAIGA_ASSERT(region.bufferOffset % texel == 0, "Texture: misaligned staging buffer");
-    region.imageSubresource = vk::ImageSubresourceLayers(vk::ImageAspectFlagBits::eColor, 0, layer, 1);
+    // Depth and stencil formats are uploaded to their aspect; a combined depth-stencil image would need one copy per
+    // aspect with its own texel size, which is not supported.
+    const auto aspect = Memory::ImageData::aspectFlags(format);
+    SAIGA_ASSERT(
+        aspect != (vk::ImageAspectFlagBits::eDepth | vk::ImageAspectFlagBits::eStencil),
+        "Texture: uploads to the combined depth-stencil format " + vk::to_string(format) + " are not supported");
+    region.imageSubresource = vk::ImageSubresourceLayers(aspect, 0, layer, 1);
     // The staging data is tightly packed.
     region.bufferRowLength   = 0;
     region.bufferImageHeight = 0;

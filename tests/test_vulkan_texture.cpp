@@ -362,3 +362,34 @@ TEST_F(VulkanTexture, Swizzle)
     // The content is the same: the mapping applies to the view only.
     EXPECT_EQ(texture.download(), std::vector<uint8_t>{value});
 }
+
+TEST_F(VulkanTexture, DepthFromData)
+{
+    // A depth format is uploaded to the depth aspect.
+    const std::vector<float> depth = {0.f, 0.25f, 0.5f, 1.f, 0.125f, 0.75f};
+    Vulkan::Texture2D texture;
+    texture.fromData(base(), 3, 2, vk::Format::eD32Sfloat, depth.data());
+    auto bytes = texture.download();
+    ASSERT_EQ(bytes.size(), depth.size() * sizeof(float));
+    EXPECT_EQ(std::memcmp(bytes.data(), depth.data(), bytes.size()), 0);
+}
+
+TEST_F(VulkanTexture, SwizzleKeptByMove)
+{
+    // mark_dynamic moves the image into the defragmentable pool and creates the view from the stored create info.
+    const uint8_t value = 7;
+    Vulkan::Texture2D texture;
+    texture.fromData(base(), 1, 1, vk::Format::eR8Unorm, &value);
+    const vk::ComponentMapping gray(vk::ComponentSwizzle::eR, vk::ComponentSwizzle::eR, vk::ComponentSwizzle::eR,
+                                    vk::ComponentSwizzle::eOne);
+    texture.setSwizzle(gray);
+    auto view = texture.view();
+    // The same mapping again keeps the view.
+    texture.setSwizzle(gray);
+    EXPECT_EQ(texture.view(), view);
+
+    if (!texture.mark_dynamic()) GTEST_SKIP() << "No defragmentable pool for this image";
+    EXPECT_NE(texture.view(), view);
+    EXPECT_EQ(texture.getSwizzle(), gray);
+    EXPECT_EQ(texture.download(), std::vector<uint8_t>{value});
+}

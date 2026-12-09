@@ -396,6 +396,29 @@ bool VulkanMemory::mark_dynamic(ImageMemoryLocation* location)
     return true;
 }
 
+void VulkanMemory::setViewComponents(ImageMemoryLocation* location, const vk::ComponentMapping& components)
+{
+    SAIGA_ASSERT(location);
+    std::scoped_lock lock(mutex);
+    // Under the memory mutex, location->data is changed by no one else.
+    if (location->data.view_create_info.components == components) return;
+    auto info          = location->data.view_create_info;
+    info.components    = components;
+    vk::ImageView view = device.createImageView(info);
+
+    vk::ImageView old;
+    {
+        std::scoped_lock locationLock(location->mutex);
+        old                             = location->data.view;
+        location->data.view             = view;
+        location->data.view_create_info = info;
+        location->modified();
+    }
+    // Frames in flight may still use the old view.
+    auto dev = device;
+    base->deferDelete([dev, old]() { dev.destroy(old); });
+}
+
 void VulkanMemory::flush(BufferMemoryLocation* location, vk::DeviceSize offset, vk::DeviceSize size)
 {
     SAIGA_ASSERT(location && offset <= location->size);

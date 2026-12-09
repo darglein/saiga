@@ -105,6 +105,13 @@ class SAIGA_VULKAN_API VulkanMemory
     bool mark_dynamic(BufferMemoryLocation* location);
     bool mark_dynamic(ImageMemoryLocation* location);
 
+    /**
+     * Replaces the view of the image with one of the given component mapping (Texture::setSwizzle). Serialized with
+     * the moves of the defragmentation and mark_dynamic, which create the view of a moved image from the stored create
+     * info. The old view is freed once the frames in flight have completed. Nothing changes if the creation fails.
+     */
+    void setViewComponents(ImageMemoryLocation* location, const vk::ComponentMapping& components);
+
     // Flushes a host visible, non coherent range (relative to the location).
     void flush(BufferMemoryLocation* location, vk::DeviceSize offset = 0, vk::DeviceSize size = VK_WHOLE_SIZE);
 
