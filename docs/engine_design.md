@@ -4665,8 +4665,9 @@ and an atlas face; `tests/test_engine_far_render.cpp`: the sink's files, the gol
 |---|---|---|---|
 | Desktop reference (RTX 3060 / RX 6600 class) | 1440p | <= 16.6 ms (60 fps) | <= 6 GB |
 
-GPU time per pass on the desktop reference (defaults; the benchmarks report the pass times and compare them with the
-committed baseline, the comparison with these budgets is by hand): shadows (cascades, far
+GPU time per pass on the desktop reference (defaults; the benchmarks report the GPU sections in `gpu_frame_ms`
+and compare only the frame interval median and the `gpu_ms` pass groups of §17.7 with the committed baseline; the
+comparison with these budgets is by hand): shadows (cascades, far
 terrain, local atlas) <= 2.5 ms; depth pre-pass <= 1.5 ms; opaque (incl. the water plane) <= 4.5 ms; sky <= 0.2 ms;
 post <= 1.5 ms; rest (UI, culling, uploads) <= 1 ms (sum 11.2 ms, headroom for jitter). Pass budgets apply to the
 median; the frame time p95 must stay within the frame time of the table.
