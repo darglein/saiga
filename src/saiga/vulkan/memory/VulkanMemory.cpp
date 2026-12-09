@@ -401,6 +401,7 @@ void VulkanMemory::setViewComponents(ImageMemoryLocation* location, const vk::Co
     SAIGA_ASSERT(location);
     std::scoped_lock lock(mutex);
     // Under the memory mutex, location->data is changed by no one else.
+    SAIGA_ASSERT(location->data, "setViewComponents: the image has no view");
     if (location->data.view_create_info.components == components) return;
     auto info          = location->data.view_create_info;
     info.components    = components;

@@ -176,8 +176,9 @@ vk::DescriptorImageInfo Texture::getDescriptorInfo()
 
 void Texture::setSwizzle(const vk::ComponentMapping& components)
 {
-    SAIGA_ASSERT(base && memoryLocation && memoryLocation->data, "Texture::setSwizzle: the texture was not created");
-    // Through the memory: a move by the defragmentation in between would install a view with the old mapping.
+    SAIGA_ASSERT(base && memoryLocation, "Texture::setSwizzle: the texture was not created");
+    // Through the memory, under its mutex: a move may change the handles meanwhile, and a move in between would
+    // install a view with the old mapping.
     base->memory.setViewComponents(memoryLocation, components);
 }
 
