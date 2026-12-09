@@ -13,7 +13,8 @@
 //   version (u16), current placement version (u16), slot count (u16), per slot the name (string) and the flags (u32),
 //   S27b (protocol 2): the far hash (u64: farThinningRangeHash over pinned..current and the slots), S27d (protocol
 //   3): storeBelow (u16: Generator::retirement, equal on both sides); then the space count (u32) and the combined plan
-//   hash (u64)
+//   hash (u64); S28a (protocol 4): the collision hash (u64: collisionHash over the host's slot tables) and the prefab
+//   collision hash (u64: prefabCollisionHash over the host's plans)
 
 #pragma once
 
@@ -57,10 +58,15 @@ struct GenerationInfo
     std::vector<Generator> generators;
     uint32_t spaceCount   = 0;
     uint64_t combinedHash = 0;
+    // S28a (P14): the host's collisionHash; a client recomputes it over the host's slot prefix (adoptablePins)
+    uint64_t collisionHash = 0;
+    // S28a: prefabCollisionHash over the host's plans; a client compares it over the plans it adopts
+    uint64_t prefabCollisionHash = 0;
     bool operator==(const GenerationInfo& o) const
     {
         return seed == o.seed && generators == o.generators && spaceCount == o.spaceCount &&
-               combinedHash == o.combinedHash;
+               combinedHash == o.combinedHash && collisionHash == o.collisionHash &&
+               prefabCollisionHash == o.prefabCollisionHash;
     }
 };
 

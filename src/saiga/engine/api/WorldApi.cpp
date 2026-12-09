@@ -902,6 +902,23 @@ ApiResult WorldApi::worldStatus(const Json&)
                                                {"islands", w->streaming() && w->isHost() ? w->islandCount() : 0},
                                                {"simulated", s.simulated}};
     }
+    // S28a: the physics (bodies, Jolt systems, colliders, contacts; the last step's time is not state)
+    {
+        const PhysicsStats& ps = w->physics().stats();
+        o["physics"]           = Json::object{{"bodies", double(ps.bodies)},
+                                              {"active", double(ps.active)},
+                                              {"frozen", double(ps.frozen)},
+                                              {"held", double(ps.held)},
+                                              {"spaces", double(ps.spaces)},
+                                              {"terrain_colliders", double(ps.terrainColliders)},
+                                              {"cells", double(ps.cells)},
+                                              {"patches", double(ps.patches)},
+                                              {"rebuilds", double(ps.rebuilds)},
+                                              {"cell_rebuilds", double(ps.cellRebuilds)},
+                                              {"contacts", double(ps.contacts)},
+                                              {"overflows", double(ps.overflows)},
+                                              {"step_ms", ps.stepMs}};
+    }
     // Co-op (S16b): the hidden host world runs the simulation (the client runs no vehicle, lap or behaviour systems)
     if (inCoop()) o["host"] = hostStatus(*coopHooks.host);
     if (const Transport* t = w->transport())
@@ -1833,6 +1850,7 @@ Json partsJson(uint8_t parts)
     if (parts & PartBase) a.push_back("base");
     if (parts & PartPlacement) a.push_back("placement");
     if (parts & PartStored) a.push_back("stored");
+    if (parts & PartColliders) a.push_back("colliders");
     return a;
 }
 

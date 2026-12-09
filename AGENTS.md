@@ -9,10 +9,11 @@ renderers, a CUDA module, and a vision module for SLAM, reconstruction, registra
 optimization).
 
 - Language: C++17 (`cxx_std_17` on `saiga_core`), CUDA code is compiled as C++17 and needs CUDA 12.0 or newer
-- Build system: CMake (>= 3.16), version 1.3.2 (root `CMakeLists.txt`)
+- Build system: CMake (>= 3.16; the engine module needs >= 3.20 for Jolt), version 1.3.2 (root `CMakeLists.txt`)
 - Namespace: `Saiga`
 - Libraries: one shared library per module — `saiga_core`, `saiga_opengl`, `saiga_vulkan`, `saiga_engine`,
   `saiga_vision`, `saiga_cuda` (exported as `Saiga::<name>`); games are samples in `samples/games/<name>/` (`game_<name>`)
+- `saiga_engine` links Jolt Physics (static, private, symbols hidden; downloaded by the configure with FetchContent, S28)
 - Tests: googletest (`submodules/googletest`), one executable per test file, run with `ctest`
 - License: MIT
 
@@ -194,6 +195,19 @@ src/
                         celestial model (Celestial), worldTimeSystem (addEnvironmentSystems), the validated writes
                         setWorldTime / setWeather (EnvironmentWrites), the environment extract (EnvironmentExtract),
                         set_lighting's key table and validateLightingValues (LightingKeys; tool, tab and file);
+                        physics/ (S28a; Jolt only in physics/*.cpp and physics/internal/, checked by
+                        PhysicsLint.JoltOnlyInPhysics; the .cpp files except CpuCheck.cpp are the object library
+                        saiga_engine_physics, the only sources with Jolt's flags): PhysicsWorld (World::physics(): one
+                        Jolt system per space, bodies of Collider + RigidBody (components/) from the structural log,
+                        the phase-5 physicsSystem (Systems.h), frozen and held bodies, sorted ContactEvents per pair,
+                        sorted raycast / overlapSphere behind SystemResource::Physics), PhysicsConfig
+                        (WorldConfig::physics), CollisionAssets (WorldSetup::collisionAssets, addStatic, the collision
+                        hash of the handshake), terrain height fields per chunk patched by every terrain change
+                        (TerrainCollider.cpp), the floor plane of terrain-less spaces, compound cells of tier 1 and
+                        static parts (ColliderCells.cpp), the residency part PartColliders (ColliderPart.cpp), the
+                        collision sets of worlds without streaming (CollisionSet.cpp), CpuCheck (x86-64-v3 at load
+                        time), JoltRuntime; tests/test_engine_physics.cpp, _terrain.cpp, _content.cpp, _scenarios.cpp,
+                        _benchmark.cpp, tests/physics_test_setup.h; S28b WheeledVehicle (planned);
                         world/: World (also the mesh and material name
                         tables, WorldSetup::renderAssets, setRenderSink; S20: SpaceTemplate and
                         WorldConfig::spaceTemplates, terrainHeight, spaceSeed; S21: several spaces incl.
@@ -286,7 +300,8 @@ data/                   Sample assets (textures, models); test goldens in data/t
                         SAIGA_UPDATE_GOLDEN=1 ./build/tests/test_engine_save_directory
                         --gtest_filter='SaveDirectory.CommittedDirectoryOpens', in a dedicated commit); S27d: save_s27d.bin
                         (BASE: stored bases of a retired v1) and save_dir_s27d/ (RBAS, CIDX format 2), rewritten only for
-                        a new BASE / RBAS / CIDX format version with SAIGA_UPDATE_GOLDEN=1
+                        a new BASE / RBAS / CIDX format version or a new engine component (their re-save carries the
+                        engine schema table; S28a) with SAIGA_UPDATE_GOLDEN=1
                         ./build/tests/test_engine_retired_versions --gtest_filter='Retirement.Committed*', in a
                         dedicated commit
 samples/<module>/       One sample executable per sample_<module>_*.cpp/.cu
@@ -357,6 +372,10 @@ cmake --build build --parallel -- -k 0
 - Without Ninja, drop `-G Ninja` and `-- -k 0` (Makefiles: `cmake --build build --parallel $(nproc)`).
 - **CMake >= 4.0** refuses the `cmake_minimum_required(VERSION 3.0)` of `submodules/glog`; add
   `-DCMAKE_POLICY_VERSION_MINIMUM=3.5` to the configure. (CI uses CMake 3.28 and does not need it.)
+- The configure downloads Jolt Physics (FetchContent, a release tarball checked by its SHA256; network needed once per
+  build directory; offline: `-DFETCHCONTENT_SOURCE_DIR_JOLTPHYSICS=<a checkout of the commit in
+  cmake/Dependencies_jolt.cmake>`). The engine requires it: a build directory configured before S28 has
+  `SAIGA_WITH_JOLT=OFF` cached and fails the configure once; add `-DSAIGA_WITH_JOLT=ON`.
 - **GCC 15** fails on warnings in `submodules/assimp`; add `-DASSIMP_WARNINGS_AS_ERRORS=OFF` to the configure. (CI uses
   GCC 13 and does not need it.)
 - **Eigen backend check** (math code must also compile with real Eigen, R-MATH-2 of `docs/engine_design.md`; not in CI):
@@ -397,12 +416,12 @@ cmake --build build --parallel -- -k 0
 | `SAIGA_CUDA_ARCH` | "" | CUDA archs; empty = autodetect |
 | `SAIGA_WITH_<LIB>` | mostly ON | Use an optional library if found (ASSIMP, LIBZIP, FFMPEG, FREETYPE, LIBTIFF, YAMLCPP, OPENAL, OPENMESH, G2O, CHOLMOD, ...) |
 | `SAIGA_CONTENT_UBSAN` | OFF | Trapping UBSan (`-fsanitize=signed-integer-overflow,shift,integer-divide-by-zero,bounds,null,alignment,bool,enum,return,unreachable -fsanitize-trap=all`, no runtime) on the content generation sources (`src/saiga/engine/content/`) and `test_engine_content` (S23a); Clang and GCC (an error with MSVC); the Clang CI job turns it ON; undefined behaviour aborts the test (SIGILL) |
-| `SAIGA_WITH_JOLT` | OFF | Download Jolt Physics v5.6.0 with FetchContent (`cmake/Dependencies_jolt.cmake`, not a submodule) and build the target `Jolt` (static, PIC) and `sample_vulkan_jolt`; no saiga library links it. Jolt's own options (e.g. `CROSS_PLATFORM_DETERMINISTIC`) can be set with `-D` |
+| `SAIGA_WITH_JOLT` | the value of `SAIGA_MODULE_ENGINE` | Download Jolt Physics (v5.7.0 plus the height-field fixes of commit 46d7ecd3ae) with FetchContent (`cmake/Dependencies_jolt.cmake`, not a submodule) and build the target `Jolt` (static, PIC, hidden symbols, `DOUBLE_PRECISION`, asserts with `SAIGA_ASSERTS`) and `sample_vulkan_jolt`. Required by the engine (S28: with the vulkan module and Jolt off the configure fails). Jolt and the physics sources need an x86-64-v3 CPU (AVX2; checked at load time). Jolt's own options can be set with `-D` (not below AVX2) |
 | `SAIGA_WITH_TINY_EIGEN` / `_TINY_GLOG` | ON | Use the tiny replacements instead of Eigen / glog (disables vision + some tests) |
 
 The configure prints `Module enabled: <Name>` and `Test enabled: <name>` lines — check them to see
 what is actually built. With the CI options on a plain Ubuntu 24.04, that is **Core + Opengl + Vulkan + Engine** and
-103 tests (incl. 10 compile-fail cases of the ECS field rules, `tests/compile_fail/`; a test binary whose tests all skip, e.g. the Vulkan tests without a driver, is reported by ctest as skipped). The Vision module and its tests need `-DSAIGA_WITH_TINY_EIGEN=OFF` (real Eigen); the Ceres-based vision tests (`test_vision_bundle_adjustment*`, `test_vision_pose_*`,
+108 tests (incl. 10 compile-fail cases of the ECS field rules, `tests/compile_fail/`; a test binary whose tests all skip, e.g. the Vulkan tests without a driver, is reported by ctest as skipped). The Vision module and its tests need `-DSAIGA_WITH_TINY_EIGEN=OFF` (real Eigen); the Ceres-based vision tests (`test_vision_bundle_adjustment*`, `test_vision_pose_*`,
 `test_vision_imu_decoupled_solver`) are only built when Ceres is installed.
 
 ## Tests
@@ -490,8 +509,15 @@ ctest -R test_core_ini --output-on-failure             # one test
     impostor pipelines' first compiles, the shadow scenes with 1024 cascades) and `test_engine_far_render` 1.5 s (the
     golden far_forest 1.25 s: the far nodes within 2.5 km, the first frame's pipelines and bakes, one 512 x 512 frame of
     about 25 k impostors), S27d's `test_engine_retired_versions` 1 s (measured 0.35 s: six recorded chunks of the far
-    test setup, one ContentCache per generator build, the counting tests on their own caches), every other binary
-    <= 2 s. These
+    test setup, one ContentCache per generator build, the counting tests on their own caches), S28a's physics binaries
+    (no GPU; measured alone, RelWithDebInfo with asserts): `test_engine_physics` 0.5 s (0.1 s: flat worlds, the floor
+    plane), `test_engine_physics_terrain` 1 s (0.28 s: 2 m hook worlds of 16 chunks, one 1 m world, a host and a client
+    over loopback), `test_engine_physics_content` 1 s (0.27 s: the content test setup with one shared ContentCache),
+    `test_engine_physics_scenarios` 1.5 s (0.39 s: 7 scenarios in 6 variants), `test_engine_physics_benchmark` 0.5 s
+    (0.19 s, the quick form); the residency part PartColliders made the streaming binaries slower (measured before /
+    after: `test_engine_streaming` 1.34 / 1.67 s, `test_engine_streaming_scenarios` 0.47 / 0.74 s,
+    `test_engine_world_net` 0.99 / 1.08 s, `test_engine_scenarios` 1.19 / 1.37 s; within their budgets), every other
+    binary <= 2 s. These
     are ceilings: a change that makes a binary slower than its budget makes it
     faster again or explains why. `ctest --parallel 4` on lavapipe: 14 s (before: 60 s, 30 s after the first pass); the
     10 compile-fail cases run one at a time (one build directory) and cost ~0.75 s each with Makefiles (most of it the
@@ -595,6 +621,10 @@ ctest -R test_core_ini --output-on-failure             # one test
   # S24: the streaming benchmark (headless, no window; configure build-bench with -DSAIGA_BUILD_TESTS=ON for it):
   cmake --build build-bench --target test_engine_streaming_benchmark --parallel
   SAIGA_STREAMING_BENCHMARK=full ./build-bench/tests/test_engine_streaming_benchmark      # full-off: without streaming
+  # S28a: the physics benchmark (terrain collider builds and patches, static vs mutable cells, 1000 boxes), reported
+  # only:
+  cmake --build build-bench --target test_engine_physics_benchmark --parallel
+  SAIGA_PHYSICS_BENCHMARK=full ./build-bench/tests/test_engine_physics_benchmark
   # S27a: the far content benchmark (bands, node builds, the far lag of a 30 km path), reported only:
   cmake --build build-bench --target test_engine_far_benchmark --parallel
   SAIGA_FAR_BENCHMARK=full ./build-bench/tests/test_engine_far_benchmark
@@ -720,6 +750,9 @@ scene lights; clustered, the most important shadowed ones in the cached shadow a
 
 - Module sources are **globbed** by the module's `CMakeLists.txt` files (per directory): after adding or removing a
   `.cpp`/`.cu` file, re-run the CMake configure.
+- Jolt headers may be included only in `src/saiga/engine/physics/*.cpp` and `physics/internal/` (the lint
+  `PhysicsLint.JoltOnlyInPhysics`); include `physics/internal/JoltIncludes.h` (Jolt.h first, the precision checks).
+  Engine code outside `physics/` is compiled without AVX2 and FMA contraction (exact content conversions).
 - The `saiga-world` MCP server of `.mcp.json` is only reachable while `game_world` runs (it fails to connect
   otherwise; that is expected).
 - A missing optional dependency silently disables a module, a feature or a test rather than failing

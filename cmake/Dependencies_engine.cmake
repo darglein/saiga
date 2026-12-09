@@ -7,8 +7,9 @@
 # ENGINE_TARGETS:   The list of required targets
 # MODULE_ENGINE:    True if all required dependencies are found.
 #
-# The engine needs the vulkan module. Jolt is not linked yet; from stage S28 the engine requires it (MODULE_ENGINE only
-# if JOLT_FOUND, SAIGA_WITH_JOLT defaults to ON with the engine).
+# The engine needs the vulkan module and Jolt (S28: MODULE_ENGINE only with JOLT_FOUND; SAIGA_WITH_JOLT defaults to the
+# value of SAIGA_MODULE_ENGINE). With the vulkan module and without Jolt the configure fails instead of silently dropping
+# the engine (a build directory configured before S28 has SAIGA_WITH_JOLT=OFF cached).
 
 unset(PACKAGE_INCLUDES)
 unset(LIB_TARGETS)
@@ -21,6 +22,9 @@ if(NOT MODULE_CORE)
 endif()
 
 if(MODULE_VULKAN)
+    if(NOT JOLT_FOUND)
+        message(FATAL_ERROR "The engine module needs Jolt: configure with CMake >= 3.20 and -DSAIGA_WITH_JOLT=ON, or with -DSAIGA_MODULE_ENGINE=OFF")
+    endif()
     message(STATUS "Saiga engine enabled.")
     set(SAIGA_USE_ENGINE 1)
 endif()

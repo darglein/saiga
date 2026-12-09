@@ -28,6 +28,7 @@
 #include "saiga/engine/net/JoinCheck.h"
 #include "saiga/engine/net/JoinMessages.h"
 #include "saiga/engine/net/NetOwner.h"
+#include "saiga/engine/physics/CollisionAssets.h"
 #include "saiga/engine/streaming/ChunkResidency.h"
 #include "saiga/engine/terrain/TerrainEditStore.h"
 #include "saiga/engine/terrain/TerrainMessages.h"
@@ -734,6 +735,8 @@ bool Replication::adoptGeneration(const GenerationInfo& host, std::string& error
         if (plans.spaces.size() != host.spaceCount || plans.combinedHash != host.combinedHash)
             return (error = "the plans of the host's generator versions differ from the host's (combined plan hash)",
                     false);
+        if (prefabCollisionHash(w.collisionAssets(), plans) != host.prefabCollisionHash)
+            return (error = "the collision assets of the prefab static parts differ from the host's", false);
         w.replaceGeneration(std::move(plans));
         return true;
     }
@@ -743,6 +746,8 @@ bool Replication::adoptGeneration(const GenerationInfo& host, std::string& error
                 false);
     if (cur.combinedHash != host.combinedHash)
         return (error = "the host's plans differ from this client's (combined plan hash)", false);
+    if (prefabCollisionHash(w.collisionAssets(), cur) != host.prefabCollisionHash)
+        return (error = "the collision assets of the prefab static parts differ from the host's", false);
     return true;
 }
 
@@ -2471,6 +2476,8 @@ void Replication::onResync(uint8_t from, const uint8_t* data, size_t size)
     pendingSnapshots.clear();
     buffers.clear();
     written.clear();
+    // S28a (P12): the colliders go before the terrain state changes
+    w.physicsForUpdate().resetColliders();
     // S22, S23b: the terrain modification state and the chunk records go; S26 (D11): every chunk is subscribed again
     // in the new epoch
     clearReplicatedChunkState();

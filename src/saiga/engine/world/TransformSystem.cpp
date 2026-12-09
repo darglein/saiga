@@ -15,6 +15,7 @@
 #include "saiga/engine/components/PlayerInput.h"
 #include "saiga/engine/gameplay/Systems.h"
 #include "saiga/engine/net/Replication.h"
+#include "saiga/engine/physics/Systems.h"
 #include "saiga/engine/world/SpaceTransitionSystem.h"
 #include "saiga/engine/world/SpatialGridSystem.h"
 #include "saiga/engine/world/World.h"
@@ -167,6 +168,8 @@ void registerEngineSystems(SystemList& systems)
                     .writes(SystemResource::Residency));
     // S16: the owners' states of client-owned roots (§13.3)
     systems.add(Phase::Physics, "owner_pose", ownerPoseSystem, RunOn::Host);
+    // S28a (§11): the bodies, Jolt's update, the write-back and the contacts (both roles: a client consumes the log)
+    systems.add(Phase::Physics, "physics", physicsSystem, RunOn::Both);
     systems.add(Phase::Transform, "spatial_grid", spatialGridSystem, RunOn::Both);
     // After the hierarchy and the grid: the tick intervals use the positions of this step
     systems.add(Phase::Transform, "tick", tickSystem, RunOn::Both);

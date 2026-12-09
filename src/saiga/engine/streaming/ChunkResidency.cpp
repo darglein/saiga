@@ -128,10 +128,13 @@ void ChunkResidency::requestParts()
     // The added parts of requested chunks (S25): asynchronous requests at the chunk's priority, nearest first
     for (const ChunkId& c : requestedSet)
     {
-        Entry& e = entries[c];
+        Entry& e           = entries[c];
+        const uint8_t core = uint8_t(e.wanted & (PartBase | PartPlacement));
         for (const ResidencyPartInfo& p : parts)
         {
             if (!(e.wanted & p.bit) || (e.partsDone & p.bit) || (e.partsRequested & p.bit)) continue;
+            // S28a: a part that builds from the core parts waits for them
+            if (p.afterCore && (e.partsDone & core) != core) continue;
             e.partsRequested |= p.bit;
             if (e.partSerial == 0) e.partSerial = ++nextSerial;
             shared->partsInFlight++;
@@ -226,6 +229,12 @@ std::shared_ptr<const ChunkPlacement> ChunkResidency::heldPlacement(const ChunkI
     auto it = entries.find(chunk);
     if (it == entries.end() || !it->second.placement) return nullptr;
     return it->second.placement->placementVersion == placementVersion ? it->second.placement : nullptr;
+}
+
+std::shared_ptr<const ChunkBase> ChunkResidency::heldBase(const ChunkId& chunk) const
+{
+    auto it = entries.find(chunk);
+    return it == entries.end() ? nullptr : it->second.base;
 }
 
 bool ChunkResidency::clientAwaitsMove(Entity root) const
@@ -801,9 +810,11 @@ bool ChunkResidency::complete(double timeoutSeconds)
             if (pool.queued() == 0 && pool.running() == 0 && pool.finished() == 0 && shared->inFlight == 0 &&
                 shared->partsInFlight == 0 && shared->deliveries.empty())
             {
-                // Nothing can arrive: request again (a dropped result); stop if that submits nothing
+                // Nothing can arrive: request again (a dropped result); stop if that submits nothing. The request also
+                // submits the added parts whose core parts were delivered meanwhile (S28a afterCore: a colliders part
+                // requested here is in flight too; breaking on inFlight alone returned before it arrived)
                 requestPart(unlimited);
-                if (shared->inFlight == 0) break;
+                if (shared->inFlight == 0 && shared->partsInFlight == 0) break;
             }
             else
                 pool.waitIdleFor(std::min(0.005, std::max(0.0, deadline - nowSeconds())));
@@ -837,6 +848,9 @@ void ChunkResidency::dropAll()
     shared->inFlight      = 0;
     shared->partsInFlight = 0;
     shared->deliveries.clear();
+    // S28a: the added parts forget their chunks too (their own requests are dropped by the generation above)
+    for (const ResidencyPartInfo& p : parts)
+        if (p.reset) p.reset();
     updateCurrentStats();
 }
 

@@ -301,15 +301,22 @@ void JoltSample::update(float dt)
     models.resize(bodies.size());
     for (size_t i = 0; i < bodies.size(); ++i)
     {
-        JPH::RMat44 t = bi.GetWorldTransform(bodies[i].id);
-        mat4 m;
-        for (int r = 0; r < 4; ++r)
+        // RMat44 is a DMat44 with Jolt's DOUBLE_PRECISION (saiga's build, S28): the rotation part is a float Mat44, the
+        // translation a DVec3 (no operator())
+        JPH::RMat44 t          = bi.GetWorldTransform(bodies[i].id);
+        const JPH::Mat44 rot   = t.GetRotation();
+        const JPH::RVec3 trans = t.GetTranslation();
+        mat4 m                 = mat4::Identity();
+        for (int r = 0; r < 3; ++r)
         {
-            for (int c = 0; c < 4; ++c)
+            for (int c = 0; c < 3; ++c)
             {
-                m(r, c) = float(t(r, c));
+                m(r, c) = rot(JPH::uint(r), JPH::uint(c));
             }
         }
+        m(0, 3)   = float(trans.GetX());
+        m(1, 3)   = float(trans.GetY());
+        m(2, 3)   = float(trans.GetZ());
         models[i] = m;
     }
 }

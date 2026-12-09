@@ -32,6 +32,7 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <sstream>
 #include <thread>
 
 #include "streaming_test_setup.h"
@@ -984,7 +985,24 @@ TEST(SaveDirectory, CommittedDirectoryOpens)
     auto wp                = makeWorld(s);
     const SaveOpenResult r = wp->openSaveDirectory("mem", memOptions(fs));
     ASSERT_TRUE(r.ok) << r.error;
-    EXPECT_EQ(wp->save(), ref->save());
+    // The saved states are equal except for the stored groups' bytes: the committed groups keep the schema table they
+    // were written with (S25), and S28a added engine components (Collider, RigidBody), so their schema indices differ;
+    // the golden is not rewritten (its format-1 index is tested by Retirement.Index1Reads)
+    auto diffBeyondSchema = [](const World& a, const World& b)
+    {
+        std::istringstream lines(World::diff(a, b, 1000));
+        std::string line, out;
+        while (std::getline(lines, line))
+        {
+            const size_t p = line.find(": "), q = line.find(" != ");
+            if (line.rfind("stored_group", 0) == 0 && p != std::string::npos && q != std::string::npos && q > p &&
+                line.substr(p + 2, q - p - 2) == line.substr(q + 4))
+                continue;
+            out += line + "\n";
+        }
+        return out;
+    };
+    EXPECT_EQ(diffBeyondSchema(*wp, *ref), "");
     EXPECT_EQ(wp->terrainSample(0, 576, 576), ref->terrainSample(0, 576, 576));
     EXPECT_FALSE(wp->spaceLoaded(1));
     teleport(*wp, p, kB);
@@ -993,5 +1011,7 @@ TEST(SaveDirectory, CommittedDirectoryOpens)
     ref->step();
     ASSERT_TRUE(wp->resolve(id).valid());
     EXPECT_GT(wp->read<GrowerState>(wp->resolve(id)).grown, 2.5);
-    EXPECT_EQ(wp->save(), ref->save());
+    // The stored group is loaded now and compared by value (review round 3: the filter above alone would hide a group
+    // with wrong field values of the same size)
+    EXPECT_EQ(World::diff(*wp, *ref, 1000), "");
 }

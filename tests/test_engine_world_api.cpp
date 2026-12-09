@@ -249,6 +249,12 @@ TEST(WorldApi, DescribeStatusSpawnListInspect)
     ApiResult status = api.call("world_status", Json());
     ASSERT_TRUE(status.ok);
     EXPECT_EQ(status.value["game_objects"].number_value(), 1);
+    // S28a: the physics block (no bodies here)
+    ASSERT_TRUE(status.value["physics"].is_object());
+    ASSERT_TRUE(status.value["physics"]["bodies"].is_number());
+    ASSERT_TRUE(status.value["physics"]["overflows"].is_number());
+    EXPECT_EQ(status.value["physics"]["bodies"].number_value(), 0);
+    EXPECT_EQ(status.value["physics"]["overflows"].number_value(), 0);
 
     // list: class filter, component filter, near (grid: after a step), paging
     EXPECT_EQ(api.call("list_entities", obj(R"({"class": "Dummy"})")).value["count"].number_value(), 1);
@@ -2644,7 +2650,9 @@ TEST(WorldTools, StreamingTools)
     const Json info = call("chunk_info", obj(R"({"position": [1150, 1400]})"));
     EXPECT_EQ(info["residency"]["state"].string_value(), "resident");
     EXPECT_TRUE(info["residency"]["requested"].bool_value());
-    EXPECT_EQ(info["residency"]["parts"].array_items().size(), 2u);
+    // base, placement and (S28a) colliders
+    ASSERT_EQ(info["residency"]["parts"].array_items().size(), 3u);
+    EXPECT_EQ(info["residency"]["parts"][2].string_value(), "colliders");
     EXPECT_EQ(call("chunk_info", obj(R"({"position": [20000, 20000]})"))["residency"]["state"].string_value(), "none");
     const Json ws = call("world_status", Json::object{});
     EXPECT_TRUE(ws["streaming"]["enabled"].bool_value());

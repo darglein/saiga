@@ -14,7 +14,9 @@
 //                flags (u8: bit 0 environment enabled, bit 1 non-legacy generation); generator count (u16); per
 //                generator in name order: name (string), version() (u16), slot count (u16), per slot its name (string),
 //                S27b (protocol 2): the far hash (u64, GeneratorList::Entry::farHash); S27d (protocol 3): storeBelow
-//                (u16, Generator::retirement)
+//                (u16, Generator::retirement); S28a (protocol 4): after the generators the collision hash (u64,
+//                collisionHash over the client's own slot tables) and the static collision hash (u64, collisionHash
+//                without slots: setup statics and terrain colliders)
 //   JoinReject   host -> client, Control: reason (u8, JoinRejectReason); text (string)
 //   JoinAccept   host -> client, State: epoch (u32); flags (u8: bit 0 generation info present); generation info
 //   Resync (v2)  host -> clients, State: the layout of JoinAccept (a host load)
@@ -43,8 +45,9 @@ namespace Engine
 {
 // 2: S27b (the far hash in the generation info and JoinRequest, the region-level messages); 3: S27d (storeBelow in
 // the generation info and JoinRequest, ChunkSnapshot bit 3 and RegionSnapshot bit 2: stored and far bases of retired
-// placement versions)
-constexpr uint32_t kProtocolVersion        = 3;
+// placement versions); 4: S28a (the collision hash in JoinRequest and the generation info, JoinRejectReason::
+// CollisionMismatch)
+constexpr uint32_t kProtocolVersion        = 4;
 constexpr size_t kMaxJoinRequestBytes      = size_t(256) << 10;
 constexpr size_t kMaxJoinRejectTextBytes   = 4096;
 constexpr uint8_t kJoinFlagEnvironment     = 1;
@@ -60,6 +63,7 @@ enum class JoinRejectReason : uint8_t
     Seed,
     Generators,
     Malformed,
+    CollisionMismatch,  // S28a: the collision assets differ (collisionHash, P14)
     Count
 };
 SAIGA_ENGINE_API const char* joinRejectReasonName(JoinRejectReason reason);
@@ -84,6 +88,11 @@ struct JoinRequest
         uint16_t storeBelow = 0;
     };
     std::vector<Generator> generators;  // name order
+    // S28a: collisionHash of the client over its own slot tables
+    uint64_t collisionHash = 0;
+    // S28a: collisionHash without slots (the setup statics and the terrain colliders): compared when the host sends no
+    // generation info (a legacy world) and the builds differ (CodeRabbit)
+    uint64_t staticCollisionHash = 0;
 };
 
 struct JoinReject

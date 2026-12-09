@@ -712,7 +712,9 @@ bool sameBases(const World& a, const World& b, const ChunkId& c)
 
 TEST(Retirement, ProtocolVersion3)
 {
-    EXPECT_EQ(kProtocolVersion, 3u);
+    // 3 since S27d; 4 since S28a (the collision hash): storeBelow stays in both
+    EXPECT_GE(kProtocolVersion, 3u);
+    EXPECT_EQ(kProtocolVersion, 4u);
     // storeBelow travels in JoinRequest and the generation info
     World h(setupOf(kConvertBuild));
     JoinRequest req = joinRequestOf(h);
@@ -900,8 +902,15 @@ TEST(Retirement, CommittedSaveLoads)
         EXPECT_TRUE(samePlacement(*d.generation().chunkPlacement(c, 1), *v1Placement(c)));
     }
     EXPECT_EQ(g_retiredCalls.load(), calls);
-    // It saves again with the same bytes
-    EXPECT_EQ(d.save(), blob);
+    // It saves again with the same state: a save is written with the current schema table, so its bytes change with
+    // every component registration (S28a); the committed golden keeps its older schema (rewritten only for a new BASE
+    // format version), and the reloaded re-save must equal the loaded world
+    const std::vector<uint8_t> again = d.save();
+    World e(setupOf(kNoCodeBuild, true));
+    const LoadResult r2 = e.tryLoad(again);
+    ASSERT_TRUE(r2.ok()) << r2.error;
+    EXPECT_EQ(World::diff(d, e), "");
+    EXPECT_EQ(e.save(), again);
 }
 
 TEST(Retirement, CommittedDirectoryOpens)

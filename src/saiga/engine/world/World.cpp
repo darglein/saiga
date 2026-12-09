@@ -30,6 +30,7 @@
 #include "saiga/engine/gameplay/Systems.h"
 #include "saiga/engine/net/Replication.h"
 #include "saiga/engine/net/Varint.h"
+#include "saiga/engine/physics/CpuCheck.h"
 #include "saiga/engine/save/ChunkStore.h"
 #include "saiga/engine/save/EntityUnloading.h"
 #include "saiga/engine/save/SaveDirectory.h"
@@ -80,6 +81,8 @@ World::World(const WorldSetup& setup)
       config(setup.config),
       stepDt(1.0 / setup.config.stepsPerSecond)
 {
+    // S28a (P2): the physics code needs an x86-64-v3 CPU (a no-op after the load-time check)
+    checkPhysicsCpu();
     SAIGA_ASSERT(setup.workerThreads >= 1, "WorldSetup::workerThreads must be at least 1 (the calling thread)");
     SAIGA_ASSERT(std::isfinite(setup.config.stepsPerSecond) && setup.config.stepsPerSecond > 0 &&
                      setup.config.maxStepsPerAdvance >= 1,
@@ -155,6 +158,8 @@ World::World(const WorldSetup& setup)
     extractor = std::make_unique<ExtractSystem>(*this);
     // Before any entity exists: every create reaches the grid through the log
     gridConsumer = log.addConsumer();
+    // S28a: the physics (its log consumer, before any entity; Jolt and the spaces' systems on first use)
+    physicsPtr = std::make_unique<PhysicsWorld>(*this);
     // S24: the residency and the Simulated evaluation (used only with WorldConfig::streaming; the consumer is created
     // only then, so worlds without streaming keep their log)
     residencyPtr = std::make_unique<ChunkResidency>(*this);
@@ -248,6 +253,14 @@ World::World(const WorldSetup& setup)
     createStateEntities();
     // The game's meshes and materials by name (S19b); a sink set later receives them
     if (setup.renderAssets) setup.renderAssets(*this);
+    // S28a (P15): the collision assets and setup statics, validated (fatal in every build)
+    {
+        validatePhysicsConfig(config.physics);
+        auto assets = std::make_shared<CollisionAssetList>();
+        if (setup.collisionAssets) setup.collisionAssets(*assets, *this);
+        assets->validate(spaceCount());
+        collisionAssetList = std::move(assets);
+    }
     // Phase B of the content generation (S23a): the prefab entities against the classes, components and meshes
     const std::string contentError = GenerationPipeline::validateEntities(*this, pipeline->plans());
     if (!contentError.empty()) SAIGA_EXIT_ERROR("content generation: " + contentError);
@@ -258,6 +271,8 @@ World::World(const WorldSetup& setup)
     // stall counters and loading screen wait for it)
     if (config.streaming && role == NetRole::Client)
         residencyPtr->setModificationGate([this](const ChunkId& c) { return chunkSynced(c); });
+    // S28a (P12): the colliders of a streaming world's chunks are a residency part (after S25's PartStored)
+    physicsPtr->attachResidency();
 }
 
 bool World::chunkSynced(const ChunkId& chunk) const
@@ -267,6 +282,8 @@ bool World::chunkSynced(const ChunkId& chunk) const
 
 void World::replaceGeneration(GenerationPlans&& plans)
 {
+    // S28a (P12): the colliders of the old plans go first
+    physicsPtr->resetColliders();
     pipeline->replacePlans(std::move(plans));
     std::vector<TerrainHeightSource> sources;
     std::vector<ContentSource> content;
@@ -1161,6 +1178,8 @@ void World::onRecordChanged(const ChunkId& chunk)
     if (repl && isHost() && !loadInProgress) repl->regionSubscriptions().chunkChanged(chunk);
     // The chunk's generator grass mask (a placement-version change)
     terrainSys->recordChanged(chunk);
+    // S28a (P14): the chunk's compound cells (tombstones, placement versions)
+    physicsPtr->recordChanged(chunk);
     for (const auto& l : recordListeners) l.second(chunk);
 }
 
@@ -1274,6 +1293,8 @@ void World::onTerrainChanged(SpaceId space, const SampleRect& box, bool load)
             emitTerrainEvent(c);
         }
     }
+    // S28a (P13): the chunk colliders the box touches are patched now (every peer, loads too)
+    physicsPtr->terrainChanged(space, box);
     // The visual dirty queue (only while a render sink is attached)
     terrainSys->terrainChanged(space, box);
     // S23b: the re-snap queue of the content sets (only while sets exist)
@@ -2222,11 +2243,28 @@ void World::setTimeScale(double s)
     scale = s;
 }
 
+void World::ownerImpulse(Entity e, const Vec3& impulse)
+{
+    SAIGA_ASSERT(isHost(), "World::ownerImpulse on a client (host only)");
+    if (!isHost() || !reg.alive(e)) return;
+    const Entity root = rootOf(e);
+    if (ownerOf(root) != 0)
+    {
+        // S29 adds the owners' bodies and the command that applies it (P18)
+        SAIGA_ASSERT(false, "World::ownerImpulse: a client-owned root (S29)");
+        SAIGA_LOG("physics", "ownerImpulse on the client-owned entity %u refused (S29)", unsigned(e.index));
+        return;
+    }
+    physicsPtr->addImpulse(e, impulse);
+}
+
 void World::setWorkerThreads(int n)
 {
     SAIGA_ASSERT(n >= 1, "World::setWorkerThreads: at least 1 (the calling thread)");
     SAIGA_ASSERT(!inStep(), "World::setWorkerThreads inside a step");
     pool.setWorkerThreads(n - 1);
+    // S28a (P5): Jolt's job system follows the world's worker count
+    physicsPtr->setWorkerThreads(n);
 }
 
 uint64_t World::hash() const

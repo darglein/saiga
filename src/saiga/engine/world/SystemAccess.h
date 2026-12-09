@@ -28,6 +28,8 @@ enum class SystemResource : uint8_t
     Residency,    // chunkReady / spaceHasTerrain / const residency() (read); residency() incl. statsForUpdate() (write)
     Globals,      // global / readGlobal / spaceState / readSpaceState (read: the state-entity lookup; the component
                   // itself is declared as usual)
+    Physics,      // S28a: World::physics() queries (read: raycast, overlapSphere, collisionReady; mutations of Jolt
+                  // happen only in the exclusive physics system, at flushes and in phase 7)
     Count
 };
 static_assert(int(SystemResource::Count) <= 8, "the resources are one byte of bits");
@@ -49,6 +51,8 @@ inline const char* resourceName(SystemResource r)
             return "Residency";
         case SystemResource::Globals:
             return "Globals";
+        case SystemResource::Physics:
+            return "Physics";
         case SystemResource::Count:
             break;
     }

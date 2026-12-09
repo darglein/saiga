@@ -9,6 +9,7 @@
 #include "saiga/engine/components/EngineComponents.h"
 
 #include "saiga/engine/components/CharacterIntent.h"
+#include "saiga/engine/components/Collider.h"
 #include "saiga/engine/components/Health.h"
 #include "saiga/engine/components/IslandState.h"
 #include "saiga/engine/components/LightSource.h"
@@ -21,6 +22,7 @@
 #include "saiga/engine/components/PlayerInput.h"
 #include "saiga/engine/components/RenderInstance.h"
 #include "saiga/engine/components/RenderPose.h"
+#include "saiga/engine/components/RigidBody.h"
 #include "saiga/engine/components/SpaceLink.h"
 #include "saiga/engine/components/StreamingAnchor.h"
 #include "saiga/engine/components/Weather.h"
@@ -77,6 +79,10 @@ void registerEngineComponents(Registry& registry, const WorldSetup& setup)
         registry.registerGlobal<IslandState>(Replicate::Never);
     else
         registry.registerComponent<IslandState>(Replicate::Never);
+    // S28a: the bodies (§11): the shape is replicated reliably (clients centre their collision sets on it, P12); the
+    // motion state is the host's until S29 (clients create no bodies, P7)
+    registry.registerComponent<Collider>(Replicate::HostReliable);
+    registry.registerComponent<RigidBody>(Replicate::Never);
 }
 
 }  // namespace Engine

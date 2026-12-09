@@ -88,7 +88,7 @@ OptionsHelper(SAIGA_WITH_G2O "Include the openmesh library, if possible." ON)
 OptionsHelper(SAIGA_WITH_CHOLMOD "Include the openmesh library, if possible." ON)
 OptionsHelper(SAIGA_WITH_OPENNI "Include the openmesh library, if possible." ON)
 OptionsHelper(SAIGA_WITH_K4A "Include the openmesh library, if possible." ON)
-OptionsHelper(SAIGA_WITH_JOLT "Download and build the Jolt physics library (FetchContent), used by the physics samples." OFF)
+OptionsHelper(SAIGA_WITH_JOLT "Download and build the Jolt physics library (FetchContent): required by the engine module, used by the physics samples." ${SAIGA_MODULE_ENGINE})
 OptionsHelper(SAIGA_WITH_OPENVR "Include the openmesh library, if possible." ON)
 OptionsHelper(SAIGA_WITH_OPENCV "Include the opencv library, if possible." OFF)
 OptionsHelper(SAIGA_WITH_TINY_EIGEN "Use the tiny-eigen library instead of the real Eigen" ON)
@@ -151,7 +151,15 @@ if (MODULE_CORE)
     if (SAIGA_MODULE_CUDA)
         include(Dependencies_cuda)
     endif ()
-    include(Dependencies_jolt)
+    # Jolt only where it is used (the engine, the samples): the core-only Eigen check does not download it
+    if (SAIGA_WITH_JOLT AND ((SAIGA_MODULE_ENGINE AND MODULE_VULKAN) OR SAIGA_BUILD_SAMPLES))
+        # Jolt requires CMake 3.20 (its cmake_minimum_required is FATAL_ERROR); the engine fails below that
+        if (CMAKE_VERSION VERSION_LESS 3.20)
+            message(WARNING "Jolt needs CMake >= 3.20: Jolt, the engine module and the physics samples are skipped")
+        else ()
+            include(Dependencies_jolt)
+        endif ()
+    endif ()
     if (SAIGA_MODULE_ENGINE)
         include(Dependencies_engine)
     endif ()
@@ -333,6 +341,8 @@ install(
         FILES_MATCHING PATTERN "*.h"
         PATTERN "*.inl"
         PATTERN "*.hpp"
+        # The private Jolt glue of the physics sources (S28 P4): no installed header includes it
+        REGEX "engine/physics/internal" EXCLUDE
 )
 
 
