@@ -14,6 +14,7 @@
 #include "games/racing/RacingIds.h"
 
 #include <array>
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -90,15 +91,17 @@ struct VehicleParameters
         // At most 16 ratios: the engine's limit (validVehicle; CodeRabbit: 17 passed here and gave no vehicle)
         bool gears = !gearRatios.empty() && gearRatios.size() <= 16;
         for (double g : gearRatios) gears = gears && g > 0;
-        if (!(mass > 0 && halfWidth > 0 && halfLength > 0 && bodyBottom + bodyTop > 0 && wheelRadius > 0 &&
-              wheelWidth > 0 && suspensionMinLength >= 0 && suspensionMaxLength >= suspensionMinLength &&
-              suspensionFrequency > 0 && suspensionDamping >= 0 && maxSteer >= 0 && maxSteer < 1.5 &&
-              maxBrakeTorque >= 0 && maxHandBrakeTorque >= 0 && maxEngineTorque >= 0 && maxRpm > minRpm &&
-              minRpm >= 0 && gears && reverseGearRatio < 0 && differentialRatio > 0 && antiRollStiffness >= 0 &&
-              chassisFriction >= 0 && linearDamping >= 0 && angularDamping >= 0))
+        if (!(std::isfinite(float(mass)) && float(mass) > 0 && halfWidth > 0 && halfLength > 0 &&
+              bodyBottom + bodyTop > 0 && wheelRadius > 0 && wheelWidth > 0 && suspensionMinLength >= 0 &&
+              suspensionMaxLength >= suspensionMinLength && suspensionFrequency > 0 && suspensionDamping >= 0 &&
+              maxSteer >= 0 && maxSteer < 1.5 && maxBrakeTorque >= 0 && maxHandBrakeTorque >= 0 &&
+              maxEngineTorque >= 0 && maxRpm > minRpm && minRpm >= 0 && gears && reverseGearRatio < 0 &&
+              differentialRatio > 0 && antiRollStiffness >= 0 && chassisFriction >= 0 && linearDamping >= 0 &&
+              angularDamping >= 0))
         {
             error =
-                "mass, the chassis and wheel sizes, suspensionFrequency, differentialRatio and the gear ratios > 0; "
+                "mass (as float), the chassis and wheel sizes, suspensionFrequency, differentialRatio and the gear "
+                "ratios > 0; "
                 "0 <= suspensionMinLength <= suspensionMaxLength; maxSteer in [0, 1.5); torques, damping, friction "
                 ">= 0; minRpm < maxRpm; reverseGearRatio < 0";
             return false;

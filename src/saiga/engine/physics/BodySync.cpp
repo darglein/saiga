@@ -64,6 +64,13 @@ bool finite(const Vec3& v)
     return v.allFinite();
 }
 
+// Jolt takes the mass as float: it must stay finite and positive after the conversion (CodeRabbit: a mass of 1e-46
+// became 0 and hit Jolt's positive-mass assert)
+bool validMass(double m)
+{
+    return std::isfinite(m) && std::isfinite(float(m)) && float(m) > 0;
+}
+
 struct Pose
 {
     Vec3 position = Vec3::Zero();
@@ -267,11 +274,11 @@ void PhysicsWorld::Impl::createBody(Entity e)
         logOnce(e, "a child body must be Kinematic (no body)");
         return;
     }
-    if (int(rb.type) >= int(MotionType::Count) || !(rb.mass > 0) || !std::isfinite(rb.mass) ||
-        !finite(rb.linearVelocity) || !finite(rb.angularVelocity) || !(rb.linearDamping >= 0) ||
-        !(rb.angularDamping >= 0) || !std::isfinite(rb.gravityFactor))
+    if (int(rb.type) >= int(MotionType::Count) || !validMass(rb.mass) || !finite(rb.linearVelocity) ||
+        !finite(rb.angularVelocity) || !(rb.linearDamping >= 0) || !(rb.angularDamping >= 0) ||
+        !std::isfinite(rb.gravityFactor))
     {
-        logOnce(e, "a RigidBody with invalid values (mass > 0, finite velocities, damping >= 0; no body)");
+        logOnce(e, "a RigidBody with invalid values (mass > 0 as float, finite velocities, damping >= 0; no body)");
         return;
     }
     const bool dynamic              = rb.type == MotionType::Dynamic && !b.forcedKinematic;
@@ -455,7 +462,7 @@ void PhysicsWorld::Impl::syncBodies(double dt)
         // P9: the touching sets start empty after an unfreeze
         if (resumes) eraseContactsOf(index);
         // The other RigidBody fields, applied in place
-        if (rb.mass != b.mass && rb.mass > 0 && std::isfinite(rb.mass) && !b.triangleMesh)
+        if (rb.mass != b.mass && validMass(rb.mass) && !b.triangleMesh)
         {
             JPH::BodyLockWrite lock(s->system->GetBodyLockInterfaceNoLock(), b.id);
             if (lock.Succeeded() && lock.GetBody().GetMotionPropertiesUnchecked())
