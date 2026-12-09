@@ -10,6 +10,8 @@
 #include "saiga/core/util/tostring.h"
 #include "saiga/vulkan/Instance.h"
 #include "saiga/vulkan/Shader/GLSL.h"
+#include "saiga/vulkan/buffer/FrameUniformAllocator.h"
+#include "saiga/vulkan/pipeline/DefaultDescriptors.h"
 
 #include "Debug.h"
 
@@ -150,9 +152,33 @@ void VulkanBase::destroyPooledPipelines()
     pipelinePool.clear();
 }
 
+DefaultDescriptors& VulkanBase::defaultDescriptors()
+{
+    std::scoped_lock lock(sharedObjectsMutex);
+    if (!defaultDescriptorObjects) defaultDescriptorObjects = std::make_unique<DefaultDescriptors>(*this);
+    return *defaultDescriptorObjects;
+}
+
+FrameUniformAllocator& VulkanBase::frameUniforms()
+{
+    std::scoped_lock lock(sharedObjectsMutex);
+    if (!frameUniformAllocator)
+    {
+        frameUniformAllocator = std::make_unique<FrameUniformAllocator>();
+        frameUniformAllocator->init(*this);
+    }
+    return *frameUniformAllocator;
+}
+
 void VulkanBase::destroyDeviceObjects()
 {
     if (!device) return;
+    {
+        // Their textures and buffers are deleted with the deferred deletions, before the memory.
+        std::scoped_lock lock(sharedObjectsMutex);
+        defaultDescriptorObjects.reset();
+        frameUniformAllocator.reset();
+    }
     flushDeferredDeletes();
 
     // Before the queues: a defragmentation pass frees its command buffer of the main queue.
@@ -332,6 +358,12 @@ void VulkanBase::createLogicalDevice(VulkanParameters& parameters, vk::SurfaceKH
     {
         deviceExtensions.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
     }
+    pushDescriptors = false;
+    for (const auto& extension : physicalDevice.enumerateDeviceExtensionProperties())
+        if (std::strcmp(extension.extensionName, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME) == 0) pushDescriptors = true;
+    if (pushDescriptors && std::none_of(deviceExtensions.begin(), deviceExtensions.end(), [](const char* e)
+                                        { return std::strcmp(e, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME) == 0; }))
+        deviceExtensions.push_back(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
 
     // Core features: enable the requested ones that are available.
     auto featuresToEnable  = parameters.physicalDeviceFeatures;
@@ -375,6 +407,10 @@ void VulkanBase::createLogicalDevice(VulkanParameters& parameters, vk::SurfaceKH
 
     device          = physicalDevice.createDevice(deviceCreateInfo);
     enabledFeatures = featuresToEnable;
+    cmdPushDescriptorSet = pushDescriptors ? reinterpret_cast<PFN_vkCmdPushDescriptorSetKHR>(vkGetDeviceProcAddr(
+                                                 static_cast<VkDevice>(device), "vkCmdPushDescriptorSetKHR"))
+                                           : nullptr;
+    pushDescriptors      = cmdPushDescriptorSet != nullptr;
 
     vk::PipelineCacheCreateInfo pipelineCacheCreateInfo = {};
     std::vector<uint8_t> initialCacheData;

@@ -78,7 +78,12 @@ src/
                         a given layout keeps the previous pipeline. Shared sets (SceneLightingSet, SceneCulling,
                         TerrainPass, ImpostorAtlas) come from sharedDescriptorSetLayout(file(s), set, stages), e.g. from
                         a file that only declares the set (shader/vulkan/scene/lighting/lighting_set.frag); no binding
-                        number is written in C++
+                        number is written in C++. setPushDescriptorSet(set) makes a set a push descriptor set
+                        (VK_KHR_push_descriptor, VulkanBase::pushDescriptors): pushUniforms / pushTexture / pushBuffer
+                        by name, uniforms from blockData(name) (ShaderBlockData) in the frame's uniform memory
+                        (buffer/FrameUniformAllocator, VulkanBase::frameUniforms()); bind() pushes the defaults.
+                        Every descriptor set starts with the default descriptors (DefaultDescriptors.h, zero textures
+                        of the reflected image type and a zero buffer), so unassigned bindings are valid
                         memory/: VulkanMemory allocates every buffer/image with VMA (submodules/VulkanMemoryAllocator,
                         own vk::Buffer per allocation, offset 0); mark_dynamic() moves a resource into VMA pools that
                         VMA's defragmentation compacts (full_defrag(), or incremental passes in update() per frame);

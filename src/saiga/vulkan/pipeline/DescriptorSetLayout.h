@@ -3,6 +3,7 @@
 //
 
 #pragma once
+#include "saiga/core/rendering/ShaderReflection.h"
 #include "saiga/vulkan/svulkan.h"
 
 #include "DescriptorSet.h"
@@ -35,7 +36,13 @@ class SAIGA_VULKAN_API DescriptorSetLayout
     vk::DescriptorSetLayout layout = nullptr;
     // The names of the shaders' resources: the index of their binding
     std::map<std::string, uint32_t> names;
+    // The image types of the shaders' image bindings, for their default descriptors
+    std::map<uint32_t, ShaderImage> images;
+    bool pushDescriptor       = false;
     uint64_t layoutGeneration = 0;
+
+    // A new set with the default descriptors (DefaultDescriptors) in all bindings
+    vk::DescriptorSet allocateSet();
 
    public:
     void destroy();
@@ -58,6 +65,23 @@ class SAIGA_VULKAN_API DescriptorSetLayout
         return it == names.end() ? std::nullopt : std::optional<uint32_t>(it->second);
     }
     const std::map<std::string, uint32_t>& getNames() const { return names; }
+
+    // The image type the shaders declare for the binding of index (set by the pipelines that reflect their shaders),
+    // nullptr if unknown
+    void setImage(uint32_t index, const ShaderImage& image) { images[index] = image; }
+    void clearImages() { images.clear(); }
+    const ShaderImage* imageOf(uint32_t index) const
+    {
+        auto it = images.find(index);
+        return it == images.end() ? nullptr : &it->second;
+    }
+
+    /**
+     * A push descriptor set (VK_KHR_push_descriptor, see PipelineBase::setPushDescriptorSet): its descriptors are
+     * pushed with the commands instead of written to descriptor sets, so it has none. Set before create().
+     */
+    void setPushDescriptor(bool push);
+    bool isPushDescriptor() const { return pushDescriptor; }
 
     /**
      * Replaces the bindings of a created layout (a shader reload that changed them). The old layout is destroyed once

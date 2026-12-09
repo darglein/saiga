@@ -8,7 +8,9 @@
 
 #include "saiga/vulkan/Vertex.h"
 #include "saiga/vulkan/VulkanInitializers.hpp"
+#include "saiga/vulkan/buffer/FrameUniformAllocator.h"
 
+#include "DefaultDescriptors.h"
 #include "ShaderLayout.h"
 
 #include <algorithm>
@@ -36,7 +38,16 @@ void PipelineBase::init(VulkanBase& base, uint32_t numDescriptorSetLayouts)
     givenSets.assign(numDescriptorSetLayouts, false);
     rawSets.assign(numDescriptorSetLayouts, false);
     givenPushConstants = false;
-    shaderReflection   = ShaderReflection();
+    pushSets.clear();
+    shaderReflection = ShaderReflection();
+}
+
+void PipelineBase::setPushDescriptorSet(uint32_t set)
+{
+    SAIGA_ASSERT(isInitialized() && layoutFromShaders,
+                 "PipelineBase::setPushDescriptorSet: for the layout from the shaders (init(base)), before create()");
+    if (set >= pushSets.size()) pushSets.resize(set + 1, false);
+    pushSets[set] = true;
 }
 
 const DescriptorSetLayout& PipelineBase::descriptorSetLayout(uint32_t id) const
@@ -151,6 +162,7 @@ bool PipelineBase::updateLayouts(const ShaderPipelineBase& shaders, bool reloadi
             if (!layout.is_created())
             {
                 for (auto& [index, binding] : bindings) layout.addBinding(index, binding);
+                layout.setPushDescriptor(set < pushSets.size() && pushSets[set]);
                 layout.create(base);
                 changed = true;
             }
@@ -178,6 +190,7 @@ bool PipelineBase::updateLayouts(const ShaderPipelineBase& shaders, bool reloadi
         const std::map<std::string, uint32_t> before = layout.getNames();
         // A given set keeps the names it came with (e.g. of all shaders that use a shared set)
         if (layoutFromShaders && !givenSets[set]) layout.clearNames();
+        if (layoutFromShaders && !givenSets[set]) layout.clearImages();
         for (const auto& res : merged.resources)
         {
             if (res.set != set) continue;
@@ -186,6 +199,7 @@ bool PipelineBase::updateLayouts(const ShaderPipelineBase& shaders, bool reloadi
                 if (binding.binding != res.binding) continue;
                 layout.setName(res.name, index);
                 if (res.isBlock()) layout.setName(res.block.blockName, index);
+                if (!res.isBlock()) layout.setImage(index, res.image);
             }
         }
         // Resources that swapped bindings of the same type: the same Vulkan layout, but the sets must map again
@@ -202,6 +216,12 @@ void PipelineBase::prepareLayouts(const ShaderPipelineBase& shaders)
     // Not inside the assertion: SAIGA_ASSERT doesn't evaluate its expression without SAIGA_ASSERTS.
     const bool fits = updateLayouts(shaders, false, changed, &error);
     SAIGA_ASSERT(fits, "PipelineBase::create: " + error);
+    for (uint32_t set = 0; set < descriptorSetLayouts.size(); ++set)
+    {
+        SAIGA_ASSERT(!descriptorSetLayouts[set].isPushDescriptor() || base->pushDescriptors,
+                     "PipelineBase::create: set " + std::to_string(set) +
+                         " is a push descriptor set, but the device has no VK_KHR_push_descriptor");
+    }
     createPipelineLayout();
 }
 
@@ -373,6 +393,7 @@ void PipelineBase::writeLayoutKey(std::string& key) const
     raw(descriptorSetLayouts.size());
     for (const DescriptorSetLayout& l : descriptorSetLayouts)
     {
+        raw(l.isPushDescriptor() ? 1 : 0);
         raw(l.getBindings().size());
         for (const auto& [index, b] : l.getBindings())
         {
@@ -421,15 +442,122 @@ DynamicDescriptorSet PipelineBase::createDynamicDescriptorSet(uint32_t id)
 
 bool PipelineBase::bind(vk::CommandBuffer cmd)
 {
-    if (checkShader())
+    if (!checkShader()) return false;
+    cmd.bindPipeline(type, pipeline);
+    // The bindings a draw doesn't push must still be valid.
+    for (uint32_t set = 0; set < descriptorSetLayouts.size(); ++set)
     {
-        cmd.bindPipeline(type, pipeline);
-        return true;
+        const auto& layout = descriptorSetLayouts[set];
+        if (!layout.is_created() || !layout.isPushDescriptor()) continue;
+        DefaultDescriptors::Writes defaults;
+        base->defaultDescriptors().writes(layout, nullptr, defaults);
+        if (defaults.writes.empty()) continue;
+        base->cmdPushDescriptorSet(cmd, VkPipelineBindPoint(type), pipelineLayout, set,
+                                   uint32_t(defaults.writes.size()),
+                                   reinterpret_cast<const VkWriteDescriptorSet*>(defaults.writes.data()));
     }
-    else
+    return true;
+}
+
+std::pair<uint32_t, uint32_t> PipelineBase::pushTarget(const std::string& name, vk::DescriptorType& type) const
+{
+    const ShaderResource* res = shaderReflection.resource(name);
+    SAIGA_ASSERT(res, "PipelineBase::push: the shaders have no resource '" + name + "'");
+    SAIGA_ASSERT(res->set < descriptorSetLayouts.size() && descriptorSetLayouts[res->set].isPushDescriptor(),
+                 "PipelineBase::push: '" + name + "' is in set " + std::to_string(res->set) +
+                     ", which is no push descriptor set (setPushDescriptorSet)");
+    const auto& layout = descriptorSetLayouts[res->set];
+    for (const auto& [index, binding] : layout.getBindings())
     {
-        return false;
+        if (binding.binding != res->binding) continue;
+        type = binding.descriptorType;
+        return {res->set, index};
     }
+    SAIGA_EXIT_ERROR("PipelineBase::push: the layout has no binding for '" + name + "'");
+    return {0, 0};
+}
+
+void PipelineBase::pushWrite(vk::CommandBuffer cmd, uint32_t set, const vk::WriteDescriptorSet& write)
+{
+    base->cmdPushDescriptorSet(cmd, VkPipelineBindPoint(type), pipelineLayout, set, 1,
+                               reinterpret_cast<const VkWriteDescriptorSet*>(&write));
+}
+
+void PipelineBase::pushImage(vk::CommandBuffer cmd, const std::string& name, const vk::DescriptorImageInfo& info,
+                             uint32_t arrayElement)
+{
+    vk::DescriptorType descriptorType;
+    auto [set, index] = pushTarget(name, descriptorType);
+    const auto& b     = descriptorSetLayouts[set].getBindingForIndex(index);
+    const bool isImage =
+        descriptorType == vk::DescriptorType::eCombinedImageSampler ||
+        descriptorType == vk::DescriptorType::eSampledImage || descriptorType == vk::DescriptorType::eStorageImage ||
+        descriptorType == vk::DescriptorType::eSampler || descriptorType == vk::DescriptorType::eInputAttachment;
+    SAIGA_ASSERT(isImage, "PipelineBase::pushImage: '" + name + "' is a " + vk::to_string(descriptorType));
+    SAIGA_ASSERT(arrayElement < b.descriptorCount, "PipelineBase::pushImage: element " + std::to_string(arrayElement) +
+                                                       " of '" + name + "' is past its array");
+    vk::WriteDescriptorSet write(nullptr, b.binding, arrayElement, 1, descriptorType, &info);
+    pushWrite(cmd, set, write);
+}
+
+void PipelineBase::pushTexture(vk::CommandBuffer cmd, const std::string& name, Texture* texture, uint32_t arrayElement)
+{
+    SAIGA_ASSERT(texture && texture->memoryLocation, "PipelineBase::pushTexture: no texture for '" + name + "'");
+    pushImage(cmd, name, texture->getDescriptorInfo(), arrayElement);
+}
+
+void PipelineBase::pushTexture(vk::CommandBuffer cmd, const std::string& name, Texture* texture, const Sampler& sampler,
+                               uint32_t arrayElement)
+{
+    SAIGA_ASSERT(texture && texture->memoryLocation, "PipelineBase::pushTexture: no texture for '" + name + "'");
+    pushImage(cmd, name, texture->getDescriptorInfo(sampler), arrayElement);
+}
+
+void PipelineBase::pushBuffer(vk::CommandBuffer cmd, const std::string& name, const vk::DescriptorBufferInfo& info)
+{
+    vk::DescriptorType descriptorType;
+    auto [set, index] = pushTarget(name, descriptorType);
+    SAIGA_ASSERT(
+        descriptorType == vk::DescriptorType::eUniformBuffer || descriptorType == vk::DescriptorType::eStorageBuffer,
+        "PipelineBase::pushBuffer: '" + name + "' is a " + vk::to_string(descriptorType));
+    const auto& b = descriptorSetLayouts[set].getBindingForIndex(index);
+    vk::WriteDescriptorSet write(nullptr, b.binding, 0, 1, descriptorType, nullptr, &info);
+    pushWrite(cmd, set, write);
+}
+
+void PipelineBase::pushBuffer(vk::CommandBuffer cmd, const std::string& name, Buffer& buffer)
+{
+    pushBuffer(cmd, name, buffer.createInfo());
+}
+
+void PipelineBase::pushUniforms(vk::CommandBuffer cmd, const std::string& name, const void* data, size_t size)
+{
+    pushBuffer(cmd, name, base->frameUniforms().upload(data, size).info());
+}
+
+void PipelineBase::pushUniforms(vk::CommandBuffer cmd, const std::string& name, const ShaderBlockData& data)
+{
+    pushUniforms(cmd, name, data.data(), data.size());
+}
+
+ShaderBlockData PipelineBase::blockData(const std::string& name) const
+{
+    if (const ShaderResource* res = shaderReflection.resource(name); res && res->isBlock())
+        return ShaderBlockData(res->block);
+    const auto& pc = shaderReflection.pushConstants;
+    SAIGA_ASSERT(pc && (pc->name == name || pc->block.blockName == name),
+                 "PipelineBase::blockData: the shaders have no block '" + name + "'");
+    return ShaderBlockData(pc->block);
+}
+
+void PipelineBase::pushConstants(vk::CommandBuffer cmd, const ShaderBlockData& data)
+{
+    // The block's bytes from its first member (a stage's range may start after 0)
+    auto ranges = shaderPushConstantRanges(shaderReflection);
+    SAIGA_ASSERT(!ranges.empty(), "PipelineBase::pushConstants: the shaders have no push constants");
+    const size_t begin = ranges.front().offset;
+    SAIGA_ASSERT(data.size() > begin, "PipelineBase::pushConstants: the data is not of the push constant block");
+    pushConstantBytes(cmd, static_cast<const uint8_t*>(data.data()) + begin, data.size() - begin, begin);
 }
 
 
