@@ -85,8 +85,8 @@ The flight demo flies by day, at sunset and at night; `game_world` shows lamps a
   - Materials: S36 lights the existing flat-colour materials (palette roughness / metalness, `MaterialData`) and gives
     the prototype's terrain, water, grass and foliage, which are one gray albedo today (`PrototypeSettings::albedo`
     0.55 in `terrain.frag`, `grass.frag`, `prototype_foliage.frag`), a few **constant albedo colours** for the ACES
-    path (`PrototypeAlbedo`, A3, D21); `SmoothTextured` keeps its base colour. `Weather::rain` and `snowCover` are state
-    only (no shading).
+    path (`PrototypeAlbedo`, A3, D21); `SmoothTextured` keeps its base colour. `Weather::rain` only scales the fog density
+    and `snowCover` is state only (no surface shading).
 
 ## Rules that apply
 
@@ -937,8 +937,8 @@ read-only.
 ## Out of scope
 
 - Auto exposure, AO, quality tiers and a budget gate; volumetric fog and light shafts; volumetric clouds and their
-  transmittance shadow map; water reflections; rain and snow particles; wetness and snow on materials (`rain` and
-  `snowCover` have no shading effect; finding 35).
+  transmittance shadow map; water reflections; rain and snow particles; wetness and snow on materials (`rain` only
+  scales the fog density, `snowCover` has no effect; finding 35).
 - Impostor shadows (S27), piece lights (S30), skinned shadow casters.
 - Global illumination, contact shadows, foliage translucency, local reflection probes (§10.7 "not provided").
 - Temporal filtering of shadows; screen-space shadows; variance or moment shadow maps.
