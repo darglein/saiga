@@ -103,7 +103,7 @@ TEST_F(GLSLSingleFile, FindsTheStagesInTheOrderOfTheFile)
     EXPECT_EQ(Vulkan::GLSLANG::singleFileStageName(vk::ShaderStageFlagBits::eCompute), "GL_COMPUTE_SHADER");
 }
 
-class VulkanSingleFile : public VulkanTest
+class VulkanSingleFile : public VulkanDeviceTest
 {
 };
 

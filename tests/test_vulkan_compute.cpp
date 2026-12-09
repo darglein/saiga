@@ -12,7 +12,7 @@
 
 using namespace Saiga;
 
-class VulkanCompute : public VulkanTest
+class VulkanCompute : public VulkanDeviceTest
 {
 };
 

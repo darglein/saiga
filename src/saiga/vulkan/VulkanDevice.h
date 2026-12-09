@@ -19,7 +19,8 @@ namespace Vulkan
 class VulkanWindow;
 
 /**
- * The instance, the window's surface (none for a HeadlessWindow) and the device (docs/engine_design.md §8.3, S13).
+ * The instance, the window's surface (none for a HeadlessWindow or without a window) and the device
+ * (docs/engine_design.md §8.3, S13).
  * Owns the surface: the swap chain does not destroy it. Destroyed in reverse order: device, surface, instance. Not
  * movable (VulkanBase holds a mutex): created by createVulkanDevice. The instance and the base are on the heap (core),
  * so that a reused headless device (setHeadlessDeviceReuse) can return them to the pool when it is destroyed.
@@ -55,16 +56,33 @@ SAIGA_VULKAN_API std::unique_ptr<VulkanDevice> createVulkanDevice(VulkanWindow& 
                                                                   int framesInFlight);
 
 /**
+ * A device without a window and without a renderer, for compute, offscreen rendering (RenderTarget) and tools that only
+ * need a VulkanBase. Picks the device as a renderer does (preferredDevice, the loader's VK_DRIVER_FILES) with the same
+ * features, without a surface or the swapchain extension. Check Instance::suitableDeviceAvailable() first if a Vulkan
+ * driver may be missing. Shaders found through saiga's search paths need initSaiga (a HeadlessWindow calls it).
+ *
+ * Without a renderer nobody ends frames: call base.endFrame() after the commands of a frame were submitted to the main
+ * queue (e.g. once per submitAndWait), so that the resources destroyed meanwhile are freed (VulkanBase::deferDelete).
+ * Otherwise they are kept until the device is destroyed. framesInFlight is that of the memory allocator.
+ *
+ *   auto device = Vulkan::createHeadlessVulkanDevice();
+ *   Vulkan::VulkanBase& base = device->base;
+ */
+SAIGA_VULKAN_API std::unique_ptr<VulkanDevice> createHeadlessVulkanDevice(
+    VulkanParameters parameters = VulkanParameters(), int framesInFlight = 1);
+
+/**
  * Reuse of headless devices, for test executables (off by default; the tests turn it on, tests/CMakeLists.txt): each
- * test creates its own renderer, and creating and destroying the instance and the device took longer than many tests
- * (e.g. 0.25 s on an NVIDIA driver). While the reuse is on, a destroyed VulkanDevice of a HeadlessWindow keeps its
- * instance and logical device in a process-wide pool, and createVulkanDevice for a HeadlessWindow takes a pooled one
- * that was created with the same instance and device options (validation, preferred device, features, device
- * extensions). The rest is new for every VulkanDevice: on the return the deferred deletions run and the objects on
- * the device are destroyed (memory allocator, queues and command pools, descriptor pool, frame timeline;
- * VulkanBase::destroyDeviceObjects), and they are created again on the reuse. Objects a renderer leaked stay on the
- * device until the pool is released: the validation layer reports them then (releasePooledDevices, at exit) instead of
- * when the renderer is destroyed. Windows with a surface never reuse a device.
+ * test creates its own renderer or headless device, and creating and destroying the instance and the device took longer
+ * than many tests (e.g. 0.25 s on an NVIDIA driver). While the reuse is on, a destroyed VulkanDevice of a
+ * HeadlessWindow (or without a window) keeps its instance and logical device in a process-wide pool, and
+ * createVulkanDevice for a HeadlessWindow and createHeadlessVulkanDevice take a pooled one that was created with the
+ * same instance and device options (validation, preferred device, features, device extensions). The rest is new for
+ * every VulkanDevice: on the return the deferred deletions run and the objects on the device are destroyed (memory
+ * allocator, queues and command pools, descriptor pool, frame timeline; VulkanBase::destroyDeviceObjects), and they are
+ * created again on the reuse. Objects a renderer leaked stay on the device until the pool is released: the validation
+ * layer reports them then (releasePooledDevices, at exit) instead of when the renderer is destroyed. Windows with a
+ * surface never reuse a device.
  */
 SAIGA_VULKAN_API void setHeadlessDeviceReuse(bool enable);
 SAIGA_VULKAN_API bool headlessDeviceReuse();

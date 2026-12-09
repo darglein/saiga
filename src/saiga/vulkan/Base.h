@@ -201,6 +201,14 @@ struct SAIGA_VULKAN_API VulkanBase
         memory.init(this, swapchain_frames, m_parameters);
     }
 
+    /**
+     * Ends the current frame without a renderer (createHeadlessVulkanDevice): submits a signal of frameTimeline with
+     * currentFrameSignalValue() to the main queue, after everything submitted to it so far, and calls finish_frame().
+     * The deferred deletions of the frame run once that signal is reached (on a later endFrame() or
+     * processDeferredDeletes()). A renderer ends its frames itself: don't call this while one uses the device.
+     */
+    void endFrame();
+
     // Called after the current frame was submitted (with frameTimeline = currentFrameSignalValue()). The incremental
     // defragmentation (memory.update()) submits its copies after the frame.
     inline void finish_frame()

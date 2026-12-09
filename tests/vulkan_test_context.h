@@ -6,7 +6,9 @@
 
 #pragma once
 
+#include "saiga/core/framework/framework.h"
 #include "saiga/core/image/templatedImage.h"
+#include "saiga/vulkan/VulkanDevice.h"
 #include "saiga/vulkan/VulkanForwardRenderer.h"
 #include "saiga/vulkan/window/HeadlessWindow.h"
 
@@ -16,6 +18,17 @@
 
 namespace Saiga
 {
+// Records the commands with the function, submits them to the main queue and waits.
+inline void submitAndWait(Vulkan::VulkanBase& base, const std::function<void(vk::CommandBuffer)>& record)
+{
+    auto& queue           = base.mainQueue;
+    vk::CommandBuffer cmd = queue.commandPool.createAndBeginOneTimeBuffer();
+    record(cmd);
+    cmd.end();
+    queue.submitAndWait(cmd);
+    queue.commandPool.freeCommandBuffer(cmd);
+}
+
 // The callbacks of the frames rendered by a test.
 struct VulkanTestApp : public Vulkan::VulkanForwardRenderingInterface, public Updating
 {
@@ -102,19 +115,51 @@ class VulkanTest : public ::testing::Test
     }
 
     // Records the commands with the function, submits them to the main queue and waits.
-    static void Submit(const std::function<void(vk::CommandBuffer)>& record)
-    {
-        auto& queue           = base().mainQueue;
-        vk::CommandBuffer cmd = queue.commandPool.createAndBeginOneTimeBuffer();
-        record(cmd);
-        cmd.end();
-        queue.submitAndWait(cmd);
-        queue.commandPool.freeCommandBuffer(cmd);
-    }
+    static void Submit(const std::function<void(vk::CommandBuffer)>& record) { submitAndWait(base(), record); }
 
     static inline VulkanTestApp app;
     static inline std::unique_ptr<Vulkan::HeadlessWindow> window;
     static inline std::unique_ptr<Vulkan::VulkanForwardRenderer> renderer;
+};
+
+// Base fixture of the Vulkan tests that need a device but render no frames: a device without a window or renderer
+// (Vulkan::createHeadlessVulkanDevice) for each test suite. Skipped, validated and run on lavapipe as VulkanTest.
+class VulkanDeviceTest : public ::testing::Test
+{
+   public:
+    static void SetUpTestSuite()
+    {
+        if (!Vulkan::Instance::suitableDeviceAvailable()) return;
+        SaigaParameters saigaParameters;
+        saigaParameters.shaderDirectory.push_back(SAIGA_PROJECT_SOURCE_DIR "/shader");
+        initSaiga(saigaParameters);
+        device = Vulkan::createHeadlessVulkanDevice();
+    }
+
+    static void TearDownTestSuite() { device.reset(); }
+
+   protected:
+    void SetUp() override
+    {
+        if (!device) GTEST_SKIP() << "No Vulkan 1.3 device available";
+    }
+
+    // The objects of the test are destroyed after this: the frame ends, their deferred deletions run on the next one.
+    void TearDown() override
+    {
+        if (device)
+        {
+            device->base.mainQueue.waitIdle();
+            device->base.endFrame();
+        }
+    }
+
+    static Vulkan::VulkanBase& base() { return device->base; }
+
+    // Records the commands with the function, submits them to the main queue and waits.
+    static void Submit(const std::function<void(vk::CommandBuffer)>& record) { submitAndWait(base(), record); }
+
+    static inline std::unique_ptr<Vulkan::VulkanDevice> device;
 };
 
 }  // namespace Saiga

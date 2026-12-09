@@ -12,7 +12,7 @@
 
 using namespace Saiga;
 
-class VulkanBuffer : public VulkanTest
+class VulkanBuffer : public VulkanDeviceTest
 {
    protected:
     static std::vector<int> Numbers(int n)
