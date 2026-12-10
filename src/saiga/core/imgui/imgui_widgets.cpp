@@ -7517,7 +7517,16 @@ bool ImGui::Selectable(const char* label, bool selected, ImGuiSelectableFlags fl
         {
             // Between 1.91.0 and 1.91.4 we made selected Selectable use an arbitrary lerp between _Header and _HeaderHovered. Removed that now. (#8106)
             ImU32 col = GetColorU32((held && highlighted) ? ImGuiCol_HeaderActive : highlighted ? ImGuiCol_HeaderHovered : ImGuiCol_Header);
-            RenderFrame(bb.Min, bb.Max, col, false, style.SelectableRounding);
+            ImDrawFlags corners = ImDrawFlags_RoundCornersAll;
+            if (flags & ImGuiSelectableFlags_RoundWindowCornersOnly)
+            {
+                corners = ImDrawFlags_RoundCornersNone;
+                if (bb.Min.y < window->Pos.y + window->WindowRounding)
+                    corners |= ImDrawFlags_RoundCornersTop;
+                if (bb.Max.y > window->Pos.y + window->Size.y - window->WindowRounding)
+                    corners |= ImDrawFlags_RoundCornersBottom;
+            }
+            window->DrawList->AddRectFilled(bb.Min, bb.Max, col, style.SelectableRounding, corners);
         }
         if (g.NavId == id)
         {
@@ -9449,7 +9458,7 @@ bool ImGui::BeginMenuEx(const char* label, const char* icon, bool enabled)
         float min_w = offsets->DeclColumns(icon_w, label_size.x, 0.0f, checkmark_w); // Feedback to next frame
         float extra_w = ImMax(0.0f, GetContentRegionAvail().x - min_w);
         ImVec2 text_pos(window->DC.CursorPos.x, pos.y + window->DC.CurrLineTextBaseOffset);
-        pressed = Selectable("", menu_is_open, selectable_flags | ImGuiSelectableFlags_SpanAvailWidth, ImVec2(min_w, label_size.y));
+        pressed = Selectable("", menu_is_open, selectable_flags | ImGuiSelectableFlags_SpanAvailWidth | ImGuiSelectableFlags_RoundWindowCornersOnly, ImVec2(min_w, label_size.y));
         LogSetNextTextDecoration("", ">");
         RenderText(ImVec2(text_pos.x + offsets->OffsetLabel, text_pos.y), label, label_end, false);
         if (icon_w > 0.0f)
@@ -9670,7 +9679,7 @@ bool ImGui::MenuItemEx(const char* label, const char* icon, const char* shortcut
         float min_w = offsets->DeclColumns(icon_w, label_size.x, shortcut_w, checkmark_w); // Feedback for next frame
         float stretch_w = ImMax(0.0f, GetContentRegionAvail().x - min_w);
         ImVec2 text_pos(pos.x, pos.y + window->DC.CurrLineTextBaseOffset);
-        pressed = Selectable("", false, selectable_flags | ImGuiSelectableFlags_SpanAvailWidth, ImVec2(min_w, label_size.y));
+        pressed = Selectable("", false, selectable_flags | ImGuiSelectableFlags_SpanAvailWidth | ImGuiSelectableFlags_RoundWindowCornersOnly, ImVec2(min_w, label_size.y));
         if (g.LastItemData.StatusFlags & ImGuiItemStatusFlags_Visible)
         {
             RenderText(text_pos + ImVec2(offsets->OffsetLabel, 0.0f), label, label_end, false);
