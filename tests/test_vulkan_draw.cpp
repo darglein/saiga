@@ -18,7 +18,7 @@
 using namespace Saiga;
 
 // Instanced and indirect draws: a small quad is drawn once per instance, with the offset and color of the instance.
-class VulkanDraw : public VulkanTest
+class VulkanDraw : public VulkanDeviceTest
 {
    protected:
     struct Vertex
@@ -74,7 +74,7 @@ void main()
 
     void SetUp() override
     {
-        VulkanTest::SetUp();
+        VulkanDeviceTest::SetUp();
         if (IsSkipped()) return;
 
         Vulkan::RenderTargetParameters params;
@@ -107,7 +107,7 @@ void main()
         instances.destroy();
         pipeline.destroy();
         target.destroy();
-        VulkanTest::TearDown();
+        VulkanDeviceTest::TearDown();
     }
 
     // The quad [-0.25, 0.25]^2 as two triangles

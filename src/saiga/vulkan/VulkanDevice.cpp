@@ -95,7 +95,10 @@ VulkanDevice::~VulkanDevice()
     surface = VK_NULL_HANDLE;
 }
 
-std::unique_ptr<VulkanDevice> createVulkanDevice(VulkanWindow& window, VulkanParameters parameters, int framesInFlight)
+namespace
+{
+// createVulkanDevice and createHeadlessVulkanDevice: window is null for a device without a window
+std::unique_ptr<VulkanDevice> createDevice(VulkanWindow* window, VulkanParameters parameters, int framesInFlight)
 {
     parameters.physicalDeviceFeatures.fillModeNonSolid = VK_TRUE;
     parameters.physicalDeviceFeatures.wideLines        = VK_TRUE;
@@ -105,14 +108,15 @@ std::unique_ptr<VulkanDevice> createVulkanDevice(VulkanWindow& window, VulkanPar
     parameters.physicalDeviceFeatures.multiDrawIndirect         = VK_TRUE;
     parameters.physicalDeviceFeatures.drawIndirectFirstInstance = VK_TRUE;
 
-    const bool reusable   = headlessDeviceReuse() && dynamic_cast<HeadlessWindow*>(&window) != nullptr;
+    const bool headless   = !window || dynamic_cast<HeadlessWindow*>(window) != nullptr;
+    const bool reusable   = headlessDeviceReuse() && headless;
     const std::string key = reusable ? deviceKey(parameters) : std::string();
     if (reusable)
     {
         if (auto core = devicePool().take(key))
         {
             auto d = std::make_unique<VulkanDevice>(std::move(core));
-            window.createSurface(d->instance, &d->surface);
+            if (window) window->createSurface(d->instance, &d->surface);
             SAIGA_ASSERT(d->surface == VK_NULL_HANDLE);
             d->base.recreateDeviceObjects(parameters);
             d->base.initMemory(framesInFlight);
@@ -123,8 +127,9 @@ std::unique_ptr<VulkanDevice> createVulkanDevice(VulkanWindow& window, VulkanPar
     }
 
     auto d = std::make_unique<VulkanDevice>();
-    d->instance.create(window.getRequiredInstanceExtensions(), parameters.enableValidationLayer);
-    window.createSurface(d->instance, &d->surface);
+    d->instance.create(window ? window->getRequiredInstanceExtensions() : std::vector<std::string>(),
+                       parameters.enableValidationLayer);
+    if (window) window->createSurface(d->instance, &d->surface);
     d->base.setPhysicalDevice(d->instance, d->instance.pickPhysicalDevice(d->surface, parameters.preferredDevice));
     d->base.createLogicalDevice(parameters, d->surface);
     d->base.initMemory(framesInFlight);
@@ -134,6 +139,18 @@ std::unique_ptr<VulkanDevice> createVulkanDevice(VulkanWindow& window, VulkanPar
         d->base.reusePipelines = true;
     }
     return d;
+}
+}  // namespace
+
+std::unique_ptr<VulkanDevice> createVulkanDevice(VulkanWindow& window, VulkanParameters parameters, int framesInFlight)
+{
+    return createDevice(&window, std::move(parameters), framesInFlight);
+}
+
+std::unique_ptr<VulkanDevice> createHeadlessVulkanDevice(VulkanParameters parameters, int framesInFlight)
+{
+    SAIGA_ASSERT(framesInFlight >= 1);
+    return createDevice(nullptr, std::move(parameters), framesInFlight);
 }
 
 void setHeadlessDeviceReuse(bool enable)

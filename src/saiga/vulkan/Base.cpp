@@ -202,6 +202,17 @@ void VulkanBase::waitFrameValue(uint64_t value)
     SAIGA_ASSERT(result == vk::Result::eSuccess);
 }
 
+void VulkanBase::endFrame()
+{
+    // A signal operation waits for all commands submitted to the queue before it
+    vk::SemaphoreSubmitInfo signal(frameTimeline, currentFrameSignalValue(), vk::PipelineStageFlagBits2::eAllCommands);
+    vk::SubmitInfo2 submitInfo;
+    submitInfo.signalSemaphoreInfoCount = 1;
+    submitInfo.pSignalSemaphoreInfos    = &signal;
+    mainQueue.submit2(submitInfo);
+    finish_frame();
+}
+
 void VulkanBase::deferDelete(std::function<void()> f)
 {
     std::scoped_lock lock(deletionMutex);

@@ -130,6 +130,7 @@ src/
                         atlas of the shadowed local lights, faces as SceneCulling views, the shadow pipelines' and the
                         terrain's ATLAS_DEPTH variants, atlas_depth.frag, atlas_shadow.glsl; section shadow.atlas)
                         VulkanDevice/createVulkanDevice: instance, surface and device (VulkanRenderer and the app;
+                        createHeadlessVulkanDevice: without window or renderer, frames end with VulkanBase::endFrame;
                         setHeadlessDeviceReuse: the tests' pool of headless devices)
                         window/StandaloneWindow: the base of Vulkan apps (VulkanExampleBase); the window backend is
                         chosen at runtime as in opengl/: GLFWWindow or HeadlessWindow (offscreen images, ImGui through
@@ -450,7 +451,7 @@ ctest -R test_core_ini --output-on-failure             # one test
   1 byte; each `EXPECT_DEATH` child aborts, and its dump to systemd-coredump / apport took 0.1-0.3 s per death test;
   `SAIGA_TEST_CORE_DUMPS=1` keeps the shell's limit) and, in executables that link `saiga_vulkan`, the reuse of
   headless Vulkan devices (`Vulkan::setHeadlessDeviceReuse` in `VulkanDevice.h`: the instance and the logical device
-  of a destroyed `HeadlessWindow` renderer stay in a pool, everything on the device is created per renderer; an
+  of a destroyed `HeadlessWindow` renderer or `createHeadlessVulkanDevice` device stay in a pool, everything on the device is created per renderer; an
   instance and a device cost 0.25 s per test on the NVIDIA driver; leaked objects are reported by the validation layer
   when the pool is released after the last test; `SAIGA_TEST_NEW_DEVICES=1` creates a device per renderer). On a
   reused device the pipeline objects are reused as well (`VulkanBase::reusePipelines`: a destroyed pipeline returns to
@@ -528,7 +529,7 @@ ctest -R test_core_ini --output-on-failure             # one test
     dependency check; less with Ninja).
 - Shared helpers: `tests/compare_numbers.h`, `tests/numeric_derivative.h` (numeric Jacobians for the
   vision derivative tests), `tests/opengl_test_context.h` (the `OpenGLTest` fixture),
-  `tests/vulkan_test_context.h` (the `VulkanTest` fixture), `tests/render_scene_test_context.h` (`RenderSceneTest`: a
+  `tests/vulkan_test_context.h` (the `VulkanTest` fixture with a renderer, `VulkanDeviceTest` with only a device), `tests/render_scene_test_context.h` (`RenderSceneTest`: a
   `RenderScene` per test, also in the lighting binaries), `tests/golden_image.h` (`compareGolden`, golden images),
   `tests/mcp_test_helper.h` (`McpRequest`, the `Poller` that runs `McpServer::poll` in the background for
   `handleMessage` tests of MCP tools).
