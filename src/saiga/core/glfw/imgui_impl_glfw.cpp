@@ -1061,6 +1061,12 @@ static void ImGui_ImplGlfw_DestroyWindow(ImGuiViewport* viewport)
             HWND hwnd = (HWND)viewport->PlatformHandleRaw;
             ::RemovePropA(hwnd, "IMGUI_VIEWPORT");
 #endif
+#ifdef _WIN32
+            // Windows destroys owned windows together with their owner, also those whose parent viewport changes this frame.
+            for (ImGuiViewport* other : ImGui::GetPlatformIO().Viewports)
+                if (other != viewport && other->PlatformHandleRaw && (HWND)::GetWindowLongPtr((HWND)other->PlatformHandleRaw, GWLP_HWNDPARENT) == (HWND)viewport->PlatformHandleRaw)
+                    ::SetWindowLongPtr((HWND)other->PlatformHandleRaw, GWLP_HWNDPARENT, 0);
+#endif
 
             // Release any keys that were pressed in the window being destroyed and are still held down,
             // because we will not receive any release events after window is destroyed.
@@ -1116,8 +1122,6 @@ static void ImGui_ImplGlfw_ShowWindow(ImGuiViewport* viewport)
 }
 
 #ifdef _WIN32
-// An owned window always stays above its owner, without staying above other applications, and minimizes with it.
-// The parent can change after the window exists, so this runs every frame.
 static void ImGui_ImplGlfw_UpdateWindow(ImGuiViewport* viewport)
 {
     HWND hwnd = (HWND)viewport->PlatformHandleRaw;
