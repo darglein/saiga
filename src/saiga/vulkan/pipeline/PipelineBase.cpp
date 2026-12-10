@@ -76,6 +76,27 @@ static bool sameBindings(const DescriptorSetLayout::BindingMapType& a, const Des
     return true;
 }
 
+static bool sameImage(const ShaderImage& a, const ShaderImage& b)
+{
+    return a.dim == b.dim && a.arrayed == b.arrayed && a.multisampled == b.multisampled && a.depth == b.depth &&
+           a.sampledType == b.sampledType && a.format == b.format;
+}
+
+// The reflected image types of a set's image bindings, by binding (the index of a layout from the shaders)
+static std::map<uint32_t, ShaderImage> imagesOf(const ShaderReflection& reflection, uint32_t set)
+{
+    std::map<uint32_t, ShaderImage> images;
+    for (const auto& res : reflection.resources)
+        if (res.set == set && !res.isBlock()) images[res.binding] = res.image;
+    return images;
+}
+
+static bool sameImages(const std::map<uint32_t, ShaderImage>& a, const std::map<uint32_t, ShaderImage>& b)
+{
+    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](const auto& x, const auto& y)
+                                              { return x.first == y.first && sameImage(x.second, y.second); });
+}
+
 bool PipelineBase::updateLayouts(const ShaderPipelineBase& shaders, bool reloading, bool& changed, std::string* error)
 {
     changed = false;
@@ -149,6 +170,14 @@ bool PipelineBase::updateLayouts(const ShaderPipelineBase& shaders, bool reloadi
                              " changes, but it has raw descriptor sets, which can't follow";
                 return false;
             }
+            // Nor can it get the default descriptor of another image type (sampler2D -> samplerCube)
+            if (!sameImages(descriptorSetLayouts[set].getImages(), imagesOf(merged, set)))
+            {
+                if (error)
+                    *error = "the image type of a binding of set " + std::to_string(set) +
+                             " changes, but it has raw descriptor sets, which can't follow";
+                return false;
+            }
         }
     }
 
@@ -211,16 +240,7 @@ bool PipelineBase::updateLayouts(const ShaderPipelineBase& shaders, bool reloadi
         }
         // Resources that swapped bindings of the same type: the same Vulkan layout, but the sets must map again. An
         // image binding of another image type (sampler2D -> samplerCube) needs another default descriptor.
-        auto sameImage = [](const ShaderImage& a, const ShaderImage& b)
-        {
-            return a.dim == b.dim && a.arrayed == b.arrayed && a.multisampled == b.multisampled && a.depth == b.depth &&
-                   a.sampledType == b.sampledType && a.format == b.format;
-        };
-        const auto& imagesAfter = layout.getImages();
-        const bool imagesChanged =
-            imagesBefore.size() != imagesAfter.size() ||
-            !std::equal(imagesBefore.begin(), imagesBefore.end(), imagesAfter.begin(), [&](const auto& a, const auto& b)
-                        { return a.first == b.first && sameImage(a.second, b.second); });
+        const bool imagesChanged = !sameImages(imagesBefore, layout.getImages());
         if (reloading && layout.is_created() && (layout.getNames() != before || imagesChanged)) layout.namesChanged();
     }
     shaderReflection = std::move(merged);

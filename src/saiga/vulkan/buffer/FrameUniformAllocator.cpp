@@ -60,8 +60,10 @@ FrameUniformAllocation FrameUniformAllocator::allocate(vk::DeviceSize bytes, vk:
     SAIGA_ASSERT(bytes > 0, "FrameUniformAllocator::allocate: 0 bytes");
     SAIGA_ASSERT(bytes <= maxBytes, "FrameUniformAllocator::allocate: " + std::to_string(bytes) +
                                         " bytes, more than a uniform or storage buffer range can have");
+    // The requested alignment itself (0: the device's): the larger of two powers of 2 is a multiple of both.
+    SAIGA_ASSERT((alignment & (alignment - 1)) == 0,
+                 "FrameUniformAllocator::allocate: the alignment " + std::to_string(alignment) + " is no power of 2");
     const vk::DeviceSize align = alignment ? std::max(alignment, minAlignment) : minAlignment;
-    SAIGA_ASSERT((align & (align - 1)) == 0, "FrameUniformAllocator::allocate: the alignment is no power of 2");
     SAIGA_ASSERT(align <= maxAlignment, "FrameUniformAllocator::allocate: an alignment of " + std::to_string(align) +
                                             " bytes, more than " + std::to_string(maxAlignment));
     const uint64_t frame = base->currentFrameSignalValue();

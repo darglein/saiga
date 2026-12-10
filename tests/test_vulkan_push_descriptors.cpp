@@ -287,6 +287,8 @@ TEST_F(VulkanPushDescriptors, FrameUniformAllocator)
     EXPECT_DEATH(uniforms.allocate(std::numeric_limits<vk::DeviceSize>::max()), "more than a uniform or storage");
     EXPECT_DEATH(uniforms.allocate(16, vk::DeviceSize(1) << 63), "an alignment of");
     EXPECT_DEATH(uniforms.allocate(16, 3 * align), "no power of 2");
+    // Also below the device's alignment (which it would be a multiple of)
+    EXPECT_DEATH(uniforms.allocate(1, 3), "the alignment 3 is no power of 2");
 #endif
     // Larger than a block: a block of its own
     auto big = uniforms.allocate(5000);
@@ -356,12 +358,8 @@ TEST_F(VulkanPushDescriptors, OnePushSetPerPipeline)
 #endif
 }
 
-// A reload that changes the image type of a binding no draw assigns: the descriptor set gets the new default.
-TEST_F(VulkanPushDescriptors, ReloadChangesDefaultImageType)
-{
-    const auto dir = std::filesystem::temp_directory_path() / "saiga_test_vulkan_push_descriptors";
-    std::filesystem::create_directories(dir);
-    const std::string fragment2D = R"(#version 450
+// A fragment shader with a texture that no draw assigns
+const std::string fragment2D = R"(#version 450
 layout(set = 0, binding = 0) uniform Params
 {
     vec4 rect;
@@ -374,9 +372,21 @@ void main()
     outColor = color + texture(tex, vec2(0.5));
 }
 )";
-    std::string fragmentCube     = fragment2D;
-    fragmentCube.replace(fragmentCube.find("sampler2D"), 9, "samplerCube");
-    fragmentCube.replace(fragmentCube.find("vec2(0.5)"), 9, "vec3(1, 0, 0)");
+
+// The same with a cube map
+std::string FragmentCube()
+{
+    std::string cube = fragment2D;
+    cube.replace(cube.find("sampler2D"), 9, "samplerCube");
+    cube.replace(cube.find("vec2(0.5)"), 9, "vec3(1, 0, 0)");
+    return cube;
+}
+
+// A reload that changes the image type of a binding no draw assigns: the descriptor set gets the new default.
+TEST_F(VulkanPushDescriptors, ReloadChangesDefaultImageType)
+{
+    const auto dir = std::filesystem::temp_directory_path() / "saiga_test_vulkan_push_descriptors";
+    std::filesystem::create_directories(dir);
     std::ofstream(dir / "default_type.vert") << vertexShader;
     std::ofstream(dir / "default_type.frag") << fragment2D;
     SearchPathes::shader.addSearchPath(dir.string());
@@ -403,11 +413,41 @@ void main()
 
     // The validation layer fails the test if the set kept the 2D default for the cube.
     const auto generation = pipeline.descriptorSetLayout(0).generation();
-    std::ofstream(dir / "default_type.frag") << fragmentCube;
+    std::ofstream(dir / "default_type.frag") << FragmentCube();
     pipeline.reload();
     EXPECT_NE(pipeline.descriptorSetLayout(0).generation(), generation);
     ExpectColor(Pixel(RenderFrame(), width / 2, height / 2), 0, 128, 0, "cube");
     app.onRender = nullptr;
     renderer->waitIdle();
+    std::filesystem::remove_all(dir);
+}
+
+// A raw descriptor set can't get the default of another image type: such a reload keeps the previous pipeline.
+TEST_F(VulkanPushDescriptors, ReloadKeepsImageTypesOfRawSets)
+{
+    const auto dir = std::filesystem::temp_directory_path() / "saiga_test_vulkan_push_descriptors_raw";
+    std::filesystem::create_directories(dir);
+    std::ofstream(dir / "raw_type.vert") << vertexShader;
+    std::ofstream(dir / "raw_type.frag") << fragment2D;
+    SearchPathes::shader.addSearchPath(dir.string());
+
+    Vulkan::Pipeline pipeline;
+    pipeline.init(base());
+    ASSERT_TRUE(pipeline.shaderPipeline.load(base().device, {"raw_type.vert", "raw_type.frag"}));
+    pipeline.create(renderer->renderingFormats(), Info());
+    vk::DescriptorSet raw = pipeline.createRawDescriptorSet();
+    ASSERT_TRUE(raw);
+    const uint32_t tex    = pipeline.bindingOf("tex");
+    const auto generation = pipeline.descriptorSetLayout(0).generation();
+
+    std::ofstream(dir / "raw_type.frag") << FragmentCube();
+    pipeline.reload();
+    EXPECT_EQ(pipeline.descriptorSetLayout(0).generation(), generation);
+    ASSERT_TRUE(pipeline.descriptorSetLayout(0).imageOf(tex));
+    EXPECT_EQ(pipeline.descriptorSetLayout(0).imageOf(tex)->dim, ShaderImageDim::Dim2D);
+    EXPECT_EQ(pipeline.reflection().resource("tex")->image.dim, ShaderImageDim::Dim2D);
+
+    renderer->waitIdle();
+    base().descriptorPool.freeDescriptorSet(raw);
     std::filesystem::remove_all(dir);
 }
