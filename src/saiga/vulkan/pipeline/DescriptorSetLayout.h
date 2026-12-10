@@ -70,6 +70,7 @@ class SAIGA_VULKAN_API DescriptorSetLayout
     // nullptr if unknown
     void setImage(uint32_t index, const ShaderImage& image) { images[index] = image; }
     void clearImages() { images.clear(); }
+    const std::map<uint32_t, ShaderImage>& getImages() const { return images; }
     const ShaderImage* imageOf(uint32_t index) const
     {
         auto it = images.find(index);
@@ -90,8 +91,9 @@ class SAIGA_VULKAN_API DescriptorSetLayout
      */
     void recreate(BindingMapType newBindings);
     uint64_t generation() const { return layoutGeneration; }
-    // The same layout with other names (a reload that swapped resources of the same type): the descriptor sets map
-    // their resources assigned by name again (DescriptorSet::refresh).
+    // The same layout with other names (a reload that swapped resources of the same type) or image types: the
+    // descriptor sets map their resources assigned by name again and get the new default descriptors
+    // (DescriptorSet::refresh).
     void namesChanged() { layoutGeneration++; }
 
     vk::DescriptorSet createRawDescriptorSet();

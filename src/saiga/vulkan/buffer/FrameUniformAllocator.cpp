@@ -22,6 +22,7 @@ void FrameUniformAllocator::init(VulkanBase& _base, vk::DeviceSize _blockSize)
     const auto& lim = base->physicalDevice.getProperties().limits;
     minAlignment =
         std::max<vk::DeviceSize>({1, lim.minUniformBufferOffsetAlignment, lim.minStorageBufferOffsetAlignment});
+    maxBytes = std::max<vk::DeviceSize>(lim.maxUniformBufferRange, lim.maxStorageBufferRange);
 }
 
 void FrameUniformAllocator::destroy()
@@ -57,12 +58,19 @@ FrameUniformAllocation FrameUniformAllocator::allocate(vk::DeviceSize bytes, vk:
     std::scoped_lock lock(mutex);
     SAIGA_ASSERT(base, "FrameUniformAllocator: init() was not called");
     SAIGA_ASSERT(bytes > 0, "FrameUniformAllocator::allocate: 0 bytes");
+    SAIGA_ASSERT(bytes <= maxBytes, "FrameUniformAllocator::allocate: " + std::to_string(bytes) +
+                                        " bytes, more than a uniform or storage buffer range can have");
     const vk::DeviceSize align = alignment ? std::max(alignment, minAlignment) : minAlignment;
     SAIGA_ASSERT((align & (align - 1)) == 0, "FrameUniformAllocator::allocate: the alignment is no power of 2");
     const uint64_t frame = base->currentFrameSignalValue();
 
+    // used <= the block's size, so the rounding doesn't overflow; the bound is checked without adding to bytes.
     auto offsetIn = [&](const Block& b) { return (b.used + align - 1) / align * align; };
-    auto fits     = [&](const Block& b) { return offsetIn(b) + bytes <= b.buffer.size(); };
+    auto fits     = [&](const Block& b)
+    {
+        const vk::DeviceSize offset = offsetIn(b), size = b.buffer.size();
+        return offset <= size && bytes <= size - offset;
+    };
 
     if (!current || current->frame != frame || !fits(*current))
     {

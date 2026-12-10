@@ -34,9 +34,9 @@ class DescriptorSetLayout;
  * shaders' reflection (DescriptorSetLayout::setImage); a layout written by hand gets 2D float textures.
  *
  * There are defaults for samplers, sampled images and combined image samplers of 2D, 2D array, cube and 3D images
- * (float, int and uint; depth for shadow samplers) and for uniform and storage buffers. Storage images, texel
- * buffers, input attachments, dynamic buffers, multisampled and 1D images have none: they must be written. The buffer
- * is shared, so shaders must not write the default storage buffer.
+ * (float, int and uint; depth with a comparison sampler for shadow samplers) and for uniform and storage buffers.
+ * Storage images, texel buffers, input attachments, dynamic buffers, multisampled and 1D images have none: they must be
+ * written. The buffer is shared, so shaders must not write the default storage buffer.
  */
 class SAIGA_VULKAN_API DefaultDescriptors
 {
@@ -68,7 +68,7 @@ class SAIGA_VULKAN_API DefaultDescriptors
     // By dimension, arrayed, sampled type and depth
     std::map<std::tuple<ShaderImageDim, bool, ShaderScalarType, bool>, std::unique_ptr<Texture>> textures;
     std::unique_ptr<Buffer> zeros;
-    std::unique_ptr<Sampler> sampler;
+    std::unique_ptr<Sampler> sampler, compareSampler;
     vk::DeviceSize uniformRange = 0;
 
     Texture* texture(const ShaderImage& image);

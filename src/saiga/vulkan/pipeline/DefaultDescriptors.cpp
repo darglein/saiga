@@ -35,6 +35,10 @@ DefaultDescriptors::DefaultDescriptors(VulkanBase& base) : base(base)
     params.setAddressMode(vk::SamplerAddressMode::eClampToEdge);
     sampler = std::make_unique<Sampler>();
     sampler->create(base, params);
+    // Shadow samplers (Dref sampling) need depth comparison enabled, or their results are undefined.
+    params.compareOp = vk::CompareOp::eLessOrEqual;
+    compareSampler   = std::make_unique<Sampler>();
+    compareSampler->create(base, params);
 }
 
 DefaultDescriptors::~DefaultDescriptors() = default;
@@ -118,7 +122,8 @@ std::optional<vk::DescriptorImageInfo> DefaultDescriptors::image(vk::DescriptorT
         return std::nullopt;
     Texture* t = texture(image);
     if (!t) return std::nullopt;
-    return vk::DescriptorImageInfo(*sampler, t->view(), vk::ImageLayout::eShaderReadOnlyOptimal);
+    return vk::DescriptorImageInfo(image.depth ? *compareSampler : *sampler, t->view(),
+                                   vk::ImageLayout::eShaderReadOnlyOptimal);
 }
 
 std::optional<vk::DescriptorBufferInfo> DefaultDescriptors::buffer(vk::DescriptorType type) const

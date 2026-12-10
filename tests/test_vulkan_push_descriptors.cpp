@@ -8,12 +8,16 @@
 // (FrameUniformAllocator) and textures pushed by name to a push descriptor set, several draws per frame with other
 // values; the default descriptors of the bindings a draw doesn't set, also in descriptor sets.
 
+#include "saiga/core/util/fileChecker.h"
 #include "saiga/vulkan/buffer/FrameUniformAllocator.h"
 #include "saiga/vulkan/pipeline/DefaultDescriptors.h"
 #include "saiga/vulkan/pipeline/Pipeline.h"
 #include "saiga/vulkan/texture/RenderTarget.h"
 
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <limits>
 
 #include "vulkan_test_context.h"
 
@@ -275,6 +279,13 @@ TEST_F(VulkanPushDescriptors, FrameUniformAllocator)
     EXPECT_EQ(b.offset % align, 0u);
     EXPECT_GE(b.offset, a.offset + 100);
     EXPECT_EQ(b.size, 100u);
+    // The rest of the block exactly (the bounds are checked without overflow)
+    auto rest = uniforms.allocate(1024 - (b.offset + 100 + align - 1) / align * align);
+    EXPECT_EQ(rest.buffer, a.buffer);
+    EXPECT_EQ(rest.offset + rest.size, 1024u);
+#ifdef SAIGA_ASSERTS
+    EXPECT_DEATH(uniforms.allocate(std::numeric_limits<vk::DeviceSize>::max()), "more than a uniform or storage");
+#endif
     // Larger than a block: a block of its own
     auto big = uniforms.allocate(5000);
     EXPECT_NE(big.buffer, a.buffer);
@@ -310,4 +321,86 @@ TEST_F(VulkanPushDescriptors, FrameUniformAllocator)
     base().device.waitIdle();
     uniforms.reset();
     EXPECT_EQ(uniforms.allocate(16).offset, 0u);
+}
+
+TEST_F(VulkanPushDescriptors, ShadowDefaultsCompare)
+{
+    // A shadow sampler's default has depth comparison enabled, the others not: another sampler
+    ShaderImage color, shadow;
+    shadow.depth   = true;
+    auto& defaults = base().defaultDescriptors();
+    auto c         = defaults.image(vk::DescriptorType::eCombinedImageSampler, color);
+    auto d         = defaults.image(vk::DescriptorType::eCombinedImageSampler, shadow);
+    ASSERT_TRUE(c && d);
+    EXPECT_NE(c->sampler, d->sampler);
+    EXPECT_NE(c->imageView, d->imageView);
+}
+
+TEST_F(VulkanPushDescriptors, OnePushSetPerPipeline)
+{
+#ifdef SAIGA_ASSERTS
+    Vulkan::Pipeline pipeline;
+    pipeline.init(base());
+    pipeline.setPushDescriptorSet(1);
+    pipeline.setPushDescriptorSet(1);
+    EXPECT_DEATH(pipeline.setPushDescriptorSet(0), "only one push descriptor set");
+#else
+    GTEST_SKIP() << "needs SAIGA_ASSERTS";
+#endif
+}
+
+// A reload that changes the image type of a binding no draw assigns: the descriptor set gets the new default.
+TEST_F(VulkanPushDescriptors, ReloadChangesDefaultImageType)
+{
+    const auto dir = std::filesystem::temp_directory_path() / "saiga_test_vulkan_push_descriptors";
+    std::filesystem::create_directories(dir);
+    const std::string fragment2D = R"(#version 450
+layout(set = 0, binding = 0) uniform Params
+{
+    vec4 rect;
+    vec4 color;
+};
+layout(set = 0, binding = 1) uniform sampler2D tex;
+layout(location = 0) out vec4 outColor;
+void main()
+{
+    outColor = color + texture(tex, vec2(0.5));
+}
+)";
+    std::string fragmentCube     = fragment2D;
+    fragmentCube.replace(fragmentCube.find("sampler2D"), 9, "samplerCube");
+    fragmentCube.replace(fragmentCube.find("vec2(0.5)"), 9, "vec3(1, 0, 0)");
+    std::ofstream(dir / "default_type.vert") << vertexShader;
+    std::ofstream(dir / "default_type.frag") << fragment2D;
+    SearchPathes::shader.addSearchPath(dir.string());
+
+    Vulkan::Pipeline pipeline;
+    pipeline.init(base());
+    ASSERT_TRUE(pipeline.shaderPipeline.load(base().device, {"default_type.vert", "default_type.frag"}));
+    pipeline.create(renderer->renderingFormats(), Info());
+
+    ShaderBlockData params = pipeline.blockData("Params");
+    params.set("rect", vec4(-1, -1, 1, 1));
+    params.set("color", vec4(0, 0.5f, 0, 1));
+    Vulkan::UniformBuffer ubo;
+    ubo.init(base(), params.data(), params.size());
+    auto set = pipeline.createDescriptorSet();
+    set.assign("Params", &ubo);
+    app.onRender = [&](vk::CommandBuffer cmd)
+    {
+        if (!pipeline.bind(cmd)) return;
+        pipeline.bindDescriptorSet(cmd, set);
+        cmd.draw(6, 1, 0, 0);
+    };
+    ExpectColor(Pixel(RenderFrame(), width / 2, height / 2), 0, 128, 0, "2D");
+
+    // The validation layer fails the test if the set kept the 2D default for the cube.
+    const auto generation = pipeline.descriptorSetLayout(0).generation();
+    std::ofstream(dir / "default_type.frag") << fragmentCube;
+    pipeline.reload();
+    EXPECT_NE(pipeline.descriptorSetLayout(0).generation(), generation);
+    ExpectColor(Pixel(RenderFrame(), width / 2, height / 2), 0, 128, 0, "cube");
+    app.onRender = nullptr;
+    renderer->waitIdle();
+    std::filesystem::remove_all(dir);
 }

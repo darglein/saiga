@@ -46,6 +46,12 @@ void PipelineBase::setPushDescriptorSet(uint32_t set)
 {
     SAIGA_ASSERT(isInitialized() && layoutFromShaders,
                  "PipelineBase::setPushDescriptorSet: for the layout from the shaders (init(base)), before create()");
+    // VUID-VkPipelineLayoutCreateInfo-pSetLayouts-00293: one push descriptor set per pipeline layout
+    for (uint32_t other = 0; other < pushSets.size(); ++other)
+        SAIGA_ASSERT(other == set || !pushSets[other], "PipelineBase::setPushDescriptorSet: set " +
+                                                           std::to_string(other) +
+                                                           " is the push descriptor set already; a pipeline has only "
+                                                           "one push descriptor set");
     if (set >= pushSets.size()) pushSets.resize(set + 1, false);
     pushSets[set] = true;
 }
@@ -188,6 +194,7 @@ bool PipelineBase::updateLayouts(const ShaderPipelineBase& shaders, bool reloadi
     {
         auto& layout                                 = descriptorSetLayouts[set];
         const std::map<std::string, uint32_t> before = layout.getNames();
+        const std::map<uint32_t, ShaderImage> imagesBefore = layout.getImages();
         // A given set keeps the names it came with (e.g. of all shaders that use a shared set)
         if (layoutFromShaders && !givenSets[set]) layout.clearNames();
         if (layoutFromShaders && !givenSets[set]) layout.clearImages();
@@ -202,8 +209,19 @@ bool PipelineBase::updateLayouts(const ShaderPipelineBase& shaders, bool reloadi
                 if (!res.isBlock()) layout.setImage(index, res.image);
             }
         }
-        // Resources that swapped bindings of the same type: the same Vulkan layout, but the sets must map again
-        if (reloading && layout.is_created() && layout.getNames() != before) layout.namesChanged();
+        // Resources that swapped bindings of the same type: the same Vulkan layout, but the sets must map again. An
+        // image binding of another image type (sampler2D -> samplerCube) needs another default descriptor.
+        auto sameImage = [](const ShaderImage& a, const ShaderImage& b)
+        {
+            return a.dim == b.dim && a.arrayed == b.arrayed && a.multisampled == b.multisampled && a.depth == b.depth &&
+                   a.sampledType == b.sampledType && a.format == b.format;
+        };
+        const auto& imagesAfter = layout.getImages();
+        const bool imagesChanged =
+            imagesBefore.size() != imagesAfter.size() ||
+            !std::equal(imagesBefore.begin(), imagesBefore.end(), imagesAfter.begin(), [&](const auto& a, const auto& b)
+                        { return a.first == b.first && sameImage(a.second, b.second); });
+        if (reloading && layout.is_created() && (layout.getNames() != before || imagesChanged)) layout.namesChanged();
     }
     shaderReflection = std::move(merged);
     return true;
@@ -216,12 +234,18 @@ void PipelineBase::prepareLayouts(const ShaderPipelineBase& shaders)
     // Not inside the assertion: SAIGA_ASSERT doesn't evaluate its expression without SAIGA_ASSERTS.
     const bool fits = updateLayouts(shaders, false, changed, &error);
     SAIGA_ASSERT(fits, "PipelineBase::create: " + error);
+    uint32_t pushLayouts = 0;
     for (uint32_t set = 0; set < descriptorSetLayouts.size(); ++set)
     {
-        SAIGA_ASSERT(!descriptorSetLayouts[set].isPushDescriptor() || base->pushDescriptors,
+        if (!descriptorSetLayouts[set].isPushDescriptor()) continue;
+        pushLayouts++;
+        SAIGA_ASSERT(base->pushDescriptors,
                      "PipelineBase::create: set " + std::to_string(set) +
                          " is a push descriptor set, but the device has no VK_KHR_push_descriptor");
     }
+    // Also with given layouts (VUID-VkPipelineLayoutCreateInfo-pSetLayouts-00293)
+    SAIGA_ASSERT(pushLayouts <= 1, "PipelineBase::create: " + std::to_string(pushLayouts) +
+                                       " push descriptor sets; a pipeline has only one push descriptor set");
     createPipelineLayout();
 }
 
