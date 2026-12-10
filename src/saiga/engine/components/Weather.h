@@ -23,7 +23,7 @@ constexpr double kCloudTile = 16384;
 // The weather of a space (docs/engine_design.md §7.8, §10.7; S36): space state when WorldSetup::environment.enabled,
 // else a plain component no entity has. How weather changes is game policy (R-MECH-1): the optional worldTimeSystem
 // only moves cloudOffset with the wind and normalises the values. Written by setWeather (tools, the Lighting tab).
-// Replicate::Host, saved. rain and snowCover are state only until S43.
+// Replicate::Host, saved. snowCover and the waves are state only; rain only scales the fog density.
 struct Weather
 {
     static constexpr const char* name = "Weather";

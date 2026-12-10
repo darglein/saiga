@@ -363,8 +363,7 @@ dropped). Applied in phase 1 (and by `stepNetworkOnly`).
 - Per-chunk snapshots on `ChunkData`, re-requests on gaps, the handshake (S26). A runtime content-hash comparison
   between peers (§20).
 - Records of visited but unmodified chunks (S25's chunk store).
-- Far content, region summaries of tombstones (S27). Tier-1 and static colliders (S28). Pieces (S30). Tombstones from
-  interaction and promotion (S31).
+- Far content, region summaries of tombstones (S27). Tier-1 and static colliders (S28). Pieces (S30).
 - The flight demo's generator (S23c).
 
 ## Design notes

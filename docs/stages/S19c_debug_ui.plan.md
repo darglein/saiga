@@ -285,7 +285,7 @@ An agent can switch the tabs, e.g. to take a `screenshot gui=true` of the Perfor
   tree, leaf edits as `set_component`, where vectors are sent whole), the camera tools ("copy camera" as a
   `set_camera` command), profile "freeze" and "freeze on spike", sortable profile tables, console argument completion
   from the input schema.
-- The game UI (S46) and ImGui multi-viewport.
+- A game UI and ImGui multi-viewport.
 - Changing vsync, MSAA or the resolution at runtime (needs a swap chain rebuild).
 - Debug views (wireframe, LOD colors, normals, overdraw): they need shader variants in `RenderScene`.
 - Console scripting (loops, variables), console commands that are not tools, remote consoles.

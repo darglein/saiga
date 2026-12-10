@@ -13,7 +13,7 @@ The flight demo renders the same images for less GPU and CPU time. The work come
   texel, and the lavapipe goldens stay within their tolerance or are re-rendered in a dedicated commit with the measured
   difference.
 
-Changes that alter the look noticeably are out of scope. Those are the quality tiers of S37.
+Changes that alter the look noticeably are out of scope.
 
 ## Depends on
 
@@ -148,7 +148,7 @@ own and dropped if it does not pay off.
 - Re-rendering only part of a cascade (scrolled or cached cascades).
 - Blending of shadow-light steps (the user declined the second set of maps).
 - Forest layers on the terrain replacing far impostors.
-- Changes to MSAA, the colour formats or the render scale (S37).
+- Changes to MSAA, the colour formats or the render resolution.
 - Meshlets.
 
 ## Tests

@@ -79,16 +79,14 @@ The flight demo flies by day, at sunset and at night; `game_world` shows lamps a
     (amendment M12).
   - **S30 placed pieces**: piece lights are S30's (it calls `RenderScene::addLights(chunk, ...)`, B2, from its
     per-chunk light lists); the bulk path is tested in S36 (`Lights.BulkListPerChunk`).
-  - **S37**: auto exposure, AO (the AO texture is white), quality tiers (S36 has `LightingParameters`, S37 maps tiers to
-    them), the per-pass budget gate (§17.10: checked from S37; S36 reports).
-  - **S38** (froxel fog) and **S42** (volumetric clouds) consume the cascades, the clusters and the cloud shadow hook
-    (`cloudShadow()` in `lighting.glsl`); S36 keeps the analytic in-shader fog (§10.5 pass 10 deviation of S19a) with
-    the atmosphere's fog colour.
-  - **S43**: the full material set, wetness and snow on materials. S36 lights the existing flat-colour materials
-    (palette roughness / metalness, `MaterialData`) and gives the prototype's terrain, water, grass and foliage, which
-    are one gray albedo today (`PrototypeSettings::albedo` 0.55 in `terrain.frag`, `grass.frag`,
-    `prototype_foliage.frag`), a few **constant albedo colours** for the ACES path (`PrototypeAlbedo`, A3, D21; S43
-    replaces them); `SmoothTextured` keeps its base colour. `Weather::rain` and `snowCover` are state only in S36 (no shading).
+  - Not planned by any stage: auto exposure, screen-space AO, quality tiers (S36 has `LightingParameters`), a per-pass
+    budget gate (§17.10: S36 reports). S36 keeps the analytic in-shader fog (§10.5 pass 10 deviation of S19a) with the
+    atmosphere's fog colour.
+  - Materials: S36 lights the existing flat-colour materials (palette roughness / metalness, `MaterialData`) and gives
+    the prototype's terrain, water, grass and foliage, which are one gray albedo today (`PrototypeSettings::albedo`
+    0.55 in `terrain.frag`, `grass.frag`, `prototype_foliage.frag`), a few **constant albedo colours** for the ACES
+    path (`PrototypeAlbedo`, A3, D21); `SmoothTextured` keeps its base colour. `Weather::rain` only scales the fog density
+    and `snowCover` is state only (no surface shading).
 
 ## Rules that apply
 
@@ -117,7 +115,7 @@ The flight demo flies by day, at sunset and at night; `game_world` shows lamps a
   feature a unit test; the time and light mechanisms engine scenarios; every tool a `handleMessage` test.
 - **R-TEST-2**: `RenderScene`, culling and terrain change: `game_world --benchmark flyover|forest` and
   `sample_vulkan_scene_benchmark` before and after each part, numbers reported (with the new lighting off and on
-  separately, Benchmarks below); the new GPU sections reported against §17.10's shadow budget (gate from S37).
+  separately, Benchmarks below); the new GPU sections reported against §17.10's shadow budget (not gated).
 - **R-MCP-1**: generic names (`get_lighting`, `set_time_of_day`, ...), registered before `start`, descriptions state
   what they read and change, a `handleMessage` test each.
 - **R-DATA-1**: the environment can come from a data file (`data/<game>/environment.json`, optional; read by
@@ -263,7 +261,7 @@ The flight demo flies by day, at sunset and at night; `game_world` shows lamps a
 - `RenderSink::setEnvironment(const EnvironmentState&)` (pure virtual); `VulkanRenderSink` forwards,
   `RecordingRenderSink` stores the last one and counts calls (tests). The `World` does not forward an environment
   (it is per frame, sent by the app).
-- `RenderSceneParameters::lighting` (`LightingParameters`, the S37 tier mapping's target; R-MECH-1; changed at run
+- `RenderSceneParameters::lighting` (`LightingParameters`; R-MECH-1; changed at run
   time through `RenderScene::setLightingParameters`, applied at the next frame start, resources recreated through
   `deferDelete` when a size changes). A game sets its values in `EngineAppSetup::render.lighting` (or the `lighting`
   key of its environment file); e.g. flight's `shadowDistance` 2500 m. Every field is run-time changeable and has a
@@ -282,7 +280,7 @@ The flight demo flies by day, at sunset and at night; `game_world` shows lamps a
       bool clouds = true;                 // the cloud layer and its shadows
       bool forceFullUpdates = false;      // golden mode (§17.6): every incremental effect updates fully every frame
       // a2: cascades (A5)
-      bool sunShadows = false;            // false until the a2 flip commit, then true (stays: tiers, comparison)
+      bool sunShadows = false;            // false until the a2 flip commit, then true (stays: for comparison)
       int cascadeCount = 4;               // 1..4
       int cascadeResolution = 2048;       // 256..4096, power of two
       float shadowDistance = 1500;        // m, the far end of the last cascade (Q6: final value after the a2 measurement)
@@ -413,14 +411,14 @@ The flight demo flies by day, at sunset and at night; `game_world` shows lamps a
   `rockSlope`) and ground -> shore in the 3 m above the water level, the water plane takes `water` (instead of the
   gray times 0.62), grass `grass`, the foliage cards `leaves` and the trunks `bark`. Seven constants in the block and
   one `smoothstep` per terrain fragment: no textures, no new pass; clay ignores them. Exposed in the tab's Ambient
-  section as colour edits (not saved; S43 replaces them with materials), not as tool keys.
+  section as colour edits (not saved), not as tool keys.
 - **`AmbientProvider`** (`vulkan/scene/AmbientProvider.h`, §10.7): `class AmbientProvider { virtual void
   update(vk::CommandBuffer, const EnvironmentState&) = 0; virtual void bind(DescriptorWriter&) = 0; virtual
   AmbientStatistics statistics() const = 0; }`; `SkyAmbient` (the only implementation) gives the SH9 irradiance of the
   environment cube times `ambientScale`, at least `minAmbient`, and the prefiltered cube for specular. Start value
   (finding 38): until the first SH is computed the SH buffer holds `minAmbient` as band 0 (frame 1 is not black;
   `forceFullUpdates` computes it in frame 1). In GLSL `ambientDiffuse(n, relPos)` and `ambientSpecular(r, roughness,
-  relPos)` (`ambient.glsl`), both multiplied by the AO input (white until S37); enclosed spaces: `enclosedAmbient` as a
+  relPos)` (`ambient.glsl`), both multiplied by the surface's occlusion term (1 without one); enclosed spaces: `enclosedAmbient` as a
   constant SH band 0, the specular environment a dim constant. Probes or occlusion methods replace `SkyAmbient` later
   without shader changes outside `ambient.glsl`.
 - **Migration** of the prototype environment (`setPrototypeEnvironment` until S36, §10.1), **in the a1c flip commit**
@@ -453,11 +451,10 @@ The flight demo flies by day, at sunset and at night; `game_world` shows lamps a
   0.1, noise(xz + cloudOffset))`, lit by the sun transmittance at the layer and the sky ambient, fog applied at its
   distance. The mesh drops with the earth's curvature (`y -= r^2 / (2 * 6371 km)`, 126 m at 40 km) and its alpha fades
   over the outer 30% of the radius (no visible rim 3 degrees above the horizon). Mountains above the altitude occlude
-  it; seen from above (flight) it covers the terrain below. Sub-section `scene.clouds`. Volumetric clouds (S42) replace
-  this mesh per tier.
+  it; seen from above (flight) it covers the terrain below. Sub-section `scene.clouds`.
 - **Cloud shadows**: `cloudShadow(relPos)` in `lighting.glsl` projects the receiver along the shadow light direction to
-  the layer and samples the coverage (a blurred mip). It multiplies the direct sun/moon light of every surface. S42
-  replaces the function body with its transmittance map (the hook). Two edge cases (review 2, finding 16):
+  the layer and samples the coverage (a blurred mip). It multiplies the direct sun/moon light of every surface. Two
+  edge cases (review 2, finding 16):
   - a receiver **at or above the layer's altitude** (the aircraft, a mountain top above 2000 m) gets factor 1 (the
     projection towards the light goes away from the layer), with a 50 m blend below the altitude;
   - the fade to the mean coverage uses the **projected point's** horizontal distance from the camera (`|relPos.xz +
@@ -492,7 +489,7 @@ The flight demo flies by day, at sunset and at night; `game_world` shows lamps a
   last second, at least 50 m/s), so a stale cascade still covers every receiver of its slice after any turn and the
   move until its next update. Its centre is snapped to the texel grid in light space (no shimmer when the camera moves)
   and kept in double (world coordinates); the camera-relative matrix is rebuilt every frame from it (`centre - camera`
-  in double). Default intervals `{1, 1, 1, 2}`; staggering further is S37's tiers; `cascadeInterval[0]` must be 1
+  in double). Default intervals `{1, 1, 1, 2}` (a game may stagger further); `cascadeInterval[0]` must be 1
   (cascade 0 is fitted to the frustum; `set_lighting` rejects another value). A receiver outside every cascade
   rectangle gets the horizon and cloud factor only.
 - **One light-space depth range for all cascades (review 2, finding 3)**: a cascade is its **xy rectangle** in light
@@ -550,7 +547,7 @@ The flight demo flies by day, at sunset and at night; `game_world` shows lamps a
   `instance_common.glsl`, pancaking, no fragment shader); alpha-masked: `shadow_alpha.frag` (the palette / vertex alpha
   test); `PrototypeFoliage`: `shadow_foliage.vert/.frag` (the wind of `prototype_foliage.vert` with the frame's phases
   and the foliage texture's alpha, no alpha to coverage: the cutoff). A class without an entry casts nothing (S27's
-  impostor class, S34's skinned class add theirs; tested with a test class). Grass casts no shadows (it receives).
+  impostor class adds its own; tested with a test class). Grass casts no shadows (it receives).
 - **Terrain casters (finding 30; review 2, finding 4)**: the height-based cap applies to instances only. Terrain is
   taller than `maxCasterHeight` in the flight demo's mountains (a 200 m cliff 150 m from a receiver at 45 degrees is
   beyond the 120 m cap), so terrain nodes are selected up to the fixed distance `cascadeCasterDistance` (default 1371
@@ -871,8 +868,8 @@ reports the new GPU sections automatically (they are in `gpuSectionNames`).
   counted as overflow and dropped (the least important ones, as the loop is in importance order). Memory at the
   defaults: 3456 clusters x 128 x 4 B = 1.7 MiB per frame slot. Fragment shaders find their cluster from
   `gl_FragCoord.xy` and the view depth and loop its lights (`clusters.glsl`).
-- The forward passes need no depth pre-pass for this (the grid is depth-independent). S38's froxel fog reads the same
-  table (the grid is bound as storage buffers, also for compute).
+- The forward passes need no depth pre-pass for this (the grid is depth-independent; it is bound as storage buffers,
+  also for compute).
 
 ### B4. Cached shadow atlas [b]
 
@@ -939,13 +936,13 @@ read-only.
 
 ## Out of scope
 
-- Auto exposure, AO, quality tiers and the budget gate (S37); volumetric fog and light shafts (S38); volumetric clouds
-  and their transmittance shadow map (S42); water reflections (S39); rain and snow particles (S41); the full material
-  set, wetness and snow on materials (S43: `rain` and `snowCover` have no shading effect in S36; finding 35).
-- Impostor shadows (S27), piece lights (S30), skinned shadow casters (S34 adds its class's shadow pipeline entry).
+- Auto exposure, AO, quality tiers and a budget gate; volumetric fog and light shafts; volumetric clouds and their
+  transmittance shadow map; water reflections; rain and snow particles; wetness and snow on materials (`rain` only
+  scales the fog density, `snowCover` has no effect; finding 35).
+- Impostor shadows (S27), piece lights (S30), skinned shadow casters.
 - Global illumination, contact shadows, foliage translucency, local reflection probes (§10.7 "not provided").
 - Temporal filtering of shadows; screen-space shadows; variance or moment shadow maps.
-- Light culling for transparents beyond what clusters give (S39 uses the same clusters).
+- Light culling for transparents beyond what clusters give.
 - Cut after review round 1 (over-scoping): star twinkle, a synodic moon model (the phase is a parameter), the
   `HorizonProfile` overlay, the `Irradiance` and `BrdfLut` previews in the tab (they stay in `capture_lighting`), the
   flight demo's navigation lights and strobe, a committed `--benchmark night` baseline, environment files for racing
@@ -975,7 +972,7 @@ read-only.
   shader rewrite (a1b-a1c) and regenerates them once (a2) instead of twice.
 - **ACES for games with an environment, constant prototype colours** (D21, D22): the time of day, the sky and the
   exposure exist only in the ACES path; a gray world under a blue sky makes the sunset and the cloud shadows hard to
-  judge, and seven constants cost nothing until S43's materials.
+  judge, and seven constants cost nothing.
 - **Stable cascades**: sphere fitting + texel snapping (no shimmer); camera-centred spheres for staggered cascades
   (coverage after turns); double centres (correct for cascades updated every N frames); pancaking in the vertex shader
   instead of an extended near plane (precision, no optional feature); the main view's LOD in cascades 0-1 (no
@@ -991,7 +988,7 @@ read-only.
   not recompute for camera moves; a transform per map keeps the blend right across an anchor move. The max-mip march
   never misses a crest (conservative far shadows instead of shadows that flicker with the light direction).
 - **Clusters, not tiles**: forward shading with alpha to coverage and MSAA; the depth-independent grid needs no
-  pre-pass and serves S38's froxels. Fixed per-cluster slots: deterministic and no atomics.
+  pre-pass. Fixed per-cluster slots: deterministic and no atomics.
 - **Two atlas layers**: a static layer that is rendered once per change and a dynamic layer of dynamics only keeps the
   per-frame cost to the faces near moving objects (the §10.7 requirement); minimum of both at the receiver. Linear
   depth makes D16 precise at every distance.
@@ -1524,7 +1521,7 @@ test_engine_lighting_tools.cpp, test_engine_scenarios.cpp, test_engine_extract.c
   validity).
 - **Flight's 3 km content radius vs a 2.5 km shadow distance**: trees between 2.5 and 3 km and all far content are
   unshadowed by instances (terrain shadows from the horizon map). S27 adds impostor casters (amendment).
-- **fp16 and the sun disc**: the disc is clamped after pre-exposure (§10.5); bloom (S37) will want the real value.
+- **fp16 and the sun disc**: the disc is clamped after pre-exposure (§10.5); a bloom would want the real value.
 - **File counts**: a1c is the largest part (86 of 100); the cloud layer is the documented seam to a2.
 - **Five PRs and CodeRabbit's rate limit** (about 2 reviews per hour on the free plan): stacked PRs keep the work
   moving while a review waits (O1).
@@ -1544,7 +1541,7 @@ a2 parts of M9-M14; b: M5, the b parts), with the status updates of §3, §10.1,
 - **M3 (§10.7, exposure; §10.5, clay)**: `ExposureSettings` (curve by sun elevation, two modes), EV100, the frame
   exposure rule (`params.exposure` a multiplier; a scene without an environment unit-less) and the clamp of the
   effective exposure; clay mode's studio environment (S19a's light reproduced, material colours kept for flat
-  classes); games with an environment default to ACES (D22); the prototype albedo colours until S43 (D21).
+  classes); games with an environment default to ACES (D22); the prototype albedo colours (D21).
 - **M4 (§10.7, shadows)**: the shadow light by ground illuminance with hysteresis; cascades: basis rule, sphere fit,
   camera-centred staggered cascades, texel snap, double centres, pancaking in the vertex shader, bias in texels,
   one shared light-space depth range, cascades as xy rectangles, caster volumes with caps (instances by height,
@@ -1556,7 +1553,7 @@ a2 parts of M9-M14; b: M5, the b parts), with the status updates of §3, §10.1,
   review 2, finding 27), dirty-bound invalidation, the finest resident terrain level, hysteresis; clusters with fixed
   slots.
 - **M6 (§10.11)**: the 2D cloud layer is a mesh in the scene pass after the sky (`scene.clouds`) with curvature and edge
-  fade, the clouds are in the environment map; `cloudShadow()` is S42's hook.
+  fade, the clouds are in the environment map; `cloudShadow()` projects the layer.
 - **M7 (§10.1)**: `setEnvironment`, `setLightingParameters`, `lightingStatistics`, `setLightingDebug`, `setFoliageTexture`
   (replaces `setPrototypeEnvironment`), `setTime` removed; `RenderSink::setEnvironment` and (b) the light calls exist;
   `SpaceTemplate::ambient` / `ev100` (enclosed lighting through the extract); `kEnclosedLighting` removed.
@@ -1603,7 +1600,7 @@ a2 parts of M9-M14; b: M5, the b parts), with the status updates of §3, §10.1,
 | ID | Decision | Reason |
 |---|---|---|
 | D1 | Five parts: S36a1a (world state, tools; 61 files), S36a1b (lighting block, PBR variant, debug core; 59), S36a1c (sky, environment map, clouds, games, flip; 86), S36a2 (multi-view culling, cascades, horizon map; 63), S36b (local lights, clusters, atlas; 61); each its own PR (stacked allowed), CI green per commit, < 100 files counted per file (Q2; review 2, blocker 2) | Reviewable PRs under CodeRabbit's limits; a1 as one PR would be about 150-200 files; the a1 cuts need no flip of their own |
-| D2 | Hillaire 2020 LUT atmosphere everywhere (Q7) | Physically based (§10.11), cheap per frame (192 x 108 sky-view LUT), gives transmittance for the sun colour and the fog colour; a tier choice only if S37's Steam Deck measurement asks for it |
+| D2 | Hillaire 2020 LUT atmosphere everywhere (Q7) | Physically based (§10.11), cheap per frame (192 x 108 sky-view LUT), gives transmittance for the sun colour and the fog colour; no tier choice |
 | D3 | 2D cloud layer as a depth-tested mesh after the sky, with curvature and edge fade | Correct occlusion by mountains and from above without a depth read in the MSAA pass; no rim |
 | D4 | `WorldTime` / `Weather` always registered; global / space state (world-state entity) only with `EnvironmentSetup::enabled` (Q4) | The registry's prefix rule; plain test worlds, hashes and the golden save keep their layout; one schema |
 | D5 | `WorldTime::rate` in the component, client-side extrapolation with `HostClock` (Q5); flight `--demo` day 10 min | Replicated and saved speed; agents and the UI change it like other state; smooth sun on clients |
@@ -1622,7 +1619,7 @@ a2 parts of M9-M14; b: M5, the b parts), with the status updates of §3, §10.1,
 | D18 | `frameExposure = params.exposure / (1.2 * 2^ev100)` clamped to [2^-24, 2^10] once a scene has an environment; without `setEnvironment` the scene is unit-less (studio light, `params.exposure`) as today; `setExposure`, its clamp and `--exposure` keep their meaning (a multiplier) | Physical EV100 15 needs exposure 2.5e-5; S17's tests, `hdr_tonemap` and the samples stay valid (review 2, finding 6) |
 | D19 | UI views, previews and tool keys are built with each feature; goldens committed last in each part (flip commit) | Cascades and the rest are tuned with their debug views; no second golden commit per part |
 | D20 | `screenshot` gets `lighting_view` / `overlays`; `capture_lighting` for data images and (`stats_only`) the only path to GPU image statistics; `get_lighting` never waits for a frame; `probe_lighting` is a 6-frame debug-view sequence with 1 x 1 readbacks plus one compute evaluation (camera and environment held) | One frame-capture path; agents reason on numbers; a forward renderer has no G-buffer and fragment stores are optional (review 2, findings 7, 13) |
-| D21 | The ACES path gets constant prototype albedo colours (ground, rock by slope, shore, water, grass, leaves, bark) until S43; clay keeps the gray 0.55 (blocker 1b) | Cheap (seven constants, one `smoothstep`); a gray world makes sunset and cloud shadows hard to judge |
+| D21 | The ACES path gets constant prototype albedo colours (ground, rock by slope, shore, water, grass, leaves, bark); clay keeps the gray 0.55 (blocker 1b) | Cheap (seven constants, one `smoothstep`); a gray world makes sunset and cloud shadows hard to judge |
 | D22 | A game with the environment enabled renders ACES by default (`enableEnvironment` sets the tone map; `--tonemap identity` gives clay); `tone_map` in `get_lighting` / `set_lighting` and the tab toolbar (blocker 1) | Time of day exists only in ACES; every demo shows it; agents see why clay ignores it |
 | D23 | One light-space depth range for all cascades; cascades are xy rectangles; selection and de-duplication by xy (review 2, finding 3) | Exact: an orthographic shadow stays in its caster's xy footprint; long shadows never end at a split |
 | D24 | Terrain casters in the cascades to the fixed `cascadeCasterDistance` (1371 m) at every elevation, the horizon map's `G` from there; instances keep the height cap (finding 4) | Mountains taller than the instance cap shadow near receivers with cascade precision |
@@ -2181,8 +2178,8 @@ a2 parts of M9-M14; b: M5, the b parts), with the status updates of §3, §10.1,
   image's clear and transition are recorded into the frame's command buffer (the transfer section), no
   `submitAndWait`. Minor 15: the tests of the list (see Results). Minor 16: see Results (test speed). Minor 17: see
   major 8. Minor 18: game_world's lamp head (torch flame) entity carries the `LightSource` and `lampPolicySystem`
-  switches its mesh between the glowing one and an unlit variant with the light's `on` (game policy; the engine's
-  per-instance emissive scale stays S43's). Minor 19: `--benchmark night_town` (a 150 m circle 30 m above the centre
+  switches its mesh between the glowing one and an unlit variant with the light's `on` (game policy; the engine has no
+  per-instance emissive scale). Minor 19: `--benchmark night_town` (a 150 m circle 30 m above the centre
   of a 25 m lamp grid at 22:00; reported, not in `benchmarks.json`; windowed, not run in this round). Minor 20: §10.7
   and `LightSource` say host-authoritative (an owner switches its light through the game's systems; S32 may revisit).
 - Nits: 21 the flicker seed is the NetId, else the persistent ID, else the entity index; 22 `sameLightSource` removed;
@@ -2716,7 +2713,7 @@ Plan review rounds (local Opus) and later the PR reviews are recorded here: date
 
 - **Blockers.** 1: adopted. (a) D22: `enableEnvironment` sets ACES, `--tonemap identity` stays the clay view; the
   consequences (look, `resolve` section, benchmark baselines) in A10 and Benchmarks. (b) D21: seven constant prototype
-  albedo colours (ground, rock by slope, shore, water, grass, leaves, bark) in the ACES path until S43, gray in clay.
+  albedo colours (ground, rock by slope, shore, water, grass, leaves, bark) in the ACES path, gray in clay.
   (c) `tone_map` in `get_lighting`, `set_lighting`, `app_status.lighting` and the tab toolbar. 2: adopted with the
   proposed seams: a1 is now a1a / a1b / a1c (Split, Implementation steps, D1); every Files list was counted with a
   script: a1a 61, a1b 59, a1c 86, a2 63, b 61, including the files the reviewer named as missing

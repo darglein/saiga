@@ -7,7 +7,7 @@
 // The space template of the world prototype (S20, docs/engine_design.md §12.2, A6): the 32 km space of game_world, the
 // flight and the racing demo at 1 m (2 m for the benchmark comparison run) with the prototype's sea level and height
 // hook. It lives in the games (D2: the hook is the prototype's game side in vulkan/world/PrototypeTerrain). S23a: the
-// hook is the HookGenerator "prototype" (float noise, not integer only: the prototype fixture until S27), which a game
+// hook is the HookGenerator "prototype" (float noise, not integer only: the prototype fixture), which a game
 // registers with registerPrototypeGenerator.
 
 #pragma once

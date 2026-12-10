@@ -95,7 +95,7 @@ struct WorldPlan
     std::vector<Site> sites;
     std::vector<SpaceInstance> spaces;  // listed instances (space 0 only)
     PlanGrid biomes, rivers;
-    PlanGrid cloudCoverage;  // [S42] not hashed
+    PlanGrid cloudCoverage;  // not hashed; no consumer
     // Filled by the pipeline after plan() returns (empty before, asserted): site indices per chunk, sorted
     std::map<ChunkId, std::vector<uint32_t>> sitesByChunk;
 };

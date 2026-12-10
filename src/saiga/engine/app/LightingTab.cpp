@@ -1191,7 +1191,7 @@ void LightingTab::ambient()
         }
         DebugUiStyle::endProperties();
     }
-    // The prototype albedo colours of the physical path (D21; not saved, S43 replaces them)
+    // The prototype albedo colours of the physical path (D21; not saved)
     if (ui.subSection("lighting/Ambient: Prototype albedo", "Prototype albedo (not saved)", false))
     {
         Vulkan::PrototypeSettings p = scene->prototypeSettings();

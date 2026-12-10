@@ -144,7 +144,7 @@ The screenshot batching moves to the app tool. Each description states what it r
 
 Gamepad input and the camera rig (S35: the field of view becomes an engine camera value then; the camera hold stays),
 rendering a scenario while it runs (a scenario is a straight C++ function; it runs to its end in one tool call), a
-command-line option for the tool timeout, tools for clients (S16), UI tools (S46), `game_*` tools for the tech demos
+command-line option for the tool timeout, tools for clients (S16), `game_*` tools for the tech demos
 (the world API and the app tools cover them).
 
 ## Design notes

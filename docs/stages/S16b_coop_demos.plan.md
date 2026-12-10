@@ -153,7 +153,7 @@ Client-side prediction of vehicles (§20), a second process (S33), rendering the
 ## Design notes
 
 - Driver entities instead of client-owned vehicles keep §13.3 unchanged (no ownership transfer, vehicles always on the
-  host) and match how S40 (moving platforms) and the game later handle vehicles.
+  host) and match how the games later handle vehicles.
 - `--coop` is an engine feature (any game gets it) so agents and the developer can test co-op without a second process
   before S33.
 
@@ -176,8 +176,8 @@ vehicles; a short interactive `--coop` session per demo.
   (local); the demo scenarios pass the host + client variants or are local-only with a reason.
 - `docs/engine_design.md` updated: §8.3 (`--coop`, `hostWorld`, `startWorld`, `stepAll`, the client's local player),
   §16.1/§16.2 (MCP in co-op), §13.3 (a game control component on the driver as the input next to `PlayerInput`), §17.2
-(`defaultPeer`), §18.4 (the driver-entity pattern and the demos' replication table), §22 (S16b row; S19,
-  S29 and S34 depend on S16b); `AGENTS.md` (`--coop` with an example: `SAIGA_SCREENSHOT=/tmp/racing_coop.png
+(`defaultPeer`), §18.4 (the driver-entity pattern and the demos' replication table), §22 (S16b row; S19
+  and S29 depend on S16b); `AGENTS.md` (`--coop` with an example: `SAIGA_SCREENSHOT=/tmp/racing_coop.png
   ./build/samples/games/game_racing --coop --demo`).
 
 ## Verification

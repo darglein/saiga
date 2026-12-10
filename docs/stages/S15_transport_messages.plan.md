@@ -213,8 +213,8 @@ message versions in the schema hash (S26 adds messages to the handshake's schema
 
 ## Design notes
 
-- A hub of n peers instead of only pairs: S16 tests one client, S32 measures seven, S40 needs a driver and a passenger
-  on different clients. The pair API of §13.1 stays as a shortcut.
+- A hub of n peers instead of only pairs: S16 tests one client, S32 measures seven, and a game may need a driver and a
+  passenger on different clients. The pair API of §13.1 stays as a shortcut.
 - Coalescing: one transport packet per message would mean thousands of datagrams per step on S33's UDP; the framing is
   fixed now, before S16 depends on it.
 - Rounds instead of time: the loopback has no clock; a world polls once per step, so delays are in steps, as §13.1

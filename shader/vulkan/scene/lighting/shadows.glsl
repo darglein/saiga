@@ -65,7 +65,7 @@ ShadowTerms shadowTerms(vec3 relPos, vec3 n)
     return shadowInput;
 }
 #else
-// The cloud layer's shadow at the receiver relPos (camera-relative): S42's hook (its transmittance map)
+// The cloud layer's shadow at the receiver relPos (camera-relative)
 float cloudShadow(vec3 relPos)
 {
     if (lighting.cloudMotion.w < 0.5 || lighting.shadowLight.w == 0.0) return 1.0;

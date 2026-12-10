@@ -795,13 +795,13 @@ void registerLightingTools(McpServer& server, EngineApp& app)
         "world state (replicated, saved).",
         schema({{"space", McpServer::IntegerProperty("The space (default: the view camera's)")},
                 {"cloudiness", McpServer::NumberProperty("[0, 1]")},
-                {"rain", McpServer::NumberProperty("[0, 1] (no shading effect before S43)")},
+                {"rain", McpServer::NumberProperty("[0, 1] (scales the fog density; no surface effect)")},
                 {"fog_density", McpServer::NumberProperty("[0, 0.05] per metre")},
-                {"snow_cover", McpServer::NumberProperty("[0, 1] (no shading effect before S43)")},
+                {"snow_cover", McpServer::NumberProperty("[0, 1] (state only, no effect)")},
                 {"wind", arrayProperty("[x, z] in m/s", Json::object{{"type", "number"}})},
                 {"cloud_offset", arrayProperty("[x, z] in m", Json::object{{"type", "number"}})},
-                {"wave_amplitude", McpServer::NumberProperty("[0, 100]")},
-                {"wave_steepness", McpServer::NumberProperty("[0, 1]")}}),
+                {"wave_amplitude", McpServer::NumberProperty("[0, 100] (state only, no effect)")},
+                {"wave_steepness", McpServer::NumberProperty("[0, 1] (state only, no effect)")}}),
         [&app](const Json& a, McpServer::Respond respond)
         {
             std::string error;

@@ -8,7 +8,7 @@ Sections follow the stage plan template; the template is added to §22 by S05 (P
 
 Rendering performance of the world prototype is measured reproducibly: `sample_vulkan_world --benchmark <name>` flies a
 fixed camera path, collects unsmoothed CPU and GPU frame times, writes `benchmark_<name>.json` and exits; a baseline for
-the development GPU is committed in `data/tests/benchmarks.json`, so later stages (S19, S20, S27, S37, ...) can compare
+the development GPU is committed in `data/tests/benchmarks.json`, so later stages (S19, S20, S27, ...) can compare
 against it (R-TEST-2: a regression of more than 5% must be explained).
 
 ## Depends on
@@ -47,7 +47,7 @@ S01 (§22).
 ## Out of scope
 
 - Headless benchmarks and `EngineApp` (S13); `step`, `recording`, `extract` CPU times (S13, S19).
-- Quality tiers (S37), the 32 km world (S27), `host_step` and the terraforming benchmark (S22, S28, S29, S32).
+- Quality tiers, the 32 km world (S27), `host_step` and the terraforming benchmark (S22, S28, S29, S32).
 - A CI job: benchmarks need a GPU and are local only (§17.7).
 
 ## Design notes
@@ -105,7 +105,7 @@ S01 (§22).
   still reads `config.ini`; the benchmark overrides resolution, vsync, validation, ImGui and defragmentation).
 - Baseline GPU: the S03 row asked for "the reference GPU". The baseline is for the development GPU (RTX 5080 Laptop);
   the §17.10 budget reference (RTX 3060 / RX 6600 class) is not available here. The S03 row now says "development GPU",
-  and the reference-class baseline moved to S37 (which checks the budgets); §17.7 and the S37 row updated.
+  and the reference-class baseline is added when such a card is available; §17.7 updated.
 - The rendered size is the swap chain extent (`VulkanRenderer::surfaceSize()`, new accessor), recorded for the measured
   frames (a resize during the warm-up does not count); a run whose size changed while measuring exits non-zero. A
   failed write prints its own error.
@@ -117,7 +117,7 @@ S01 (§22).
 ## Results
 
 Baseline GPU: NVIDIA GeForce RTX 5080 Laptop GPU, the development GPU (not the §17.10 budget reference; the baseline on
-an RTX 3060 / RX 6600 class card follows in S37), 1920 x 1080 rendered, MSAA 4, default `WorldParameters` (8 km, 200k
+an RTX 3060 / RX 6600 class card follows when one is available), 1920 x 1080 rendered, MSAA 4, default `WorldParameters` (8 km, 200k
 trees), all 600 measured frames with CPU and GPU times. Build: the AGENTS.md benchmark build (Release,
 `SAIGA_ASSERTS=OFF`, `SAIGA_ARCHNATIVE=OFF`; JSON `build: {type: Release, asserts: false, archnative: false}`). ImGui and
 defragmentation off. Two runs each (median / p95 in ms; frame = `cpu_ms`, work = `cpu_work_ms`):

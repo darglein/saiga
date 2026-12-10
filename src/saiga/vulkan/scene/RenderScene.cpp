@@ -422,7 +422,7 @@ class SceneFrameRenderer : public VulkanRenderer
     Texture2D depthImage, depthResolved, hdrMsaa, hdrResolved;
     // probe_lighting: frame 1's resolved image, shown by the sequence's debug frames (created at the first probe)
     Texture2D probeHeld;
-    // The depth image that later passes sample (S37's consumers)
+    // The sampled depth image (the tests' readDepth, the lighting debug's pixel readbacks)
     Texture2D& sampledDepth() { return samples != vk::SampleCountFlagBits::e1 ? depthResolved : depthImage; }
 
     void viewport(vk::CommandBuffer cmd)
@@ -951,7 +951,7 @@ void SceneFrameRenderer::render(const FrameInfo& frame)
         if (msaa)
         {
             // The single-sampled depth (S19a): SAMPLE_ZERO (lavapipe supports only it; reversed-Z "nearest" would be
-            // MAX, not needed before S37's consumers); the multisampled depth is not kept
+            // MAX); the multisampled depth is not kept
             depth.storeOp            = vk::AttachmentStoreOp::eDontCare;
             depth.resolveMode        = vk::ResolveModeFlagBits::eSampleZero;
             depth.resolveImageView   = depthResolved.view();
@@ -1015,7 +1015,7 @@ void SceneFrameRenderer::render(const FrameInfo& frame)
         subEnd("scene.debug", cmd);
         cmd.endRendering();
 
-        // The sampled depth for later passes (S37's consumers): after the resolve (MSAA) or the depth writes
+        // The sampled depth (readDepth, the debug readbacks): after the resolve (MSAA) or the depth writes
         vk::ImageMemoryBarrier2 toRead(Stage::eColorAttachmentOutput | Stage::eLateFragmentTests,
                                        Access::eColorAttachmentWrite | Access::eDepthStencilAttachmentWrite,
                                        Stage::eFragmentShader | Stage::eComputeShader, Access::eShaderSampledRead,

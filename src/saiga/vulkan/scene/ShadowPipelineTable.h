@@ -24,8 +24,8 @@ namespace Vulkan
  * instance.vert does and pancake casters nearer than the cascade's near plane onto depth 0 (gl_Position.z = max(z, 0):
  * no depthClamp feature). The default entries: opaque and two-sided shadow_depth.vert alone; the alpha-masked classes
  * shadow_depth.vert + shadow_alpha.frag (the material's alpha test); PrototypeFoliage shadow_foliage.vert/.frag (the
- * wind of the frame's phases, the foliage texture's alpha cutoff). A class without an entry casts nothing (S34's
- * skinned class registers its entry with setEntry). S27c: the impostor classes' default entries
+ * wind of the frame's phases, the foliage texture's alpha cutoff). A class without an entry casts nothing (a new
+ * class registers its entry with setEntry). S27c: the impostor classes' default entries
  * (shadow_impostor.vert/.frag, IMPOSTOR_BILLBOARD for the billboard class; the card faces the shadow light, the depth
  * of the reconstructed point plus the impostor bias of the push constant's pad0, the coverage's alpha test) with set 2
  * the impostor atlas (Entry::impostorSet). Set 0 is SceneCulling's, set 1 the lighting set's shadowLayout() (the block

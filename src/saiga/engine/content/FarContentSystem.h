@@ -64,8 +64,8 @@ class FarCache;
 struct FarBuildRequest;
 struct FarSummary;
 
-// The far content settings of a World (runtime, not saved; World::setFarContentSettings between steps; S37 maps quality
-// tiers to them). Which instances exist at a level is content (the generator's keptCount); where they show is this
+// The far content settings of a World (runtime, not saved; World::setFarContentSettings between steps). Which
+// instances exist at a level is content (the generator's keptCount); where they show is this
 struct FarContentSettings
 {
     // Far content in spaces with farLevels > 0 and ContentCentres::View

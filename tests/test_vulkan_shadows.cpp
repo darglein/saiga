@@ -889,8 +889,8 @@ TEST_F(Shadows, PancakedCasterBehindNear)
     EXPECT_GT(FactorAt(img, Vec3(5, 0, 5)), 0.9f);
 }
 
-// The shadow pipeline table: a class without an entry casts nothing; registering it (S27's impostor, S34's skinned
-// class) makes it cast. The pipeline classes are fixed (PipelineClass), so the test removes the opaque class's entry
+// The shadow pipeline table: a class without an entry casts nothing; registering it (e.g. S27's impostor class) makes
+// it cast. The pipeline classes are fixed (PipelineClass), so the test removes the opaque class's entry
 // and registers it again
 TEST_F(Shadows, PipelineTableSlotForNewClass)
 {

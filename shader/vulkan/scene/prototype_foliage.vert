@@ -6,12 +6,12 @@
  */
 #extension GL_GOOGLE_include_directive : require
 
-// The PrototypeFoliage pipeline class of RenderScene (S19a, transitional until S43): the prototype trees' tree.vert on
+// The PrototypeFoliage pipeline class of RenderScene (S19a): the prototype trees' tree.vert on
 // the instance layout. The instance is placed as in instance.vert; the color word packs the foliage texture layer (bits
 // 0-7, 0xFF: opaque parts), the AO (bits 8-15) and the wind weight (bits 16-23) (packPrototypeFoliageColor). Wind: the
 // whole tree sways, the leaves flutter, with the phases of the lighting block (S36: EnvironmentState::phases, fmod in double on the
-// CPU, no absolute time) and a per-tree phase from its world xz. Transitional exception to the camera-relative rule
-// (S20/S23 replace the prototype): the world xz is rebuilt in float as position + (hi + lo) + camera.xz (valid within
+// CPU, no absolute time) and a per-tree phase from its world xz. Exception to the camera-relative rule
+// (the prototype fixture): the world xz is rebuilt in float as position + (hi + lo) + camera.xz (valid within
 // the prototype's 8 km).
 
 #include "instance_common.glsl"

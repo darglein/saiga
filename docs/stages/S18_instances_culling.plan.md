@@ -42,7 +42,7 @@ struct MeshLods { std::vector<MeshLod> lods; /* 1..4, non-decreasing endDistance
                   float sphereRadius;
                   float boundsPadding = 0; /* added to the radius: wind sway etc. (R-MECH-1) */ };
 enum class ShadingModel : uint8_t { FlatColor, SmoothTextured };
-struct MaterialData   // §10.8 data model; textures, normal maps and wind in S43
+struct MaterialData   // §10.8 data model (no textures or normal maps)
 {
     ShadingModel model = ShadingModel::FlatColor;
     bool usePalette = false;            // the vertex color word is a palette index (else RGBA8, already containing any
@@ -101,7 +101,7 @@ meshes take IDs from the top of the range), `addInstanceSet`, `updateInstances`,
   scale`, from the decoded quaternions, computed on the CPU at `addInstanceSet` and `updateInstances`; the meshes must be
   registered then, asserted; the GPU's zeroed-record reject is a guard only) and a stable offset-table slot, assigned at `addInstanceSet` and freed at
   `removeInstanceSet`. `removeInstance` writes scale 0 (a tombstone). Dynamic instances live in a second buffer with prev
-  and curr pose (float, chunk-relative), their chunk's offset-table slot, mesh and `boneOffset` (unused before S34).
+  and curr pose (float, chunk-relative), their chunk's offset-table slot, mesh and `boneOffset` (unused).
 - **Growth**: a virtual block has a fixed size and offsets cannot be chosen, so growing creates a new 2x buffer and
   block, re-allocates every live range in it, copies the ranges whose data is already on the GPU with one
   `vkCmdCopyBuffer` (a region per range), updates the CPU records (set first index; mesh first index and vertex
@@ -164,8 +164,8 @@ meshes take IDs from the top of the range), `addInstanceSet`, `updateInstances`,
   with its `RenderScene` frame number; `drawCommands` = the indirect draw calls issued (comparable to
   `ForestRenderer::drawCalls()`); a class with more buckets than `maxDrawIndirectCount` is split into several calls.
 - **Drawing**: the instances are drawn in the scene pass after the game's render callback; shading is the flat-color
-  model with a fixed sun and ambient (S36 adds lighting) and the material's emissive; `SmoothTextured` without textures
-  renders its base color (textures in S43). The pipelines use `RenderScene::formats()`; the instance shaders follow
+  model with a fixed sun and ambient (S36 adds lighting) and the material's emissive; `SmoothTextured` renders its base
+  color (no textures). The pipelines use `RenderScene::formats()`; the instance shaders follow
   S17's output contract (clay mode: display values, clamped, own sRGB encoding; otherwise linear, multiplied by
   `preExposure()`). GPU sections: `cull` (count, scan, write) between `transfer` and `scene`, written every frame (also
   without instances, S17's rule); the app's section list and `game_world`'s `gpu_frame_ms` gain the key.
@@ -202,8 +202,8 @@ non-triangles, a palette miss) are messages, not asserts.
 
 ## Out of scope
 
-Shadow views (S36), Hi-Z occlusion (§21), projected-size LOD and impostors (S27), textures, normal maps and wind (S43),
-skinning (S34), generated meshes (S30), the engine side (`RenderInstance`, `RenderSink`, extract: S19), the prototype
+Shadow views (S36), Hi-Z occlusion (§21), projected-size LOD and impostors (S27), textures and normal maps, skinning,
+generated meshes (S30), the engine side (`RenderInstance`, `RenderSink`, extract: S19), the prototype
 trees on this path with their textured, wind-animated foliage shading (S19 ports `tree.vert` / `foliage.frag` onto the
 instance layout as a transitional pipeline class; recorded in S19's plan) and the forest benchmark comparison (S19).
 

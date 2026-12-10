@@ -74,7 +74,7 @@ struct PrototypeSettings;
  *      water (EQUAL after the pre-pass), the render callback (pipelines: formats()), the scene's instances (indexed
  *      indirect draws per pipeline class; the opaque classes EQUAL after the pre-pass), the grass and the sky; the
  *      depth is resolved with SAMPLE_ZERO into a single-sampled depth image (with 1 sample the depth image
- *      itself), left in eShaderReadOnlyOptimal for later consumers (S37);
+ *      itself), left in eShaderReadOnlyOptimal (read by the tests and the lighting debug);
  *   5. the MSAA resolve: Identity (clay mode) with the hardware average of the scene pass, the other tone maps with a
  *      tone-map weighted custom resolve (bright edges do not alias); none with 1 sample;
  *   6. post (exposure, tone map, output transfer) and ImGui on top, single-sampled, into the swap chain image.
@@ -221,7 +221,7 @@ class SAIGA_VULKAN_API RenderScene
 
     // A dynamic instance (drawn after its first setDynamic)
     InstanceHandle addDynamic(MeshId mesh);
-    // The previous and current pose relative to the chunk's origin; boneOffset unused before S34
+    // The previous and current pose relative to the chunk's origin; boneOffset unused
     void setDynamic(InstanceHandle h, const ChunkId& chunk, const DynamicPose& prev, const DynamicPose& curr,
                     uint32_t boneOffset = 0);
     void removeDynamic(InstanceHandle h);
@@ -444,7 +444,7 @@ class SAIGA_VULKAN_API RenderScene
     static constexpr int kProbeFrames = 11;
 
     // ---- the sun and moon shadows (S36a2, A5) --------------------------------------------------------------------
-    // The cascades (fitting, statistics, the depth array) and the shadow pipeline table (S27 / S34 register their
+    // The cascades (fitting, statistics, the depth array) and the shadow pipeline table (S27 registers its
     // classes' entries; tests remove one)
     CascadedShadows& cascadedShadows() { return *cascades; }
     ShadowPipelineTable& shadowPipelines() { return *shadowTable; }

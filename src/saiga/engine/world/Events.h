@@ -137,7 +137,7 @@ struct SpaceTransitionEvent
 // TerrainModification or ChunkSnapshot, a client's Resync clear or unload of a chunk with deltas), on the host and on
 // clients, with the inclusive bounds of the changed samples in metres. A change between steps is emitted at once, one
 // inside a step at the step's commit (after an aborted step at the next step's start); readable in the next step. The
-// broadcast for game reactions and later engine consumers (nav, region summaries, colliders). Replicate::Never
+// broadcast for game reactions and later engine consumers (region summaries, colliders). Replicate::Never
 struct TerrainEditedEvent
 {
     static constexpr const char* name = "TerrainEditedEvent";

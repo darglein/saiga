@@ -55,7 +55,7 @@ removed.
 - Rendering stays `MeshRenderer` and `WorldLighting` (until S19; ported from `VulkanForwardRenderer&` to
   `VulkanBase&` + `RenderingFormats`) in the render hooks, interpolated by `world.alpha()` between the previous
   and current pose (a render-side cache filled by a step listener, cleared by a load listener); the character animation
-  is render-side (until S34); the chase camera stays (until S35).
+  is render-side (procedural, permanent); the chase camera stays (until S35).
 - Ground: flight and racing use the prototype height field at the game's size; the context generates it once on the
   CPU (no device; the time is measured and reported) and is shared by the game world, all scenario worlds and the
   render hooks (`WorldRenderer::init` gets an overload taking an external `HeightField`). The racing track is placed
@@ -68,7 +68,7 @@ removed.
 
 ## Out of scope
 
-Co-op variants (S16), `RenderScene` instances (S19), skinned characters (S34), the camera rig (S35), Jolt vehicles and
+Co-op variants (S16), `RenderScene` instances (S19), skinned characters, the camera rig (S35), Jolt vehicles and
 characters (S28, S29).
 
 ## Design notes

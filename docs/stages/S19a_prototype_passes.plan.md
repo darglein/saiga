@@ -45,8 +45,8 @@ void RenderScene::setTime(double seconds);   // the caller's time (default 0); t
   in-shader fog stays (per sample, before the clamp and encoding; added to the instance shaders too) and the water
   plane stays a mode of the terrain draw in the opaque MSAA pass: moving fog to the pass-10 composite and water after
   the resolve would change foliage edges and the shoreline beyond the golden gate (CI already uses 0.19 % of the 0.5 %
-  pixel budget on `world_forest`). Both deviations from §10.5's pass order are recorded there; the composites come with
-  S36-S38 (fog) and S39 (water).
+  pixel budget on `world_forest`). Both deviations from §10.5's pass order are recorded there (permanent: no fog or water
+  composites are planned).
 - The instance shading (S18's flat model) and the foliage class read the sun, ambient and fog from
   `PrototypeSettings` (a `RenderScene` lighting block until S36), so the demos' meshes keep the world's light; without
   `setPrototypeTerrain` the block equals S18's fixed sun and ambient with fog off (`scene_flat_box` unchanged).
@@ -98,14 +98,14 @@ void RenderScene::setTime(double seconds);   // the caller's time (default 0); t
 - Pre-pass: opaque content only. In S19a that is the terrain and water draw (a tree mesh is trunk and leaf cards in
   one `PrototypeFoliage` draw, which is never in the pre-pass; the demos' meshes are still `MeshRenderer`) and opaque
   S18 instances; then the opaque pass with `EQUAL` and no depth write; alpha-tested content (grass, foliage) keeps its
-  depth-writing draw in the scene pass (recorded as a deviation of §10.5, revisited with S37's budgets). The terrain
+  depth-writing draw in the scene pass (recorded as a deviation of §10.5). The terrain
   already draws first, so the pre-pass only removes terrain self-overdraw (a 0.05-0.09 ms pass) and costs a second CDLOD
   vertex pass: if the measured frame is worse with it, it is off for the prototype by
-  `PrototypeSettings::depthPrePass` (the mechanism stays for S37), or kept with an explained budget. Each content uses one vertex
+  `PrototypeSettings::depthPrePass` (the mechanism stays), or kept with an explained budget. Each content uses one vertex
   shader source for both passes with `invariant gl_Position`, the same time and alpha, so the positions are
   bit-identical (CDLOD morph, wind).
 - Depth resolve: the depth resolve attachment of the scene pass (`SAMPLE_ZERO`: lavapipe supports only it; reversed-Z
-  "nearest" would be MAX, not needed before S37's consumers), so grass, foliage and the callback meshes are included;
+  "nearest" would be MAX), so grass, foliage and the callback meshes are included;
   the scene pass loads the pre-pass depth (pre-pass `storeOp` store, scene `loadOp` load); at 1 sample there is no
   resolve and the depth image itself carries SAMPLED usage; the sampled depth's layout transitions follow S17's sync2
   rules; §10.5's wording is corrected.
@@ -139,8 +139,8 @@ void RenderScene::setTime(double seconds);   // the caller's time (default 0); t
 
 ## Out of scope
 
-The render sink, extract, `RenderInstance` and the demos' entities (S19b), fog and water composites (S36-S39), the
-alpha-tested pre-pass (S37), height tiles (S20).
+The render sink, extract, `RenderInstance` and the demos' entities (S19b), fog and water composites, the
+alpha-tested pre-pass, height tiles (S20).
 
 ## Design notes
 
@@ -214,7 +214,7 @@ the benchmark recipe of AGENTS.md; the demos' screenshots.
   `gpu_frame_ms` / `gpu_section_ms` (RenderScene's frame and sections), the CPU `transfer` / `render` times are gone.
 - **The depth pre-pass is off for the prototype** (`PrototypeSettings::depthPrePass` and `WorldSettings::depthPrePass`
   default false; the setting `depth_pre_pass` in the GUI and `game_set_settings`): measured slower in both benchmarks
-  (Results), as the plan anticipated. The mechanism stays (tests compare it pixel-exact) for S37.
+  (Results), as the plan anticipated. The mechanism stays (tests compare it pixel-exact).
 - **A fog variant of the flat pipelines** (`SCENE_FOG`, injected define; `SceneCulling` picks the variant per frame from
   the lighting block's fog flag): the camera-relative position as a varying cost 7 % of the flat draws in the culling
   benchmark (1.375 vs 1.285 ms) also with the fog off. The foliage class always has the fog.

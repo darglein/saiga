@@ -387,7 +387,7 @@ answer adds `entity` (the selection) when one is set.
 - **Camera bookmarks kept between runs:** the S36 rule. The command text is the bookmark.
 - **Camera paths and recording.**
 - **Sortable profile tables** (S19c promised them for S19d): the world step table is already sorted by mean time; the
-  rest moves to S37 (quality tiers and budgets), where the per-pass budget tables need it.
+  rest stays unsorted.
 - **A spike history:** one spike per arming.
 - **Console scripting** (S19c's list).
 

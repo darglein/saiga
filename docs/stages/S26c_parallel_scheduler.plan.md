@@ -12,14 +12,14 @@ runs, so CI catches a missing declaration before it can cause a race.
 
 The S26b follow-ups listed with S26c in the stage table (groups, direct storage, batch create/destroy) are **not** in
 this plan. Each changes storage or structural-change paths with its own save, replication and order rules, and S26b
-named a separate consumer for each (S44 NPCs, S28 physics, stamping and `GroupLoader`). None of them is needed by the
+named a separate consumer for each (game NPC systems, S28 physics, stamping and `GroupLoader`). None of them is needed by the
 scheduler, and the scheduler needs none of them. They keep their own stage rows (see "Out of scope" and the §22 change).
 
 **Consumer, stated honestly.** No game or app sets `workerThreads` today (default 1, `World.h:116`; only tests set
 it), no engine or game system uses `parallelEach`, and the real game systems chain-conflict (racing `vehicle` →
 `lapTimer` → `driverPose`, flight likewise, `player_control` → `character_move`). The only concurrent pair today would
 be `player_control` + `world_time`. S26b required a named consumer for each follow-up; the user decided to build the
-complete scheduler now (2026-12-05), so that S44 / S31 systems are declared and scheduled from their first line. The
+complete scheduler now (2026-12-05), so that later game and engine systems are declared and scheduled from their first line. The
 gain is shown by the benchmark; the games get a thread setting (`EngineAppSetup::worldWorkerThreads`, command line
 `--world-threads N`; 0, the default, keeps `WorldSetup::workerThreads`, whose own default is 1) so a game can run its
 world on the parallel schedule.

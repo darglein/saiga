@@ -84,7 +84,7 @@ bool WorldBenchmark::known(const std::string& name)
 WorldBenchmark::Pose WorldBenchmark::pose(const std::string& name, const Ground& ground, int measuredFrame)
 {
     SAIGA_ASSERT(known(name), "unknown benchmark");
-    // The centre of the prototype's 8 km area (until S27, §17.7; S36: at the space's centre)
+    // The centre of the prototype's 8 km area (§17.7; since S36 at the space's centre)
     const double c = kPrototypeAreaCentre;
     Pose p;
     if (name == "flyover" || name == "night")

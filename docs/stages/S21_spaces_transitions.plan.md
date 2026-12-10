@@ -474,7 +474,7 @@ void spaceLinkSystem(World& world, double dt);         // Phase::Gameplay, RunOn
 - `EngineAppSetup` (game policy, R-MECH-1): `double loadingRadius = 256`; `uint64_t loadingMaxFrames = 600`;
   `bool showLoadingScreen = true` (false: the load is tracked and reported, nothing is drawn);
   `std::function<void(EngineApp&, const SpaceLoading&)> loadingScreen` (null: the engine's default
-  `drawLoadingScreen(app, loading)`), called inside the ImGui frame while a load runs. The default (ImGui until S46): an
+  `drawLoadingScreen(app, loading)`), called inside the ImGui frame while a load runs. The default (ImGui): an
   opaque background over the whole viewport through the background draw list, the space's name and a progress bar.
   Hidden with the GUI (G) like every ImGui window; `screenshot(gui: false)` shows the scene.
 - Not with `--no-render` (no visual data, `spaceLoading()` stays null); with `--coop` the client world's camera decides
@@ -556,10 +556,10 @@ void spaceLinkSystem(World& world, double dt);         // Phase::Gameplay, RunOn
   arrival-chunk range check (S24); space unloading (S25); chunk snapshots and the client's hold until they are applied
   (S26); interest per space and the space-state interest rule (S32).
 - Authored enclosed geometry from prefabs and the world plan's space instances (S23); static mesh colliders and one
-  Jolt system per space (S28); ambient, fog and the full environment per space (S36); enclosed water (S39).
+  Jolt system per space (S28); ambient, fog and the full environment per space (S36); enclosed water.
 - Runtime creation or deletion of spaces (§20); rendering two spaces at once (§12.4); GPU terrain data of more than one
   space at a time.
-- A game UI loading screen (S46; ImGui until then).
+- A game UI loading screen (the loading screen stays ImGui).
 
 ## Design notes
 
@@ -884,7 +884,7 @@ build.
   (`test_engine_scenarios`); the player ends in space 1 at the arrival pose (and back in space 0).
 - "Further space instances": several templates, `spawnIn`, per-space terrain, space-state entities and saves (tests
   above). "`moveToSpace`": single world and replicated (host-owned and client-owned, late joiners, resync).
-  "Entrances": `SpaceLink`, `requestTransition`, `spaceLinkSystem`. "Loading-screen transitions (ImGui until S46)": the
+  "Entrances": `SpaceLink`, `requestTransition`, `spaceLinkSystem`. "Loading-screen transitions (ImGui)": the
   app's load state and the default overlay (CI with lavapipe), the platformer cellar and `game_world`'s second space
   reviewed in screenshots (local).
 - R-TEST-2 numbers reported in the PR: `test_engine_net_benchmark`, `test_engine_ecs_benchmark` (the `Transform`

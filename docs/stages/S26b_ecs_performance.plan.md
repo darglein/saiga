@@ -138,7 +138,7 @@ Each needs a named consumer and its own save, replication and order rules; they 
   questions found in review: Transform has no pool (by-index access stays), the Simulated filter and `ownedBy` still
   need a per-entity test, saves write and load pools in dense order (the group prefix must be restored
   deterministically on load, incl. old saves and `GroupLoader`), HostReliable replication walks dense order, and an
-  `add<B>` moves `A` components of other entities. Consumer: a game system over many entities (e.g. S44 NPCs).
+  `add<B>` moves `A` components of other entities. Consumer: a game system over many entities (e.g. a game's NPCs).
 - **Direct storage** (a component stored by entity index like Transform, with a membership bitset; views over
   Transform + direct components iterate the AND of the bitsets 64 slots per word). Open questions: `PoolBase`'s
   non-virtual dense interface used by saves, replication and views, element reset instead of destruction in

@@ -16,8 +16,8 @@ namespace Saiga
 namespace Game
 {
 /**
- * Render-only dynamic instances that belong to an entity but are not entities (S19b, transitional): the racing wheels,
- * the platformer's limbs until S34. Reconciled in beforeRender over a view: begin(), set() for every entity drawn this
+ * Render-only dynamic instances that belong to an entity but are not entities (S19b): the racing wheels, the
+ * platformer's limbs. Reconciled in beforeRender over a view: begin(), set() for every entity drawn this
  * frame (its parts are created on first use and recreated when the mesh list changes), end() frees the parts of the
  * entities that were not set (dead, despawned on a client, gone after a load or a Resync). The poses are the frame's
  * (from ExtractSystem::interpolatedPose), sent with prev = curr. clear() in shutdown.

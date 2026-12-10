@@ -24,7 +24,7 @@ namespace Game
 /**
  * The render side of the platformer (GameRenderHooks): the level and the flag (constant level geometry, one instance
  * set), every humanoid built from boxes with the procedural animation (cosmetic dynamic instances at the character's
- * interpolated pose from the engine's extract, S19b; render-side until S34; one animator per character, landings come
+ * interpolated pose from the engine's extract, S19b; render-side; one animator per character, landings come
  * from the step listener of the render caches; S16b: remote characters on a co-op client from RenderPose, their motion
  * read as late), the third-person camera (Q/E turn it; the demo's turns behind the character), the GUI. The heroes
  * are tracked by the extract (an empty RenderInstance), not drawn by it.

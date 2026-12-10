@@ -7,7 +7,7 @@
 /**
  * The world game (docs/engine_design.md §19): the large procedural world prototype (S20: a 32 km space of height tiles
  * at 1 m streamed by the engine, 200k trees in the 8 km area at the space's centre, grass around the camera) on the
- * engine app (EngineApp), rendered in a uniform gray. S44 builds the first gameplay on it.
+ * engine app (EngineApp), rendered in a uniform gray.
  *
  * Controls: WASD + mouse (left or middle button) to fly, shift = fast, space = up, F toggles the walk mode, G the GUI,
  * F1-F6 the debug UI's tabs (F2 performance, F4 the console, F5 lighting, F6 entities), F12 a screenshot, ESC quits. T
