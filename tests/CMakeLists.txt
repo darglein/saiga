@@ -100,6 +100,8 @@ if (MODULE_CORE)
         saiga_test(test_core_glsl_compiler.cpp)
         # The reflection of SPIR-V: descriptors, blocks and push constants
         saiga_test(test_core_shader_reflection.cpp)
+        # Blocks written by member name at the reflected offsets
+        saiga_test(test_core_shader_block_data.cpp)
     endif ()
     saiga_test(test_core_tiny_exif.cpp)
     if (SAIGA_USE_ZLIB)
