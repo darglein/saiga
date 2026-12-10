@@ -65,8 +65,9 @@ src/
                         or offscreen images in VulkanParameters::offscreenFormat, command buffers and submit, ImGui
                         frame, screenshots, selectSampleCount, the GPU sections).
                         Resources: buffer/ (vertex, index, uniform, staging, indirect), texture/ (Texture2D, 2DArray,
-                        Cube, 3D with mipmaps and download; Sampler; RenderTarget for offscreen passes incl. MSAA and
-                        multiple color attachments)
+                        Cube, 3D with mipmaps and download; fromImage flips by default, fromData/upload/uploadRegion
+                        take tightly packed texels unflipped; setSwizzle for the view's component mapping; Sampler;
+                        RenderTarget for offscreen passes incl. MSAA and multiple color attachments)
                         pipeline/: PipelineBase::init(base) takes the descriptor set layouts and push constant ranges
                         from the shaders (ShaderLayout.h, the reflection of core/rendering/ShaderReflection.h);
                         DescriptorSet::assign(name, ...) by the resources' names, checkBlockSize, pushConstant(cmd,

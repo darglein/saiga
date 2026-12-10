@@ -4,9 +4,12 @@
  * See LICENSE file for more information.
  */
 
+#include "saiga/vulkan/renderModules/TextureDisplay.h"
+#include "saiga/vulkan/texture/Sampler.h"
 #include "saiga/vulkan/texture/Texture.h"
 
 #include <cstring>
+#include <vector>
 
 #include "vulkan_test_context.h"
 
@@ -247,4 +250,161 @@ TEST_F(VulkanTexture, VolumeMipmaps)
     auto level3 = texture.download(3);
     ASSERT_EQ(level3.size(), 1u);
     EXPECT_EQ(level3[0], 77);
+}
+
+TEST_F(VulkanTexture, FromTightData)
+{
+    // Odd widths: rows of 1 and 2 byte texels that are not a multiple of 4 bytes.
+    const int w = 7, h = 5;
+    std::vector<uint8_t> r8(w * h);
+    for (size_t i = 0; i < r8.size(); ++i) r8[i] = uint8_t(i * 5 + 1);
+    Vulkan::Texture2D gray;
+    gray.fromData(base(), w, h, vk::Format::eR8Unorm, r8.data());
+    EXPECT_EQ(gray.width, uint32_t(w));
+    EXPECT_EQ(gray.height, uint32_t(h));
+    EXPECT_EQ(gray.format, vk::Format::eR8Unorm);
+    // No flip: row 0 of the data is row 0 of the image.
+    EXPECT_EQ(gray.download(), r8);
+
+    std::vector<uint16_t> r16(w * h);
+    for (size_t i = 0; i < r16.size(); ++i) r16[i] = uint16_t(i * 1000 + 7);
+    Vulkan::Texture2D deep;
+    deep.fromData(base(), w, h, vk::Format::eR16Unorm, r16.data());
+    auto bytes = deep.download();
+    ASSERT_EQ(bytes.size(), r16.size() * 2);
+    EXPECT_EQ(std::memcmp(bytes.data(), r16.data(), bytes.size()), 0);
+
+    auto img = Pattern(w, h);
+    std::vector<ucvec4> rgba(img.data(), img.data() + w * h);
+    Vulkan::Texture2D color;
+    color.fromData(base(), w, h, vk::Format::eR8G8B8A8Unorm, rgba.data());
+    ExpectEqual(Download(color), img);
+}
+
+TEST_F(VulkanTexture, UploadTightData)
+{
+    const int w = 5, h = 3;
+    std::vector<uint8_t> data(w * h, 10);
+    Vulkan::Texture2D texture;
+    texture.fromData(base(), w, h, vk::Format::eR8Unorm, data.data());
+
+    for (size_t i = 0; i < data.size(); ++i) data[i] = uint8_t(i);
+    texture.upload(data.data());
+    EXPECT_EQ(texture.download(), data);
+
+    // Replace a 3x2 rectangle at (2,1)
+    std::vector<uint8_t> rect = {200, 201, 202, 210, 211, 212};
+    texture.uploadRegion(ivec2(2, 1), ivec2(3, 2), rect.data());
+    auto expected = data;
+    for (int y = 0; y < 2; ++y)
+        for (int x = 0; x < 3; ++x) expected[(1 + y) * w + 2 + x] = rect[y * 3 + x];
+    EXPECT_EQ(texture.download(), expected);
+}
+
+TEST_F(VulkanTexture, TightDataMipmaps)
+{
+    const int w = 8, h = 4;
+    std::vector<uint8_t> data(w * h * 4, 100);
+    Vulkan::Texture2D texture;
+    texture.fromData(base(), w, h, vk::Format::eR8G8B8A8Unorm, data.data(), vk::ImageUsageFlagBits::eSampled, true);
+    EXPECT_EQ(texture.mipLevels, 4u);
+    EXPECT_EQ(Download(texture, 3), Solid(1, 1, ucvec4(100, 100, 100, 100)));
+
+    std::fill(data.begin(), data.end(), uint8_t(40));
+    texture.upload(data.data());
+    EXPECT_EQ(Download(texture, 3), Solid(1, 1, ucvec4(40, 40, 40, 40)));
+}
+
+TEST_F(VulkanTexture, Swizzle)
+{
+    // One R8 texel over the whole frame
+    const uint8_t value = 90;
+    Vulkan::Texture2D texture;
+    texture.fromData(base(), 1, 1, vk::Format::eR8Unorm, &value);
+    EXPECT_EQ(texture.getSwizzle(), vk::ComponentMapping());
+
+    Vulkan::SamplerParameters params;
+    params.setFilter(vk::Filter::eNearest);
+    Vulkan::Sampler nearest;
+    nearest.create(base(), params);
+
+    Vulkan::TextureDisplay display;
+    display.init(base(), renderer->renderingFormats());
+    auto set     = display.createDescriptorSet();
+    auto dynamic = display.createDynamicDescriptorSet();
+    set.assign("colorTexture", &texture, nearest);
+    dynamic.assign("colorTexture", &texture, nearest);
+
+    auto render = [&](Vulkan::DescriptorSet& descriptors)
+    {
+        app.onRender = [&](vk::CommandBuffer cmd)
+        {
+            if (display.bind(cmd)) display.renderTexture(cmd, descriptors, vec2(0, 0), vec2(width, height));
+        };
+        auto frame   = RenderFrame();
+        app.onRender = nullptr;
+        renderer->waitIdle();
+        return frame(height / 2, width / 2);
+    };
+
+    // Identity: red only, alpha 1 for a format without alpha
+    EXPECT_EQ(render(set), ucvec4(value, 0, 0, 255));
+    EXPECT_EQ(render(dynamic), ucvec4(value, 0, 0, 255));
+
+    texture.setSwizzle(
+        {vk::ComponentSwizzle::eR, vk::ComponentSwizzle::eR, vk::ComponentSwizzle::eR, vk::ComponentSwizzle::eOne});
+    EXPECT_EQ(texture.getSwizzle().g, vk::ComponentSwizzle::eR);
+    // The dynamic set takes the new view when it is bound, the static one is written again.
+    EXPECT_EQ(render(dynamic), ucvec4(value, value, value, 255));
+    set.assign("colorTexture", &texture, nearest);
+    EXPECT_EQ(render(set), ucvec4(value, value, value, 255));
+
+    // The content is the same: the mapping applies to the view only.
+    EXPECT_EQ(texture.download(), std::vector<uint8_t>{value});
+}
+
+TEST_F(VulkanTexture, DepthFromData)
+{
+    // A depth format is uploaded to the depth aspect.
+    const std::vector<float> depth = {0.f, 0.25f, 0.5f, 1.f, 0.125f, 0.75f};
+    Vulkan::Texture2D texture;
+    texture.fromData(base(), 3, 2, vk::Format::eD32Sfloat, depth.data());
+    auto bytes = texture.download();
+    ASSERT_EQ(bytes.size(), depth.size() * sizeof(float));
+    EXPECT_EQ(std::memcmp(bytes.data(), depth.data(), bytes.size()), 0);
+}
+
+TEST_F(VulkanTexture, SwizzleKeptByMove)
+{
+    // mark_dynamic moves the image into the defragmentable pool and creates the view from the stored create info.
+    const uint8_t value = 7;
+    Vulkan::Texture2D texture;
+    texture.fromData(base(), 1, 1, vk::Format::eR8Unorm, &value);
+    const vk::ComponentMapping gray(vk::ComponentSwizzle::eR, vk::ComponentSwizzle::eR, vk::ComponentSwizzle::eR,
+                                    vk::ComponentSwizzle::eOne);
+    texture.setSwizzle(gray);
+    auto view = texture.view();
+    // The same mapping again keeps the view.
+    texture.setSwizzle(gray);
+    EXPECT_EQ(texture.view(), view);
+
+    if (!texture.mark_dynamic()) GTEST_SKIP() << "No defragmentable pool for this image";
+    EXPECT_NE(texture.view(), view);
+    EXPECT_EQ(texture.getSwizzle(), gray);
+    EXPECT_EQ(texture.download(), std::vector<uint8_t>{value});
+}
+
+TEST_F(VulkanTexture, StorageOnlyUpload)
+{
+    // Without the sampled usage the upload leaves the image in eGeneral, not in a shader read-only layout.
+    auto img = Pattern(3, 2);
+    std::vector<ucvec4> rgba(img.data(), img.data() + 6);
+    Vulkan::Texture2D texture;
+    texture.fromData(base(), 3, 2, vk::Format::eR8G8B8A8Unorm, rgba.data(), vk::ImageUsageFlagBits::eStorage);
+    EXPECT_EQ(texture.getImageLayout(), vk::ImageLayout::eGeneral);
+    ExpectEqual(Download(texture), img);
+
+    Vulkan::Texture2D sampled;
+    sampled.fromData(base(), 3, 2, vk::Format::eR8G8B8A8Unorm, rgba.data());
+    EXPECT_EQ(sampled.getImageLayout(), vk::ImageLayout::eShaderReadOnlyOptimal);
 }

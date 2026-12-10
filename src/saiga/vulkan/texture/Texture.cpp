@@ -174,6 +174,21 @@ vk::DescriptorImageInfo Texture::getDescriptorInfo()
     return memoryLocation->data.get_descriptor_info();
 }
 
+void Texture::setSwizzle(const vk::ComponentMapping& components)
+{
+    SAIGA_ASSERT(base && memoryLocation, "Texture::setSwizzle: the texture was not created");
+    // Through the memory, under its mutex: a move may change the handles meanwhile, and a move in between would
+    // install a view with the old mapping.
+    base->memory.setViewComponents(memoryLocation, components);
+}
+
+vk::ComponentMapping Texture::getSwizzle() const
+{
+    SAIGA_ASSERT(memoryLocation);
+    Memory::SafeAccessor acc(*memoryLocation);
+    return memoryLocation->data.view_create_info.components;
+}
+
 bool Texture::mark_dynamic()
 {
     if (!memoryLocation) return false;
@@ -297,7 +312,13 @@ void Texture::recordCopy(vk::CommandBuffer cmd, const void* data, size_t size, S
     vk::BufferImageCopy region = staging.getBufferImageCopy(0);
     // vkCmdCopyBufferToImage: the buffer offset must be a multiple of the texel size.
     SAIGA_ASSERT(region.bufferOffset % texel == 0, "Texture: misaligned staging buffer");
-    region.imageSubresource = vk::ImageSubresourceLayers(vk::ImageAspectFlagBits::eColor, 0, layer, 1);
+    // Depth and stencil formats are uploaded to their aspect; a combined depth-stencil image would need one copy per
+    // aspect with its own texel size, which is not supported.
+    const auto aspect = Memory::ImageData::aspectFlags(format);
+    SAIGA_ASSERT(
+        aspect != (vk::ImageAspectFlagBits::eDepth | vk::ImageAspectFlagBits::eStencil),
+        "Texture: uploads to the combined depth-stencil format " + vk::to_string(format) + " are not supported");
+    region.imageSubresource = vk::ImageSubresourceLayers(aspect, 0, layer, 1);
     // The staging data is tightly packed.
     region.bufferRowLength   = 0;
     region.bufferImageHeight = 0;
@@ -358,13 +379,22 @@ void Texture::recordGenerateMipmaps(vk::CommandBuffer cmd, vk::ImageLayout newLa
     transitionImageLayout(cmd, newLayout);
 }
 
+vk::ImageLayout Texture::uploadedLayout() const
+{
+    const auto usage = type.usageFlags;
+    if (usage & (vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eInputAttachment))
+        return vk::ImageLayout::eShaderReadOnlyOptimal;
+    if (usage & vk::ImageUsageFlagBits::eStorage) return vk::ImageLayout::eGeneral;
+    return vk::ImageLayout::eTransferDstOptimal;
+}
+
 void Texture::generateMipmaps()
 {
     SAIGA_ASSERT(base && memoryLocation);
     auto layout = memoryLocation->data.layout;
     if (layout == vk::ImageLayout::eTransferDstOptimal || layout == vk::ImageLayout::eTransferSrcOptimal)
     {
-        layout = vk::ImageLayout::eShaderReadOnlyOptimal;
+        layout = uploadedLayout();
     }
     vk::CommandBuffer cmd = base->mainQueue.commandPool.createAndBeginOneTimeBuffer();
     recordGenerateMipmaps(cmd, layout);
@@ -431,12 +461,28 @@ void Texture::blockingUpload(const std::function<void(vk::CommandBuffer)>& func,
     transitionImageLayout(cmd, vk::ImageLayout::eTransferDstOptimal);
     func(cmd);
     if (mipmaps && mipLevels > 1)
-        recordGenerateMipmaps(cmd, vk::ImageLayout::eShaderReadOnlyOptimal);
+        recordGenerateMipmaps(cmd, uploadedLayout());
     else
-        transitionImageLayout(cmd, vk::ImageLayout::eShaderReadOnlyOptimal);
+        transitionImageLayout(cmd, uploadedLayout());
     cmd.end();
     base->mainQueue.submitAndWait(cmd);
     base->mainQueue.commandPool.freeCommandBuffer(cmd);
+}
+
+void Texture::uploadTexels(vk::Offset3D offset, vk::Extent3D extent, const void* data)
+{
+    SAIGA_ASSERT(base && memoryLocation, "Texture: the texture was not created");
+    SAIGA_ASSERT(data, "Texture: no data");
+    const auto blockExtent = vk::blockExtent(format);
+    SAIGA_ASSERT(
+        blockExtent[0] == 1 && blockExtent[1] == 1 && blockExtent[2] == 1,
+        "Texture: tightly packed uploads need a format with one texel per block, not " + vk::to_string(format));
+    SAIGA_ASSERT(samples == vk::SampleCountFlagBits::e1, "Texture: multisampled images can not be uploaded");
+    const size_t bytes = size_t(extent.width) * extent.height * extent.depth * vk::blockSize(format);
+    StagingBuffer staging;
+    blockingUpload([&](vk::CommandBuffer cmd) { recordCopy(cmd, data, bytes, staging, 0, offset, extent); }, true);
+    // The copy has completed, no frame uses the staging buffer.
+    staging.destroyImmediately();
 }
 
 void Texture::uploadLayers(const std::vector<const Image*>& images, uint32_t firstLayer, bool flipY, bool mipmaps)
@@ -487,7 +533,7 @@ void Texture2D::recordUpload(vk::CommandBuffer cmd, const Image& img, bool flipY
     transitionImageLayout(cmd, vk::ImageLayout::eTransferDstOptimal);
     recordCopy(cmd, data.data(), data.size(), staging, 0, vk::Offset3D(0, 0, 0), vk::Extent3D(width, height, 1));
     // Generates the mip levels if there are any.
-    recordGenerateMipmaps(cmd, vk::ImageLayout::eShaderReadOnlyOptimal);
+    recordGenerateMipmaps(cmd, uploadedLayout());
 }
 
 void Texture2D::fromImage(VulkanBase& _base, const Image& img, vk::ImageUsageFlags usage, bool flipY, bool mipmaps)
@@ -543,13 +589,32 @@ AsyncCommand Texture2D::fromStagingBuffer(VulkanBase& _base, uint32_t _width, ui
 
     stagingBuffer.copyTo(cmd, memoryLocation->data.image, vk::ImageLayout::eTransferDstOptimal, bufferCopyRegion);
 
-    transitionImageLayout(cmd, vk::ImageLayout::eShaderReadOnlyOptimal);
+    transitionImageLayout(cmd, uploadedLayout());
 
     cmd.end();
 
     auto fence = queue.submit(cmd);
 
     return AsyncCommand{cmd, fence};
+}
+
+void Texture2D::fromData(VulkanBase& _base, uint32_t _width, uint32_t _height, vk::Format _format, const void* data,
+                         vk::ImageUsageFlags usage, bool mipmaps)
+{
+    create(_base, _width, _height, _format, usage, mipmaps ? fullMipLevels(_width, _height) : 1);
+    upload(data);
+}
+
+void Texture2D::upload(const void* data)
+{
+    uploadRegion(ivec2(0, 0), ivec2(width, height), data);
+}
+
+void Texture2D::uploadRegion(ivec2 offset, ivec2 size, const void* data)
+{
+    SAIGA_ASSERT(size.x() > 0 && size.y() > 0, "Texture2D::uploadRegion: empty region");
+    SAIGA_ASSERT(offset.x() >= 0 && offset.y() >= 0, "Texture2D::uploadRegion: the region is outside of the image");
+    uploadTexels(vk::Offset3D(offset.x(), offset.y(), 0), vk::Extent3D(size.x(), size.y(), 1), data);
 }
 
 void Texture2DArray::create(VulkanBase& _base, uint32_t _width, uint32_t _height, uint32_t layers, vk::Format _format,
@@ -642,17 +707,10 @@ void Texture3D::upload(const void* data)
 
 void Texture3D::uploadRegion(ivec3 offset, ivec3 size, const void* data)
 {
-    SAIGA_ASSERT(data && size.x() > 0 && size.y() > 0 && size.z() > 0);
-    size_t bytes = size_t(size.x()) * size.y() * size.z() * vk::blockSize(format);
-    StagingBuffer staging;
-    blockingUpload(
-        [&](vk::CommandBuffer cmd)
-        {
-            recordCopy(cmd, data, bytes, staging, 0, vk::Offset3D(offset.x(), offset.y(), offset.z()),
-                       vk::Extent3D(size.x(), size.y(), size.z()));
-        },
-        true);
-    staging.destroyImmediately();
+    SAIGA_ASSERT(size.x() > 0 && size.y() > 0 && size.z() > 0, "Texture3D::uploadRegion: empty region");
+    SAIGA_ASSERT(offset.x() >= 0 && offset.y() >= 0 && offset.z() >= 0,
+                 "Texture3D::uploadRegion: the region is outside of the image");
+    uploadTexels(vk::Offset3D(offset.x(), offset.y(), offset.z()), vk::Extent3D(size.x(), size.y(), size.z()), data);
 }
 
 }  // namespace Vulkan
