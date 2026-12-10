@@ -62,7 +62,7 @@ class SAIGA_VULKAN_API FrameUniformAllocator
     /**
      * A range of `bytes` at an offset that is a multiple of `alignment` (0: the device's alignment of uniform and
      * storage buffer offsets, which dynamic offsets and descriptor writes need). Asserts that bytes is at most the
-     * largest uniform or storage buffer range of the device.
+     * largest uniform or storage buffer range of the device and that the alignment is a power of 2 of at most 64 KiB.
      */
     FrameUniformAllocation allocate(vk::DeviceSize bytes, vk::DeviceSize alignment = 0);
     // A range with a copy of the bytes
@@ -87,6 +87,8 @@ class SAIGA_VULKAN_API FrameUniformAllocator
     VulkanBase* base            = nullptr;
     vk::DeviceSize blockSize    = 0;
     vk::DeviceSize minAlignment = 1;
+    // The largest alignment allocate() accepts
+    static constexpr vk::DeviceSize maxAlignment = 64 * 1024;
     // The largest range a descriptor can have
     vk::DeviceSize maxBytes = 0;
     std::vector<std::unique_ptr<Block>> blocks;

@@ -62,14 +62,23 @@ FrameUniformAllocation FrameUniformAllocator::allocate(vk::DeviceSize bytes, vk:
                                         " bytes, more than a uniform or storage buffer range can have");
     const vk::DeviceSize align = alignment ? std::max(alignment, minAlignment) : minAlignment;
     SAIGA_ASSERT((align & (align - 1)) == 0, "FrameUniformAllocator::allocate: the alignment is no power of 2");
+    SAIGA_ASSERT(align <= maxAlignment, "FrameUniformAllocator::allocate: an alignment of " + std::to_string(align) +
+                                            " bytes, more than " + std::to_string(maxAlignment));
     const uint64_t frame = base->currentFrameSignalValue();
 
-    // used <= the block's size, so the rounding doesn't overflow; the bound is checked without adding to bytes.
-    auto offsetIn = [&](const Block& b) { return (b.used + align - 1) / align * align; };
-    auto fits     = [&](const Block& b)
+    // All bounds without unsigned overflow: the padding to the alignment and the bytes are compared with what is
+    // free, never added to the offset first.
+    auto padding = [&](const Block& b) -> vk::DeviceSize
     {
-        const vk::DeviceSize offset = offsetIn(b), size = b.buffer.size();
-        return offset <= size && bytes <= size - offset;
+        const vk::DeviceSize rest = b.used % align;
+        return rest ? align - rest : 0;
+    };
+    auto fits = [&](const Block& b)
+    {
+        const vk::DeviceSize size = b.buffer.size();
+        if (b.used > size) return false;
+        const vk::DeviceSize free = size - b.used, pad = padding(b);
+        return pad <= free && bytes <= free - pad;
     };
 
     if (!current || current->frame != frame || !fits(*current))
@@ -101,7 +110,7 @@ FrameUniformAllocation FrameUniformAllocator::allocate(vk::DeviceSize bytes, vk:
     }
 
     FrameUniformAllocation result;
-    result.offset = offsetIn(*current);
+    result.offset = current->used + padding(*current);
     result.size   = bytes;
     result.buffer = current->buffer.createInfo().buffer;
     result.mapped = static_cast<char*>(current->buffer.getMappedPointer()) + result.offset;

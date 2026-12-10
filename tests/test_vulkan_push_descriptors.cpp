@@ -285,6 +285,8 @@ TEST_F(VulkanPushDescriptors, FrameUniformAllocator)
     EXPECT_EQ(rest.offset + rest.size, 1024u);
 #ifdef SAIGA_ASSERTS
     EXPECT_DEATH(uniforms.allocate(std::numeric_limits<vk::DeviceSize>::max()), "more than a uniform or storage");
+    EXPECT_DEATH(uniforms.allocate(16, vk::DeviceSize(1) << 63), "an alignment of");
+    EXPECT_DEATH(uniforms.allocate(16, 3 * align), "no power of 2");
 #endif
     // Larger than a block: a block of its own
     auto big = uniforms.allocate(5000);
@@ -321,6 +323,11 @@ TEST_F(VulkanPushDescriptors, FrameUniformAllocator)
     base().device.waitIdle();
     uniforms.reset();
     EXPECT_EQ(uniforms.allocate(16).offset, 0u);
+    // A larger alignment than the device's
+    const vk::DeviceSize larger = std::max<vk::DeviceSize>(256, align * 2);
+    auto aligned                = uniforms.allocate(16, larger);
+    EXPECT_EQ(aligned.offset % larger, 0u);
+    EXPECT_GT(aligned.offset, 0u);
 }
 
 TEST_F(VulkanPushDescriptors, ShadowDefaultsCompare)
