@@ -6,6 +6,7 @@
 
 
 #pragma once
+#include "saiga/core/rendering/ShaderBlockData.h"
 #include "saiga/core/rendering/ShaderReflection.h"
 #include "saiga/vulkan/Base.h"
 #include "saiga/vulkan/Shader/ShaderPipeline.h"
@@ -42,6 +43,26 @@ namespace Vulkan
  * checked against the shaders. With init(base, n) all sets and ranges are given by hand, and create() checks them too.
  * A shader reload that changes the layout rebuilds it; the descriptor sets follow when they are bound next
  * (DescriptorSet::refresh).
+ *
+ * A set can instead be a push descriptor set (setPushDescriptorSet, needs VK_KHR_push_descriptor): its resources are
+ * pushed by name with the commands, like OpenGL's texture units and binding points, so a draw site sets its uniforms
+ * and textures and draws, without descriptor sets to allocate and keep alive:
+ *
+ *   PipelineBase::init(base);
+ *   setPushDescriptorSet(0);
+ *   ... create(formats, info);
+ *   ShaderBlockData params = blockData("Params");
+ *
+ *   if (bind(cmd))                                // pushes the default descriptors of the set
+ *   {
+ *       params.set("color", color);
+ *       pushUniforms(cmd, "Params", params);       // a copy in the frame's uniform memory (FrameUniformAllocator)
+ *       pushTexture(cmd, "albedo", &texture, sampler);
+ *       cmd.draw(3, 1, 0, 0);
+ *   }
+ *
+ * Pushes accumulate until the next bind(): a binding that is not pushed keeps the default descriptor (or what was
+ * pushed before for an earlier draw). Descriptor sets start with the default descriptors too (DefaultDescriptors).
  */
 
 class SAIGA_VULKAN_API PipelineBase
@@ -64,13 +85,45 @@ class SAIGA_VULKAN_API PipelineBase
 
     void addDescriptorSetLayout(const DescriptorSetLayout& layout, uint32_t id = 0);
     void addPushConstantRange(vk::PushConstantRange pcr);
+    /**
+     * With the layout from the shaders, before create(): set `set` is a push descriptor set (see above). Needs
+     * VulkanBase::pushDescriptors (asserted by create()). A given set (addDescriptorSetLayout) is a push set if its
+     * layout is (DescriptorSetLayout::setPushDescriptor).
+     */
+    void setPushDescriptorSet(uint32_t set = 0);
 
     // ==== Runtime ====
     vk::DescriptorSet createRawDescriptorSet(uint32_t id = 0);
     StaticDescriptorSet createDescriptorSet(uint32_t id = 0);
     DynamicDescriptorSet createDynamicDescriptorSet(uint32_t id = 0);
 
+    // Binds the pipeline and pushes the default descriptors of its push descriptor sets.
     SAIGA_WARN_UNUSED_RESULT bool bind(vk::CommandBuffer cmd);
+
+    /**
+     * Pushes a resource of a push descriptor set by its name in the shaders (the variable, or the block without
+     * instance name), for the following draws or dispatches (after bind()). arrayElement: the element of an array of
+     * textures. Asserts that the resource exists, is in a push set and has the right descriptor type.
+     */
+    void pushTexture(vk::CommandBuffer cmd, const std::string& name, Texture* texture, uint32_t arrayElement = 0);
+    void pushTexture(vk::CommandBuffer cmd, const std::string& name, Texture* texture, const Sampler& sampler,
+                     uint32_t arrayElement = 0);
+    void pushImage(vk::CommandBuffer cmd, const std::string& name, const vk::DescriptorImageInfo& info,
+                   uint32_t arrayElement = 0);
+    // A uniform or storage buffer (a range of one, e.g. a FrameUniformAllocation::info())
+    void pushBuffer(vk::CommandBuffer cmd, const std::string& name, const vk::DescriptorBufferInfo& info);
+    void pushBuffer(vk::CommandBuffer cmd, const std::string& name, Buffer& buffer);
+    // A copy of the block's data in the frame's uniform memory (VulkanBase::frameUniforms), pushed for block `name`
+    void pushUniforms(vk::CommandBuffer cmd, const std::string& name, const ShaderBlockData& data);
+    void pushUniforms(vk::CommandBuffer cmd, const std::string& name, const void* data, size_t size);
+
+    /**
+     * The data of a uniform, storage or push constant block of the shaders (by the name of the block or its variable),
+     * all zero, to write by member name (see ShaderBlockData). Asserts that the shaders have the block.
+     */
+    ShaderBlockData blockData(const std::string& name) const;
+    // Pushes the push constant block (data from blockData(name of the push constant block))
+    void pushConstants(vk::CommandBuffer cmd, const ShaderBlockData& data);
 
     template <typename SetType>
     void bindDescriptorSet(vk::CommandBuffer cmd, SetType& descriptorSet, uint32_t firstSet = 0,
@@ -136,7 +189,13 @@ class SAIGA_VULKAN_API PipelineBase
     // The sets of which raw descriptor sets were created (their layout must not change on a reload)
     std::vector<bool> rawSets;
     bool givenPushConstants = false;
+    // The sets of setPushDescriptorSet
+    std::vector<bool> pushSets;
     ShaderReflection shaderReflection;
+
+    // The set and layout index of a resource of a push set (asserted)
+    std::pair<uint32_t, uint32_t> pushTarget(const std::string& name, vk::DescriptorType& type) const;
+    void pushWrite(vk::CommandBuffer cmd, uint32_t set, const vk::WriteDescriptorSet& write);
 
     /**
      * Reads the reflection of the shaders and builds the layouts that come from them, or checks the given ones. False

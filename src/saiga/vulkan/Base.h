@@ -36,6 +36,8 @@ namespace Saiga
 namespace Vulkan
 {
 class Instance;
+class DefaultDescriptors;
+class FrameUniformAllocator;
 
 struct SAIGA_VULKAN_API VulkanBase
 {
@@ -55,6 +57,10 @@ struct SAIGA_VULKAN_API VulkanBase
     std::deque<std::pair<uint64_t, std::function<void()>>> deletionQueue;
 
     // The pipeline pool of reusePipelines: (pipeline, the layout it was created with) by key
+    std::mutex sharedObjectsMutex;
+    std::unique_ptr<DefaultDescriptors> defaultDescriptorObjects;
+    std::unique_ptr<FrameUniformAllocator> frameUniformAllocator;
+
     std::mutex pipelinePoolMutex;
     std::multimap<std::string, std::pair<vk::Pipeline, vk::PipelineLayout>> pipelinePool;
     uint64_t pipelinePoolHits = 0, pipelinePoolMisses = 0;
@@ -116,6 +122,20 @@ struct SAIGA_VULKAN_API VulkanBase
     vk::PhysicalDevice physicalDevice;
     vk::Device device;
     vk::PhysicalDeviceFeatures enabledFeatures = {};
+
+    /**
+     * VK_KHR_push_descriptor (core in Vulkan 1.4), enabled when the device has it: pipelines can push the descriptors
+     * of a set (PipelineBase::setPushDescriptorSet). cmdPushDescriptorSet is its command (nullptr without it).
+     */
+    bool pushDescriptors                               = false;
+    PFN_vkCmdPushDescriptorSetKHR cmdPushDescriptorSet = nullptr;
+
+    // The descriptors written to the bindings a descriptor set doesn't assign (see DefaultDescriptors), created on
+    // first use.
+    DefaultDescriptors& defaultDescriptors();
+    // Host visible memory for the uniforms of the frame being recorded (see FrameUniformAllocator), created on first
+    // use.
+    FrameUniformAllocator& frameUniforms();
     // The API version the device is used with (SAIGA_VULKAN_API_VERSION = 1.3)
     uint32_t apiVersion = 0;
 

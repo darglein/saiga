@@ -184,6 +184,8 @@ if (MODULE_VULKAN)
     saiga_test(test_vulkan_shader.cpp "saiga_vulkan")
     # Layouts from the shaders' reflection, resources by name, layouts by hand checked, reloads that change the layout
     saiga_test(test_vulkan_pipeline_layout.cpp "saiga_vulkan")
+    # Uniforms and textures pushed by name, the frame's uniform memory and the default descriptors
+    saiga_test(test_vulkan_push_descriptors.cpp "saiga_vulkan")
     saiga_test(test_vulkan_glsl_single_file.cpp "saiga_vulkan")
     if (MODULE_OPENGL AND EGL_FOUND)
         saiga_test(test_glsl_both_backends.cpp "saiga_opengl" "saiga_vulkan")

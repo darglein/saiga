@@ -7,6 +7,8 @@
 #include "saiga/core/util/assert.h"
 #include "saiga/vulkan/Base.h"
 
+#include "DefaultDescriptors.h"
+
 namespace Saiga::Vulkan
 {
 DescriptorSetLayout::DescriptorSetLayout() : base(nullptr) {}
@@ -47,13 +49,29 @@ void DescriptorSetLayout::destroy()
 }
 
 
-vk::DescriptorSet DescriptorSetLayout::createRawDescriptorSet()
+void DescriptorSetLayout::setPushDescriptor(bool push)
+{
+    SAIGA_ASSERT(!layout, "DescriptorSetLayout::setPushDescriptor: the layout was already created");
+    pushDescriptor = push;
+}
+
+vk::DescriptorSet DescriptorSetLayout::allocateSet()
 {
     if (!layout)
     {
         throw std::logic_error("Must call create() before creating descriptor sets.");
     }
-    return base->descriptorPool.allocateDescriptorSet(layout);
+    SAIGA_ASSERT(!pushDescriptor, "A push descriptor set layout has no descriptor sets: push its descriptors");
+    vk::DescriptorSet set = base->descriptorPool.allocateDescriptorSet(layout);
+    DefaultDescriptors::Writes defaults;
+    base->defaultDescriptors().writes(*this, set, defaults);
+    if (!defaults.writes.empty()) base->device.updateDescriptorSets(defaults.writes, nullptr);
+    return set;
+}
+
+vk::DescriptorSet DescriptorSetLayout::createRawDescriptorSet()
+{
+    return allocateSet();
 }
 
 StaticDescriptorSet DescriptorSetLayout::createDescriptorSet()
@@ -62,7 +80,7 @@ StaticDescriptorSet DescriptorSetLayout::createDescriptorSet()
     {
         throw std::logic_error("Must call create() before creating descriptor sets.");
     }
-    return StaticDescriptorSet(base, this, base->descriptorPool.allocateDescriptorSet(layout));
+    return StaticDescriptorSet(base, this, allocateSet());
 }
 
 DynamicDescriptorSet DescriptorSetLayout::createDynamicDescriptorSet()
@@ -72,7 +90,7 @@ DynamicDescriptorSet DescriptorSetLayout::createDynamicDescriptorSet()
         throw std::logic_error("Must call create() before creating descriptor sets.");
     }
 
-    return DynamicDescriptorSet(base, this, base->descriptorPool.allocateDescriptorSet(layout));
+    return DynamicDescriptorSet(base, this, allocateSet());
 }
 
 
@@ -98,7 +116,9 @@ void DescriptorSetLayout::create(VulkanBase* _base)
     std::transform(bindings.begin(), bindings.end(), bindings_vector.begin(),
                    [](const auto& entry) { return entry.second; });
 
-    vk::DescriptorSetLayoutCreateInfo createInfo{vk::DescriptorSetLayoutCreateFlags(),
+    vk::DescriptorSetLayoutCreateInfo createInfo{pushDescriptor
+                                                     ? vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR
+                                                     : vk::DescriptorSetLayoutCreateFlags(),
                                                  static_cast<uint32_t>(bindings_vector.size()), bindings_vector.data()};
     layout = base->device.createDescriptorSetLayout(createInfo);
 }
