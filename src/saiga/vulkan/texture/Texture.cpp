@@ -379,13 +379,22 @@ void Texture::recordGenerateMipmaps(vk::CommandBuffer cmd, vk::ImageLayout newLa
     transitionImageLayout(cmd, newLayout);
 }
 
+vk::ImageLayout Texture::uploadedLayout() const
+{
+    const auto usage = type.usageFlags;
+    if (usage & (vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eInputAttachment))
+        return vk::ImageLayout::eShaderReadOnlyOptimal;
+    if (usage & vk::ImageUsageFlagBits::eStorage) return vk::ImageLayout::eGeneral;
+    return vk::ImageLayout::eTransferDstOptimal;
+}
+
 void Texture::generateMipmaps()
 {
     SAIGA_ASSERT(base && memoryLocation);
     auto layout = memoryLocation->data.layout;
     if (layout == vk::ImageLayout::eTransferDstOptimal || layout == vk::ImageLayout::eTransferSrcOptimal)
     {
-        layout = vk::ImageLayout::eShaderReadOnlyOptimal;
+        layout = uploadedLayout();
     }
     vk::CommandBuffer cmd = base->mainQueue.commandPool.createAndBeginOneTimeBuffer();
     recordGenerateMipmaps(cmd, layout);
@@ -452,9 +461,9 @@ void Texture::blockingUpload(const std::function<void(vk::CommandBuffer)>& func,
     transitionImageLayout(cmd, vk::ImageLayout::eTransferDstOptimal);
     func(cmd);
     if (mipmaps && mipLevels > 1)
-        recordGenerateMipmaps(cmd, vk::ImageLayout::eShaderReadOnlyOptimal);
+        recordGenerateMipmaps(cmd, uploadedLayout());
     else
-        transitionImageLayout(cmd, vk::ImageLayout::eShaderReadOnlyOptimal);
+        transitionImageLayout(cmd, uploadedLayout());
     cmd.end();
     base->mainQueue.submitAndWait(cmd);
     base->mainQueue.commandPool.freeCommandBuffer(cmd);
@@ -524,7 +533,7 @@ void Texture2D::recordUpload(vk::CommandBuffer cmd, const Image& img, bool flipY
     transitionImageLayout(cmd, vk::ImageLayout::eTransferDstOptimal);
     recordCopy(cmd, data.data(), data.size(), staging, 0, vk::Offset3D(0, 0, 0), vk::Extent3D(width, height, 1));
     // Generates the mip levels if there are any.
-    recordGenerateMipmaps(cmd, vk::ImageLayout::eShaderReadOnlyOptimal);
+    recordGenerateMipmaps(cmd, uploadedLayout());
 }
 
 void Texture2D::fromImage(VulkanBase& _base, const Image& img, vk::ImageUsageFlags usage, bool flipY, bool mipmaps)
@@ -580,7 +589,7 @@ AsyncCommand Texture2D::fromStagingBuffer(VulkanBase& _base, uint32_t _width, ui
 
     stagingBuffer.copyTo(cmd, memoryLocation->data.image, vk::ImageLayout::eTransferDstOptimal, bufferCopyRegion);
 
-    transitionImageLayout(cmd, vk::ImageLayout::eShaderReadOnlyOptimal);
+    transitionImageLayout(cmd, uploadedLayout());
 
     cmd.end();
 

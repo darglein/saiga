@@ -393,3 +393,18 @@ TEST_F(VulkanTexture, SwizzleKeptByMove)
     EXPECT_EQ(texture.getSwizzle(), gray);
     EXPECT_EQ(texture.download(), std::vector<uint8_t>{value});
 }
+
+TEST_F(VulkanTexture, StorageOnlyUpload)
+{
+    // Without the sampled usage the upload leaves the image in eGeneral, not in a shader read-only layout.
+    auto img = Pattern(3, 2);
+    std::vector<ucvec4> rgba(img.data(), img.data() + 6);
+    Vulkan::Texture2D texture;
+    texture.fromData(base(), 3, 2, vk::Format::eR8G8B8A8Unorm, rgba.data(), vk::ImageUsageFlagBits::eStorage);
+    EXPECT_EQ(texture.getImageLayout(), vk::ImageLayout::eGeneral);
+    ExpectEqual(Download(texture), img);
+
+    Vulkan::Texture2D sampled;
+    sampled.fromData(base(), 3, 2, vk::Format::eR8G8B8A8Unorm, rgba.data());
+    EXPECT_EQ(sampled.getImageLayout(), vk::ImageLayout::eShaderReadOnlyOptimal);
+}

@@ -101,6 +101,13 @@ struct SAIGA_VULKAN_API Texture
     static uint32_t fullMipLevels(uint32_t width, uint32_t height, uint32_t depth = 1);
 
     /**
+     * The layout the uploads leave the image in: eShaderReadOnlyOptimal for sampled images (and input attachments),
+     * eGeneral for storage images that aren't sampled, eTransferDstOptimal else (shader read-only layouts need one of
+     * the first usages).
+     */
+    vk::ImageLayout uploadedLayout() const;
+
+    /**
      * Releases the image. The memory, image, view and sampler are freed once all frames submitted so far (including
      * the one being recorded) have completed, so the texture can be destroyed while a frame in flight still uses it.
      */
