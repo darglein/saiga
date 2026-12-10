@@ -42,8 +42,9 @@ struct SAIGA_VULKAN_API FrameUniformAllocation
  *
  * The memory is a list of blocks. A block holds the allocations of one frame and is used again once that frame
  * signalled VulkanBase::frameTimeline; a frame that needs more gets another block, so the memory grows to what the
- * frames in flight use. Without frames (blocking submits that don't signal the frame timeline, e.g. tools and tests)
- * the blocks are never released: call reset() when the GPU has finished all commands that read the allocations.
+ * frames in flight use. Headless code that ends its frames with VulkanBase::endFrame() gets its blocks reused the same
+ * way; only blocking submits without frames (that never signal the frame timeline) must call reset() when the GPU has
+ * finished all commands that read the allocations.
  * Thread safe.
  */
 class SAIGA_VULKAN_API FrameUniformAllocator
