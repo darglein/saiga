@@ -195,6 +195,9 @@ TEST(ShaderBlockData, Errors)
     EXPECT_FALSE(p.trySet("arr[3]", 1.f, &error));
     EXPECT_NE(error.find("past the array"), std::string::npos) << error;
     EXPECT_FALSE(p.trySet("arr[x]", 1.f, &error));
+    // An index the array doesn't have
+    EXPECT_FALSE(p.trySet("arr[0][1]", 7.f, &error));
+    EXPECT_FALSE(p.trySet("f[0]", 7u, &error)) << "a scalar has no index";
     EXPECT_FALSE(p.trySet("n", mat4(mat4::Zero()), &error));
 
     EXPECT_TRUE(p.has("arr[2]"));
@@ -245,6 +248,7 @@ TEST(ShaderBlockData, TopLevelArraysOfStorageBlocks)
     EXPECT_TRUE(l.set("only", 6.f));
     EXPECT_TRUE(l.set("only", 0, 7.f));
     EXPECT_FALSE(l.trySet("only[1]", 1.f));
+    EXPECT_FALSE(l.trySet("only[0][0]", 1.f));
     EXPECT_EQ(At<float>(l, 32), 7.f);
 
     // A bvec3: 0 or 1 in 4 byte components

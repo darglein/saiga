@@ -91,8 +91,11 @@ bool ShaderBlockData::find(const std::string& name, const ShaderBlockMember*& me
     if (open != std::string::npos && open > 0 && name.back() == ']' &&
         parseIndex(name.substr(open + 1, name.size() - open - 2), index))
     {
-        member = lookup(name.substr(0, open));
-        if (member && isArray(member))
+        // Only the member "<name before the index>[0]": "arr[0][1]" is no element of "arr[0]"
+        const std::string arrayName = name.substr(0, open) + "[0]";
+        member                      = b.member(arrayName);
+        if (!member) member = b.member(b.blockName + "." + arrayName);
+        if (member)
         {
             if (member->arraySize != 0 && index >= member->arraySize)
                 return fail("the index of " + name + " is past the array of " + std::to_string(member->arraySize) +
