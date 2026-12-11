@@ -10,6 +10,7 @@
         "airAcceleration": 14,
         "coyoteTime": 0.1,
         "jumpBuffer": 0.12,
-        "turnRate": 12
+        "turnRate": 12,
+        "stepHeight": 0.3
     }
 }

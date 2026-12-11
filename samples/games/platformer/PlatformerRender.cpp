@@ -33,6 +33,16 @@ void PlatformerRender::init(EngineApp& _app)
         const Level& level = context->levels[space];
         MeshData lm;
         for (auto& b : level.boxes) lm.append(MeshBuilder::box((b.max - b.min) * 0.5, b.color, (b.max + b.min) * 0.5));
+        // S29a: the ramps (wedges; corners: -z side low, high bottom, high top, then the +z side)
+        for (auto& r : level.ramps)
+        {
+            const std::vector<Vec3> c = r.corners();
+            lm.addQuad(c[0], c[3], c[5], c[2], r.color);  // the slope
+            lm.addQuad(c[1], c[2], c[5], c[4], r.color);  // the high end (+x)
+            lm.addQuad(c[0], c[1], c[4], c[3], r.color);  // the bottom
+            lm.addTriangle(c[0], c[2], c[1], r.color);    // -z side
+            lm.addTriangle(c[3], c[4], c[5], r.color);    // +z side
+        }
         if (space == 0)
             lm.append(MeshBuilder::flag(Vec3(0.9, 0.25, 0.2)), transformMatrix(level.goal, Quat::Identity()));
         const std::string name = space == 0 ? "platformer/level" : "platformer/level" + std::to_string(space);
@@ -45,14 +55,25 @@ void PlatformerRender::init(EngineApp& _app)
     camera.height       = 2.8;
     camera.targetHeight = 1.3;
     camera.stiffness    = 6;
-    // Every character's motion; landings (the step that landed sets landingSpeed) as the pulse
+    // Every character's motion; landings (the step that landed sets landingSpeed) as the pulse. S29a: the velocity and
+    // the ground state are the character's (CharacterBody, OwnerAuthoritative: remote heroes animate as well)
     caches.attach(
-        app->world(), [](World& w, const std::function<void(Entity)>& fn)
-        { w.view<const CharacterMotion>().each([&](Entity e, const CharacterMotion&) { fn(e); }); },
+        app->world(),
+        [](World& w, const std::function<void(Entity)>& fn)
+        {
+            w.view<const CharacterMotion, const CharacterBody>().each(
+                [&](Entity e, const CharacterMotion&, const CharacterBody&) { fn(e); });
+        },
         [](const World& w, Entity e)
         {
             const CharacterMotion& m = w.read<CharacterMotion>(e);
-            return Motion{m.velocity, m.yaw, m.grounded, m.airTime, m.jumped, m.landingSpeed};
+            const CharacterBody& b   = w.read<CharacterBody>(e);
+            return Motion{b.velocity + b.externalVelocity,
+                          m.yaw,
+                          b.ground == GroundState::OnGround,
+                          m.airTime,
+                          m.jumped,
+                          m.landingSpeed};
         },
         [](const Motion& m) { return m.landingSpeed; });
     // A load starts the animations over (no landing or blend from the state before)
@@ -192,7 +213,7 @@ void PlatformerRender::gui()
     const Entity e = focus();
     if (w.alive(e) && w.has<CharacterMotion>(e))
     {
-        const CharacterMotion& m = w.read<CharacterMotion>(e);
+        const CharacterBody* body = w.tryRead<CharacterBody>(e);
         // Regression (CodeRabbit, S13b): an entity with CharacterMotion but no RunState (made through the world API)
         // asserted here
         const RunState* run = w.has<RunState>(e) ? &w.read<RunState>(e) : nullptr;
@@ -210,8 +231,13 @@ void PlatformerRender::gui()
         const auto& wt                    = animator.weights();
         ImGui::Text("blend weights: idle %.2f, move %.2f, air %.2f (run blend %.2f)", wt.idle, wt.move, wt.air,
                     animator.runBlend());
-        ImGui::Text("speed %.1f m/s, %s", Vec3(m.velocity(0), 0, m.velocity(2)).norm(),
-                    m.grounded ? "grounded" : "in the air");
+        if (body)
+        {
+            static const char* grounds[] = {"on the ground", "on steep ground", "not supported", "in the air"};
+            const Vec3 v                 = body->velocity + body->externalVelocity;
+            ImGui::Text("speed %.1f m/s, %s", Vec3(v(0), 0, v(2)).norm(),
+                        grounds[std::min(int(body->ground), int(GroundState::InAir))]);
+        }
         if (run && run->goalTime >= 0)
             ImGui::Text("goal reached in %.1f s", run->goalTime);
         else if (run)

@@ -6,7 +6,7 @@
 
 #pragma once
 
-#include "games/platformer/Level.h"
+#include "games/common/GameMath.h"
 
 #include <string>
 
@@ -14,6 +14,7 @@ namespace Saiga
 {
 namespace Game
 {
+// What the hero wants this step (the demo runner's and characterControllerSystem's input)
 struct CharacterInput
 {
     // Desired horizontal direction (world xz, length <= 1)
@@ -23,13 +24,16 @@ struct CharacterInput
     bool jumpHeld = false, jumpPressed = false;
 };
 
-// The data file data/platformer/character_parameters.json (reload_data tunes it live)
+// The data file data/platformer/character_parameters.json (reload_data tunes it live). S29a: the hero is Jolt's
+// CharacterVirtual (CharacterBody): radius and height size its capsule (applied at the next restart), stepHeight is
+// its CharacterBody::stepHeight (written by the owner), gravity its gravityFactor; the jump policy (coyote time, the
+// buffer, the variable height) and the accelerations stay the game's
 struct CharacterParameters
 {
     static constexpr const char* name = "CharacterParameters";
-    static constexpr uint32_t version = 1;
+    static constexpr uint32_t version = 2;
 
-    // Axis aligned collision box around the feet position: half width and height
+    // The capsule: radius and total height (its bottom at the feet)
     double radius = 0.35, height = 1.8;
     double gravity = 25, jumpSpeed = 9;
     double runSpeed = 6.5, walkSpeed = 2.5;
@@ -38,6 +42,8 @@ struct CharacterParameters
     double coyoteTime = 0.1, jumpBuffer = 0.12;
     // Turning towards the movement direction (1/s)
     double turnRate = 12;
+    // S29a: the highest step the hero walks up (m)
+    double stepHeight = 0.3;
 
     template <class V>
     void visit(V& v)
@@ -53,23 +59,28 @@ struct CharacterParameters
         v("coyoteTime", coyoteTime);
         v("jumpBuffer", jumpBuffer);
         v("turnRate", turnRate);
+        v("stepHeight", stepHeight);
     }
-    // Checked when the data file is read (load and reload_data): the controller divides by the radius
+    // Checked when the data file is read (load and reload_data): a capsule needs height > 2 radius
     bool validate(std::string& error) const
     {
-        if (!(radius >= 0.01 && height > 0 && gravity >= 0 && jumpSpeed >= 0 && runSpeed >= 0 && walkSpeed >= 0 &&
-              groundAcceleration >= 0 && airAcceleration >= 0 && coyoteTime >= 0 && jumpBuffer >= 0 && turnRate >= 0))
+        if (!(radius >= 0.01 && height > 2 * radius && gravity >= 0 && jumpSpeed >= 0 && runSpeed >= 0 &&
+              walkSpeed >= 0 && groundAcceleration >= 0 && airAcceleration >= 0 && coyoteTime >= 0 && jumpBuffer >= 0 &&
+              turnRate >= 0 && stepHeight >= 0 && stepHeight < height))
         {
-            error = "radius >= 0.01, height > 0, and the speeds, accelerations, times and rates >= 0";
+            error =
+                "radius >= 0.01, height > 2 radius, 0 <= stepHeight < height, and the speeds, accelerations, times and "
+                "rates >= 0";
             return false;
         }
         return true;
     }
 };
 
+// The state the animation reads (the renderer's motion cache of a hero: CharacterMotion and CharacterBody)
 struct CharacterState
 {
-    // Feet position (center of the bottom of the collision box)
+    // Feet position
     Vec3 position = Vec3(0, 0, 0);
     Vec3 velocity = Vec3(0, 0, 0);
     // Facing (see yawRotation)
@@ -79,31 +90,6 @@ struct CharacterState
     // Set in the step that landed: the vertical speed at impact (m/s, positive)
     double landingSpeed = 0;
     bool jumped         = false;
-    // Time left of a buffered jump press
-    double jumpBufferTimer = 0;
-};
-
-/**
- * Kinematic character controller of the platformer tech demo (docs/engine_design.md §18.4): gravity, jump with coyote
- * time and buffering, acceleration on the ground and in the air, collision of an axis aligned box with the level boxes
- * (moved axis by axis in sub steps no longer than half the radius, so thin platforms are not tunnelled through).
- * Transitional: Jolt's CharacterVirtual replaces it in S29.
- */
-class CharacterController
-{
-   public:
-    CharacterParameters params;
-    CharacterState state;
-    const Level* level = nullptr;
-
-    void reset(const Vec3& position, double yaw = 0);
-    void step(const CharacterInput& input, double dt);
-    double horizontalSpeed() const { return Vec3(state.velocity(0), 0, state.velocity(2)).norm(); }
-
-   private:
-    // Moves along one axis and resolves the collisions; returns true if blocked
-    bool moveAxis(int axis, double delta);
-    bool overlaps(const Vec3& p, const LevelBox& b) const;
 };
 
 }  // namespace Game

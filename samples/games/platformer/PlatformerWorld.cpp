@@ -9,15 +9,20 @@
 
 #include "games/platformer/PlatformerWorld.h"
 
+#include "saiga/engine/components/CharacterIntent.h"
+#include "saiga/engine/components/Collider.h"
 #include "saiga/engine/components/PendingTransition.h"
 #include "saiga/engine/components/PlayerInput.h"
 #include "saiga/engine/components/RenderInstance.h"
+#include "saiga/engine/components/RigidBody.h"
 #include "saiga/engine/components/SpaceLink.h"
 #include "saiga/engine/core/Log.h"
 #include "saiga/engine/gameplay/PlayerAction.h"
 #include "saiga/engine/gameplay/Systems.h"
 #include "saiga/engine/net/MessageList.h"
 #include "saiga/engine/net/Replication.h"
+#include "saiga/engine/physics/CollisionAssets.h"
+#include "saiga/engine/physics/PhysicsWorld.h"
 #include "saiga/engine/tools/ScenarioList.h"
 #include "saiga/engine/tools/ScenarioWorld.h"
 
@@ -37,37 +42,25 @@ bool heldBit(uint32_t bits, PlatformerButton b)
     return (bits >> int(b)) & 1u;
 }
 
-CharacterState stateOf(const Transform& t, const CharacterMotion& m)
-{
-    CharacterState s;
-    s.position        = t.position();
-    s.velocity        = m.velocity;
-    s.yaw             = m.yaw;
-    s.grounded        = m.grounded;
-    s.airTime         = m.airTime;
-    s.landingSpeed    = m.landingSpeed;
-    s.jumped          = m.jumped;
-    s.jumpBufferTimer = m.jumpBufferTimer;
-    return s;
-}
-
-// Phase Gameplay, RunOn::Both: the kinematic controller of every character the local peer owns (R-NET-2: the host's
-// own and the demo runner on the host, a client's hero on the client), from its PlayerInput (move in world space, the
-// jump and walk bits)
+// Phase Gameplay, RunOn::Both, after the engine's player_control (it overwrites the intent player_control wrote for a
+// hero): the game's policy for every hero the local peer owns (R-NET-2: the host's own and the demo runner on the host,
+// a client's hero on the client) from its PlayerInput (move in world space, the jump and walk bits) and the previous
+// step's character (CharacterBody, written back by the engine's mover in phase 5): the facing, the commanded horizontal
+// velocity with the ground and air accelerations (CharacterIntent::desiredVelocity), the buffered jump with coyote
+// time (CharacterIntent::jumpSpeed), the variable jump height (CharacterBody::gravityFactor doubled while rising
+// without the jump bit), the landing's impact and the step height of the data model
 void characterControllerSystem(World& w, double dt)
 {
-    const PlatformerContext& context = w.context<PlatformerContext>();
-    w.ownedBy<Transform, CharacterMotion, const PlayerInput>(w.localPeer())
+    const double g = w.worldConfig().physics.gravity.norm();
+    w.ownedBy<Transform, CharacterMotion, const PlayerInput, CharacterIntent, CharacterBody>(w.localPeer())
         .each(
-            [&](Entity, Transform& t, CharacterMotion& m, const PlayerInput& in)
+            [&](Entity, Transform& t, CharacterMotion& m, const PlayerInput& in, CharacterIntent& intent,
+                CharacterBody& body)
             {
-                CharacterController c;
-                c.params = w.data(m.model);
-                c.level  = &context.levelOf(t.space());  // S21: the level of the hero's space
+                const CharacterParameters& p = w.data(m.model);
                 // A teleport of this step (a door's arrival, a restart) sets the facing; the controller steers from
                 // m.yaw. Regression (CodeRabbit, S21): an idle hero kept its old yaw over the arrival rotation
                 if (t.wasTeleported()) m.yaw = headingOf(forwardOf(t.rotation()));
-                c.state = stateOf(t, m);
                 CharacterInput ci;
                 ci.move        = in.move;
                 ci.walk        = heldBit(in.heldButtons, PlatformerButton::Walk);
@@ -75,16 +68,59 @@ void characterControllerSystem(World& w, double dt)
                 ci.jumpPressed = (ci.jumpHeld && !m.jumpWasHeld) || m.jumpRequest;
                 m.jumpWasHeld  = ci.jumpHeld;
                 m.jumpRequest  = false;
-                c.step(ci, dt);
-                t.setPosition(c.state.position);
-                t.setRotation(yawRotation(c.state.yaw));
-                m.velocity        = c.state.velocity;
-                m.yaw             = c.state.yaw;
-                m.grounded        = c.state.grounded;
-                m.airTime         = c.state.airTime;
-                m.landingSpeed    = c.state.landingSpeed;
-                m.jumped          = c.state.jumped;
-                m.jumpBufferTimer = c.state.jumpBufferTimer;
+                m.landingSpeed = 0;
+                m.jumped       = false;
+
+                // On walkable ground and not moving away from it (the step after a jump is in the air)
+                const bool grounded =
+                    body.ground == GroundState::OnGround && body.velocity.y() - body.groundVelocity.y() < 0.5;
+                if (grounded)
+                {
+                    if (m.airTime > 0) m.landingSpeed = m.fallSpeed;
+                    m.airTime   = 0;
+                    m.fallSpeed = 0;
+                }
+                else
+                {
+                    m.airTime += dt;
+                    m.fallSpeed = std::max(0.0, -body.velocity.y());
+                }
+
+                // Horizontal velocity towards the desired one
+                Vec3 move(ci.move(0), 0, ci.move(2));
+                const double amount = std::min(move.norm(), 1.0);
+                const Vec3 dir      = amount > 1e-6 ? Vec3(move.normalized()) : Vec3(0, 0, 0);
+                const Vec3 desired  = dir * (amount * (ci.walk ? p.walkSpeed : p.runSpeed));
+                Vec3 diff           = desired - Vec3(m.velocity(0), 0, m.velocity(2));
+                const double accel  = (grounded ? p.groundAcceleration : p.airAcceleration) * dt;
+                if (diff.norm() > accel) diff = diff.normalized() * accel;
+                m.velocity = Vec3(m.velocity(0) + diff(0), 0, m.velocity(2) + diff(2));
+
+                // Facing
+                if (amount > 0.1) m.yaw += wrapAngle(headingOf(dir) - m.yaw) * smoothFactor(p.turnRate, dt);
+
+                // Jump (buffered, with coyote time): the character's vertical speed is set by the engine's mover
+                m.jumpBufferTimer  = ci.jumpPressed ? p.jumpBuffer : std::max(m.jumpBufferTimer - dt, 0.0);
+                const bool canJump = grounded || m.airTime < p.coyoteTime;
+                double jump        = 0;
+                if (m.jumpBufferTimer > 0 && canJump && body.velocity.y() <= 0.5)
+                {
+                    jump              = p.jumpSpeed;
+                    m.airTime         = p.coyoteTime;
+                    m.jumpBufferTimer = 0;
+                    m.jumped          = true;
+                }
+                intent.desiredVelocity = m.velocity;
+                if (intent.jumpSpeed != jump) intent.jumpSpeed = jump;
+                t.setRotation(yawRotation(m.yaw));
+
+                // Gravity, stronger when the jump key is released while rising (variable jump height); the step height
+                // of the model (a reload_data)
+                const double base   = g > 0 ? p.gravity / g : 0.0;
+                const bool rising   = body.velocity.y() > 0 || jump > 0;
+                const double factor = base * (rising && !ci.jumpHeld ? 2.0 : 1.0);
+                if (body.gravityFactor != factor) body.gravityFactor = factor;
+                if (body.stepHeight != p.stepHeight) body.stepHeight = p.stepHeight;
             });
 }
 
@@ -167,7 +203,7 @@ void runnerInput(World& w, Entity e, int32_t& waypoint)
     const Level& level = context.levelOf(space);
     PlatformerDemo runner;
     runner.next             = 0;
-    const CharacterInput ci = runner.input(characterOf(w, e), level, segment.waypoints);
+    const CharacterInput ci = runner.input(runnerViewOf(w, e), level, segment.waypoints);
     waypoint += int32_t(runner.next);
     PlayerInput& in = input;
     in.move         = ci.move;
@@ -219,16 +255,23 @@ void platformerDemoPilotSystem(World& w, double)
     }
 }
 
-// The owner part of a restart: the controller state (the model stays); a jump key held through the restart does not
-// jump, only a fresh press does; the demo pilot starts at the first waypoint again. Regression (PR review, S21): a
-// host-owned hero with DemoPilot kept the pilot's waypoint -1 after its restart and stood at the start
+// The owner part of a restart: the controller state (the model stays) and the character's velocities (S29a: a
+// teleport keeps them, C10); a jump key held through the restart does not jump, only a fresh press does; the demo pilot
+// starts at the first waypoint again. Regression (PR review, S21): a host-owned hero with DemoPilot kept the pilot's
+// waypoint -1 after its restart and stood at the start
 void resetMotion(World& w, Entity e)
 {
     CharacterMotion& m = w.get<CharacterMotion>(e);
     const auto model   = m.model;
     m                  = CharacterMotion();
     m.model            = model;
-    m.jumpWasHeld      = w.has<PlayerInput>(e) && heldBit(w.read<PlayerInput>(e).heldButtons, PlatformerButton::Jump);
+    if (CharacterBody* body = w.tryGet<CharacterBody>(e))
+    {
+        body->velocity         = Vec3::Zero();
+        body->externalVelocity = Vec3::Zero();
+    }
+    if (CharacterIntent* intent = w.tryGet<CharacterIntent>(e)) intent->jumpSpeed = 0;
+    m.jumpWasHeld = w.has<PlayerInput>(e) && heldBit(w.read<PlayerInput>(e).heldButtons, PlatformerButton::Jump);
     if (w.has<DemoPilot>(e)) w.get<DemoPilot>(e).waypoint = 0;
 }
 
@@ -249,13 +292,43 @@ Vec3 startOf(const Level& level, int slot)
 }
 }  // namespace
 
-CharacterController characterOf(const World& w, Entity e)
+RunnerView runnerViewOf(const World& w, Entity e)
 {
-    CharacterController c;
-    c.params = w.data(w.read<CharacterMotion>(e).model);
-    c.level  = &w.context<PlatformerContext>().levelOf(w.read<Transform>(e).space());
-    c.state  = stateOf(w.read<Transform>(e), w.read<CharacterMotion>(e));
-    return c;
+    RunnerView v;
+    v.position             = w.read<Transform>(e).position();
+    const CharacterBody* b = w.tryRead<CharacterBody>(e);
+    v.grounded             = b && b->ground == GroundState::OnGround;
+    return v;
+}
+
+void addHeroCharacter(World& w, Entity e)
+{
+    const CharacterParameters& p = w.data(w.read<CharacterMotion>(e).model);
+    Collider capsule             = characterCapsule(p.radius, p.height);
+    if (!w.has<Collider>(e))
+        w.add<Collider>(e, capsule);
+    else if (w.read<Collider>(e).halfExtents != capsule.halfExtents || w.read<Collider>(e).offset != capsule.offset)
+    {
+        // A reload_data of the size: remove + add (a Collider is immutable while the character exists)
+        w.remove<Collider>(e);
+        w.add<Collider>(e, capsule);
+    }
+    if (!w.has<RigidBody>(e))
+    {
+        RigidBody rb;
+        rb.type = MotionType::Kinematic;
+        rb.mass = 70;
+        w.add<RigidBody>(e, rb);
+    }
+    if (!w.has<CharacterBody>(e))
+    {
+        CharacterBody b;
+        b.stepHeight            = p.stepHeight;
+        b.stickDown             = 0.3;
+        b.collideWithCharacters = true;
+        w.add<CharacterBody>(e, b);
+    }
+    if (!w.has<CharacterIntent>(e)) w.add<CharacterIntent>(e);
 }
 
 void HeroBase::onSpawn()
@@ -265,6 +338,8 @@ void HeroBase::onSpawn()
     if (!has<PlayerInput>()) add<PlayerInput>();
     // Tracked by the extract, not drawn (interpolatedPose; the body parts are the renderer's cosmetic instances)
     if (!has<RenderInstance>()) add<RenderInstance>();
+    // S29a: the character (the capsule of the data model; a restart applies a changed size)
+    addHeroCharacter(world(), entity());
     restart();
 }
 
@@ -285,6 +360,8 @@ void HeroBase::restart()
         w.send(owner, RestartRun{w.replication().netIdOf(entity())});
     else
         resetMotion(w, entity());
+    // S29a: a changed capsule size of the data model (reload_data) applies now (the host's Collider)
+    addHeroCharacter(w, entity());
     // A door transition requested before the restart is cancelled. Regression (CodeRabbit, S21): it moved the hero
     // back into the cellar in the next step
     if (w.has<PendingTransition>(entity())) w.remove<PendingTransition>(entity());
@@ -309,7 +386,7 @@ void HeroBase::update(double dt)
     if (run.goalTime < 0 && transform().space() == 0)
     {
         PlatformerDemo probe;
-        if (probe.reachedGoal(characterOf(world(), entity()), level)) run.goalTime = run.runTime;
+        if (probe.reachedGoal(runnerViewOf(world(), entity()), level)) run.goalTime = run.runTime;
     }
     // The demo restarts after the goal (a co-op client's hero run by the demo runner: its owner's pilot queues the
     // restart action, platformerDemoPilotSystem; local review: the host restarted it also when the player had taken
@@ -443,20 +520,37 @@ WorldSetup platformerWorldSetup(std::shared_ptr<const PlatformerContext> context
         r.registerComponent<RunState>(Replicate::Host);
         registerDrivingComponents(r);
     };
-    // S21: RunState version 2 adds the route (the outdoor one before)
-    s.migrations = [](MigrationList& m) { m.add<RunState>(1, [](FieldMap& f) { f.set("route", 0); }); };
-    // S21: the outdoor level (the flat default template) and the enclosed cellar (its site origin (640, 0, 640))
+    // S21: RunState version 2 adds the route (the outdoor one before); S29a: CharacterMotion version 2 drops grounded
+    // (CharacterBody::ground)
+    s.migrations = [](MigrationList& m)
+    {
+        m.add<RunState>(1, [](FieldMap& f) { f.set("route", 0); });
+        m.add<CharacterMotion>(1, [](FieldMap& f) { f.remove("grounded"); });
+    };
+    // S21: the outdoor level (the flat default template) and the enclosed cellar (its site origin (640, 0, 640)); S29a:
+    // the outdoor level hangs over a void (no floor plane: a fall between the platforms reaches the kill height), the
+    // cellar keeps its plane (its floor box's top is at y = 0)
+    SpaceTemplate outdoor   = SpaceTemplate();
+    outdoor.floorPlane      = false;
     SpaceTemplate cellar    = SpaceTemplate::enclosed("cellar", CellarDoors::kCellarChunks);
     cellar.background       = Vec3(0.012, 0.010, 0.009);
-    s.config.spaceTemplates = {SpaceTemplate(), cellar};
-    s.systems               = [](SystemList& l)
+    s.config.spaceTemplates = {outdoor, cellar};
+    // S29a: each level as a setup static of its space (the level boxes and ramps: Level::collision)
+    s.collisionAssets = [](CollisionAssetList& l, const World&)
+    {
+        l.add("platformer/level0", Level::demoLevel().collision());
+        l.add("platformer/level1", Level::cellarLevel().collision());
+        l.addStatic(0, "platformer/level0", Vec3::Zero(), Quat::Identity());
+        l.addStatic(1, "platformer/level1", Vec3::Zero(), Quat::Identity());
+    };
+    s.systems = [](SystemList& l)
     {
         // The pilot runs on the hero's owner: a client's (--coop --demo), or a host-owned hero with DemoPilot (the
         // single-world scenario variants)
         l.add(Phase::Behaviour, "platformerDemoPilot", platformerDemoPilotSystem, RunOn::Both);
         // S26c: declared; platformerInteract (emits, reads doors of every space) and space_link stay exclusive
         l.add(Phase::Gameplay, "characterController", characterControllerSystem, RunOn::Both,
-              SystemAccess().view<Transform, CharacterMotion, const PlayerInput>());
+              SystemAccess().view<Transform, CharacterMotion, const PlayerInput, CharacterIntent, CharacterBody>());
         // S21: the doors (the game's interact rule, then the engine's entrance system; one step apart, §12.4)
         l.add(Phase::Gameplay, "platformerInteract", platformerInteractSystem, RunOn::Host);
         l.add(Phase::Gameplay, "space_link", spaceLinkSystem, RunOn::Host);
@@ -531,6 +625,8 @@ void platformerScenarios(ScenarioList& list)
                          "reaches the goal");
                  const double t = w.world().read<RunState>(hero).goalTime;
                  w.check(std::abs(t - 7.25) < 0.1, "in 7.25 s: " + std::to_string(t));
+                 w.check(w.world().physics().hasCharacter(hero), "a character (S29a)");
+                 SAIGA_LOG("platformer", "demo_reaches_goal: goal %.3f s", t);
              });
     // S16b: a hero of the default peer (a client's in the host + client variants); the jump is decided inside edit from
     // the owner's own Transform (not the host's extrapolated pose) and the held bit written there
@@ -553,11 +649,109 @@ void platformerScenarios(ScenarioList& list)
                                 in.heldButtons  = p.z() < -5.2 ? (1u << int(PlatformerButton::Jump)) : 0u;
                             });
                      const Vec3 p = w.world().read<Transform>(hero).position();
-                     return w.world().read<CharacterMotion>(hero).grounded && std::abs(p.y() - 0.8) < 0.01 &&
-                            p.z() < -8;
+                     return (w.world().read<CharacterBody>(hero).ground == GroundState::OnGround) &&
+                            std::abs(p.y() - 0.8) < 0.01 && p.z() < -8;
                  };
                  w.check(w.stepUntil(onPlatform, 60 * 3), "lands on the platform");
                  w.check(w.world().read<RunState>(hero).goalTime < 0, "not at the goal");
+             });
+    // S29a: a hero of the default peer walks up the staircase of the start island (four 0.2 m steps, the character's
+    // step height 0.3 m) onto its landing; never on steep ground on the way
+    list.add("climbs_the_stairs",
+             [](ScenarioWorld& w)
+             {
+                 const Entity hero = w.spawnPlayer<PlatformerHero>(Vec3::Zero(), w.defaultPeer());
+                 // Before its spawn was sent: a plain teleport also for a client's hero; facing +x
+                 w.world().ownerTeleport(hero, Vec3(0.8, 0, -3.5), yawRotation(-0.5 * kPi));
+                 int steep  = 0;
+                 auto climb = [&]()
+                 {
+                     w.edit(hero,
+                            [](World& owner, Entity e)
+                            {
+                                const Vec3 p    = owner.read<Transform>(e).position();
+                                PlayerInput& in = owner.get<PlayerInput>(e);
+                                // Walking (2.5 m/s), stopped on the landing (3.1 .. 5)
+                                in.move        = p.x() < 3.6 ? Vec3(1, 0, 0) : Vec3::Zero();
+                                in.heldButtons = 1u << int(PlatformerButton::Walk);
+                            });
+                     const CharacterBody& b = w.world().read<CharacterBody>(hero);
+                     if (b.ground == GroundState::OnSteepGround) steep++;
+                     const Vec3 p = w.world().read<Transform>(hero).position();
+                     return b.ground == GroundState::OnGround && p.x() > 3.5 && std::abs(p.y() - 0.8) < 0.03;
+                 };
+                 w.check(w.stepUntil(climb, 60 * 3), "on the landing of the staircase");
+                 w.step(30);
+                 const Vec3 p = w.world().read<Transform>(hero).position();
+                 w.check(std::abs(p.y() - 0.8) < 0.03 && p.x() > 3.1 && p.x() < 5,
+                         "stays on the landing (" + std::to_string(p.x()) + ", " + std::to_string(p.y()) + ")");
+                 w.check(steep == 0, std::to_string(steep) + " steps on steep ground");
+             });
+    // S29a (user decision 7): heroes block and push each other: the default peer's hero walks into an idle second hero
+    // (the host's) and pushes it at least 1 m. Before S29b's proxies the push is the host's (the client's hero passes
+    // the host's hero on the client; on the host its body moves with the owner's pose and pushes the idle hero)
+    list.add("heroes_push_each_other",
+             [](ScenarioWorld& w)
+             {
+                 const Entity pusher = w.spawnPlayer<PlatformerHero>(Vec3::Zero(), w.defaultPeer());
+                 const Entity idle   = w.spawnPlayer<PlatformerHero>(Vec3::Zero(), uint8_t(0));
+                 w.world().ownerTeleport(pusher, Vec3(0, 0, 4.5), yawRotation(0));
+                 w.world().ownerTeleport(idle, Vec3(0, 0, 2.0), yawRotation(0));
+                 w.step(10);
+                 const Vec3 start = w.world().read<Transform>(idle).position();
+                 auto walk        = [&](bool on)
+                 {
+                     w.edit(pusher,
+                            [on](World& owner, Entity e)
+                            {
+                                PlayerInput& in = owner.get<PlayerInput>(e);
+                                in.move         = on ? Vec3(0, 0, -1) : Vec3::Zero();
+                                in.heldButtons  = on ? (1u << int(PlatformerButton::Walk)) : 0u;
+                            });
+                 };
+                 // Walking (2.5 m/s) for 3.3 s: in the single-world variants both are characters of the host, which
+                 // block each other and push by the contact's velocity in turns (about 0.6 m/s); in the network
+                 // variants the host's body of the client's hero moves with the owner's pose and shoves the idle hero
+                 // ahead of it (on the island: its edge is at z = -6)
+                 walk(true);
+                 w.step(200);
+                 walk(false);
+                 w.step(30);
+                 const Vec3 end = w.world().read<Transform>(idle).position();
+                 w.check(start.z() - end.z() > 1.0, "pushed " + std::to_string(start.z() - end.z()) + " m");
+                 SAIGA_LOG("platformer", "heroes_push_each_other: pushed %.2f m", start.z() - end.z());
+                 w.check(std::abs(end.y()) < 0.03, "still on the island (y " + std::to_string(end.y()) + ")");
+                 w.check(w.world().read<RunState>(idle).goalTime < 0, "not at the goal");
+             });
+    // S29a (Risk 7): --coop --demo's start: the host's demo runner and the default peer's hero with the demo pilot
+    // (slot 1, beside the start) run the outdoor route at once; now that heroes block and push each other neither falls
+    // (no restart) and both reach the goal
+    list.add("coop_runners_reach_the_goal",
+             [](ScenarioWorld& w)
+             {
+                 const Entity runner = w.spawn<DemoRunner>(Vec3::Zero());
+                 RunState run;
+                 run.slot          = 1;
+                 const Entity hero = w.spawnPlayer<PlatformerHero>(Vec3::Zero(), w.defaultPeer(), run);
+                 w.world().add<DemoPilot>(hero);
+                 double tr = -1, th = -1;
+                 int restarts   = 0;
+                 double lastRun = 0;
+                 w.stepUntil(
+                     [&]
+                     {
+                         const RunState& a = w.world().read<RunState>(runner);
+                         if (a.runTime < lastRun) restarts++;
+                         lastRun = a.runTime;
+                         if (tr < 0 && a.goalTime >= 0) tr = a.goalTime;
+                         if (th < 0 && w.world().read<RunState>(hero).goalTime >= 0)
+                             th = w.world().read<RunState>(hero).goalTime;
+                         return tr >= 0 && th >= 0;
+                     },
+                     60 * 30);
+                 SAIGA_LOG("platformer", "coop: runner %.2f s, hero %.2f s, runner restarts %d", tr, th, restarts);
+                 w.check(tr >= 0 && th >= 0, "both reach the goal");
+                 w.check(restarts == 0, "the runner never fell");
              });
     // Regression: the jump key held through a restart (here: falling below the level) jumped right after it. S16b: a
     // client's hero; the fall is an owner-side teleport (edit), the restart RestartRun + ownerTeleport from the host;
@@ -578,7 +772,7 @@ void platformerScenarios(ScenarioList& list)
                  w.check(w.stepUntil(
                              [&]
                              {
-                                 return w.world().read<CharacterMotion>(hero).grounded &&
+                                 return (w.world().read<CharacterBody>(hero).ground == GroundState::OnGround) &&
                                         w.world().read<Transform>(hero).position().y() < 0.01;
                              },
                              120),

@@ -10,6 +10,7 @@
 
 #include "saiga/engine/world/SpaceTemplate.h"
 
+#include <cmath>
 #include <limits>
 
 namespace Saiga
@@ -22,6 +23,19 @@ void Level::addPlatform(const Vec3& top, double hx, double hz, const Vec3& color
         {Vec3(top(0) - hx, top(1) - thickness, top(2) - hz), Vec3(top(0) + hx, top(1), top(2) + hz), color});
 }
 
+std::vector<Vec3> LevelRamp::corners() const
+{
+    std::vector<Vec3> c;
+    for (double side : {-1.0, 1.0})
+    {
+        const double z = base(2) + side * halfWidth;
+        c.push_back(Vec3(base(0), base(1), z));
+        c.push_back(Vec3(base(0) + length, base(1), z));
+        c.push_back(Vec3(base(0) + length, base(1) + height, z));
+    }
+    return c;
+}
+
 double Level::supportHeight(double x, double z, double maxY) const
 {
     double best = -std::numeric_limits<double>::infinity();
@@ -30,7 +44,40 @@ double Level::supportHeight(double x, double z, double maxY) const
         if (x < b.min(0) || x > b.max(0) || z < b.min(2) || z > b.max(2)) continue;
         if (b.max(1) <= maxY) best = std::max(best, b.max(1));
     }
+    for (auto& r : ramps)
+    {
+        if (x < r.base(0) || x > r.base(0) + r.length || std::abs(z - r.base(2)) > r.halfWidth) continue;
+        const double y = r.base(1) + r.height * (x - r.base(0)) / r.length;
+        if (y <= maxY) best = std::max(best, y);
+    }
     return best;
+}
+
+Engine::CollisionMeshData Level::collision() const
+{
+    auto units = [](double m) { return int32_t(std::lround(m * 1024)); };
+    Engine::CollisionMeshData data;
+    for (const LevelBox& b : boxes)
+    {
+        Engine::CollisionPart p;
+        p.kind = Engine::CollisionPart::Kind::Box;
+        for (int i = 0; i < 3; ++i)
+        {
+            // Integer bounds, then centre and half extents (an odd size keeps half a unit on the centre's side)
+            const int32_t lo = units(b.min(i)), hi = units(b.max(i));
+            p.centre[size_t(i)]  = (lo + hi) / 2;
+            p.extents[size_t(i)] = (hi - lo) / 2;
+        }
+        data.parts.push_back(p);
+    }
+    for (const LevelRamp& r : ramps)
+    {
+        Engine::CollisionPart p;
+        p.kind = Engine::CollisionPart::Kind::ConvexHull;
+        for (const Vec3& c : r.corners()) p.vertices.push_back({units(c(0)), units(c(1)), units(c(2))});
+        data.parts.push_back(p);
+    }
+    return data;
 }
 
 Level Level::demoLevel()
@@ -41,6 +88,18 @@ Level Level::demoLevel()
     l.boxes.push_back({Vec3(-6, -2, -6), Vec3(6, 0, 6), grass});
     l.boxes.push_back({Vec3(-5, 0, -1), Vec3(-4, 1.6, 3), stone});
     l.boxes.push_back({Vec3(2.5, 0, 1.5), Vec3(4.5, 0.4, 3.5), stone});
+    // S29a: a staircase of four 0.2 m steps rising along +x with a landing, and a 30-degree ramp, right of the start
+    // (off the demo route along x = 0)
+    for (int i = 0; i < 4; ++i)
+        l.boxes.push_back({Vec3(1.5 + 0.4 * i, 0, -4.5), Vec3(1.9 + 0.4 * i, 0.2 * (i + 1), -2.5), stone});
+    l.boxes.push_back({Vec3(3.1, 0, -4.5), Vec3(5, 0.8, -2.5), stone});
+    LevelRamp ramp;
+    ramp.base      = Vec3(1.5, 0, -0.2);
+    ramp.length    = 3;
+    ramp.height    = 3 * std::tan(30 * kPi / 180);
+    ramp.halfWidth = 0.8;
+    ramp.color     = wood;
+    l.ramps.push_back(ramp);
 
     // A climb of platforms (gaps of 1.5 - 2.3 m, rises of up to 0.8 m: the jump reaches about 1.6 m and 4 m)
     l.addPlatform(Vec3(0, 0.8, -9.5), 1.5, 1.5, stone);

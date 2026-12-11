@@ -12,11 +12,9 @@ namespace Saiga
 {
 namespace Game
 {
-CharacterInput PlatformerDemo::input(const CharacterController& c, const Level& level,
-                                     const std::vector<Vec3>& waypoints)
+CharacterInput PlatformerDemo::input(const RunnerView& s, const Level& level, const std::vector<Vec3>& waypoints)
 {
     CharacterInput in;
-    const auto& s = c.state;
     if (next >= waypoints.size()) return in;
 
     Vec3 target = waypoints[next];
@@ -47,10 +45,10 @@ CharacterInput PlatformerDemo::input(const CharacterController& c, const Level& 
     return in;
 }
 
-bool PlatformerDemo::reachedGoal(const CharacterController& c, const Level& level) const
+bool PlatformerDemo::reachedGoal(const RunnerView& c, const Level& level) const
 {
-    const auto& p = c.state.position;
-    return c.state.grounded && std::abs(p(1) - level.goal(1)) < 0.05 &&
+    const auto& p = c.position;
+    return c.grounded && std::abs(p(1) - level.goal(1)) < 0.05 &&
            Vec3(p(0) - level.goal(0), 0, p(2) - level.goal(2)).norm() < 2.0;
 }
 

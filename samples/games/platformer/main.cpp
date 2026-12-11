@@ -6,7 +6,8 @@
 
 /**
  * Platformer tech demo (samples/games/platformer, docs/engine_design.md §18.4) on the engine app: one level and an
- * enclosed cellar behind a door (S21), a procedurally animated character. --demo: the character runs through the level
+ * enclosed cellar behind a door (S21), a procedurally animated character on the engine's CharacterVirtual (S29a: the
+ * level is collision geometry; a staircase and a ramp beside the start; co-op heroes block and push each other). --demo: the character runs through the level
  * by itself; --demo --cellar: through the cellar first (the screenshot shows the cellar). --scenarios: the game's
  * scenarios. --coop [delay]: co-op over loopback in one process (S16b): the client's hero next to the host's demo
  * runner (with --demo the client's hero is run by the demo runner on the client too).
@@ -28,6 +29,7 @@ using namespace Saiga::Game;
 
 // --demo --cellar (S21): the pre-simulation that puts the capture of frame 60 in the middle of the hero's stay in the
 // cellar (entry + stay / 2 - 60; the entry step and the stay are logged by the two cellar scenarios)
+// (S29a: re-recorded on CharacterVirtual, unchanged)
 constexpr int kSoloCellarSteps = 108;  // entry 33, stay 270 (Plain)
 constexpr int kCoopCellarSteps = 142;  // entry 67, stay 270 (HostClientDelay, the client's hero)
 
