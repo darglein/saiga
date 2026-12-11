@@ -1182,3 +1182,18 @@ pushed ahead of the other two.
   and the push (`pushesRejected` is not a pure "bad client" signal); the plan's +0.5 m/s bound of `Push.OnLightBody` is
   +1 m/s (measured 3.94 m/s at 3 m/s, the box tips); `box_hits_client_character` drops the box on the head instead of
   throwing it (a thrown light box was stopped by the character's own push before touching it).
+
+### Local review round 2 (S29b)
+
+- The proxy range was measured to the body's origin: a large body whose origin lay beyond `clientPhysicsRadius` got no
+  proxy while a client's character stood on it. It is measured to the body's bounds (`Proxy.RangeToTheBodysBounds`).
+- A downward normal at a point beside the character (above its centre) still lifted a box: an upward push must touch
+  the character's top (the new case of `Push.Validated`).
+- The host applied the last `moveVelocity` of a client character forever when its owner left (or a save was loaded
+  without that client): only while the owner is connected. A stalled but connected client is not detected (S32).
+- `Proxy.ProxiesAreNotCentres` guards round 1's narrowing (a proxied body in a chunk beyond the character's prefetch
+  radius).
+- Not changed: a client-owned character puts no weight on dynamic bodies it stands on (Jolt's `mass · g · dt` on the
+  ground body happens only for host-owned characters; the host sees a kinematic body); documented as a limitation.
+  Within the 500 m/s bound a client still controls its own character's velocity and with it the push speed (movement
+  is owner-authoritative, §13.3; server-side movement validation is S32's).

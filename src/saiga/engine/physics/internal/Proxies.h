@@ -39,7 +39,7 @@ struct ProxyEntry
     Quat lastRot = Quat::Identity();
     Vec3 lastLin = Vec3::Zero(), lastAng = Vec3::Zero();
     uint8_t counter = 0;
-    double radius   = 1;  // a bounding radius of the collider around the entity (the client's collision sets)
+    double radius   = 1;  // a bounding radius of the collider around the entity
     bool visited    = false;
 };
 

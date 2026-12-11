@@ -186,9 +186,12 @@ void PhysicsWorld::Impl::updateProxies()
             buffer              = nullptr;
         }
         if (!position.allFinite()) continue;
-        double nearest = 1e300;
+        // The distance to the body's bounds, not its origin (review: a large deck whose origin lay beyond the radius
+        // got no proxy while a client's character stood on its near end, and the character fell through it)
+        const double bodyRadius = colliderRadius(reg.read<Collider>(e), w.collisionAssets());
+        double nearest          = 1e300;
         for (const Centre& c : centres)
-            if (c.space == sp) nearest = std::min(nearest, (c.position - position).norm());
+            if (c.space == sp) nearest = std::min(nearest, (c.position - position).norm() - bodyRadius);
         const double radius = sp < w.spaceCount() ? w.spaceTemplate(sp).clientPhysicsRadius : 0.0;
         auto it             = proxies.find(e.index);
         if (it != proxies.end() &&

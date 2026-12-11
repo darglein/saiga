@@ -27,6 +27,7 @@
 #include "saiga/engine/physics/internal/PhysicsWorldImpl.h"
 #include "saiga/engine/world/World.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <vector>
@@ -607,8 +608,12 @@ void PhysicsWorld::Impl::characterBodyVelocities(double dt)
         if (!s) continue;
         // The owner's bytes, validated at use (review: a moveVelocity of 1e300 aborted the host in Jolt's assert)
         const CharacterBody* c = reg.tryRead<CharacterBody>(b.entity);
+        // Only while its owner is connected (review: a save loaded without that client, or a client that left, kept the
+        // last owner velocity on the body forever)
+        const std::vector<uint8_t>& peers = w.connectedPeers();
+        const bool connected              = std::find(peers.begin(), peers.end(), w.ownerOf(b.entity)) != peers.end();
         std::string error;
-        const Vec3 v = c && validCharacterBody(*c, error) ? c->moveVelocity : Vec3::Zero();
+        const Vec3 v = connected && c && validCharacterBody(*c, error) ? c->moveVelocity : Vec3::Zero();
         if (v == Vec3::Zero()) continue;
         // One step ahead along the horizontal part: a resting character that touches it at contact distance 0 is not
         // pushed by the velocity alone (Jolt solves the floor first and stops at the velocity reversal), a penetrating

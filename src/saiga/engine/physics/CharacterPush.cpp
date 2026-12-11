@@ -50,6 +50,8 @@ constexpr double kPointSlack = 0.1, kPushReach = 2, kVelocitySlack = 1;
 // The host's cap of a pushing character's strength (N): maxStrength is the owner's bytes (review: a client set 1e6 and
 // launched a 20 kg box at Jolt's maximum speed)
 constexpr double kMaxPushStrength = 1000;
+// An upward push (normal.y below -kUpwardNormal) needs the contact within kTopSlack of the character's top
+constexpr double kUpwardNormal = 0.7, kTopSlack = 0.3;
 }  // namespace
 
 void PhysicsWorld::Impl::sendPushes(Entity character, const JPH::CharacterVirtual& v, const Vec3& velocity)
@@ -154,6 +156,11 @@ void PhysicsWorld::queuePush(uint8_t peer, const PushImpulseMessage& m)
     // it or up from below (review: any unit normal passed, so a client could pull or lift bodies)
     const Vec3 centre = ct.position() + ct.rotation() * reg.read<Collider>(c).offset;
     if (!(m.normal.dot(centre - point) > 0)) return reject("a normal that does not point to the character", false);
+    // A push up (a normal pointing down to the character) comes from a character below the body: the contact lies at
+    // the character's top (review: a downward normal at a point beside the character, above its centre, lifted a box)
+    const double charRadius = colliderRadius(reg.read<Collider>(c), w.collisionAssets());
+    if (m.normal.y() < -kUpwardNormal * len && point.y() < centre.y() + charRadius - kTopSlack)
+        return reject("an upward push from beside the body", false);
     // Valid; a body that is not dynamic on the host (static, kinematic, frozen, held: the client cannot tell) is
     // ignored
     if (be == d.bodies.end() || be->second.entity != b || be->second.effectiveType() != MotionType::Dynamic)

@@ -1485,7 +1485,8 @@ entities with `CharacterBody` (the physics mover of §11 moves them) and takes t
 writes. The physics mover's velocity rule (C5 of the S29 plan): after `UpdateGroundVelocity`, `base = groundVelocity`
 when on ground and not moving away from it (`velocity.y - ground.y < 0.1`), else `(0, velocity.y, 0)`; a jump sets
 `base.y = (onGround ? ground.y : 0) + jumpSpeed`; `v = base + gravity · gravityFactor · dt + desiredVelocity.xz +
-externalVelocity` (S29b: written back as `CharacterBody::moveVelocity`); acceleration, air control and the jump policy are the game's (what it puts into the intent).
+externalVelocity` (S29b: written back without the step's gravity as `CharacterBody::moveVelocity`, so a standing
+character's is zero; zero while frozen or held); acceleration, air control and the jump policy are the game's (what it puts into the intent).
 
 ### 9.4 Classes decide, systems execute
 
@@ -2678,10 +2679,14 @@ inline Collider characterCapsule(double radius, double height);   // upright cap
   root that never moved has no sample: its `Transform`; a snap: zero. A character's proxy uses `moveVelocity` (above).
   Clients never update Jolt: moved proxies and inner bodies count in the broad-phase churn (`OptimizeBroadPhase` at
   64; `ProxyStep`: 0.03 ms per client step with 100 moving proxies, 0.28 ms with 1000, release). Rays and overlaps on a
-  client find proxies. The client's collision sets are centred on its players, its characters and its proxies (not on
-  every replicated body). The host's body of a client-owned character stays at the owner's last pose (no
+  client find proxies. The client's collision sets are centred on its players and its characters (not on proxies,
+  which are kinematic and never touch world colliders, nor on every replicated body); a proxy is created when the
+  body's bounds (not its origin) come within `clientPhysicsRadius` of them. The host applies a client character's
+  `moveVelocity` only while its owner is connected. The host's body of a client-owned character stays at the owner's last pose (no
   extrapolation, §13.4: an extrapolated pose ran into the bodies that blocked the character on its owner and shoved
   them). Proxy lag: a client collides with remote bodies' interpolated past (100 ms).
+- **Weight**: a host-owned character puts `mass · g · dt` on the dynamic body it stands on (Jolt); a client-owned one
+  does not (the host sees a kinematic body), so a seesaw tilts under the host's characters only [S29b limitation].
 - **Pushing** [exists: S29b, C14]: the client does not know a body's mass (`RigidBody` is not replicated), so after the
   mover it sends, per character and proxy of a host-owned non-character body, the deepest contact (ties: the smaller
   sub-shape) as `PushImpulse {NetId character, body; Vec3 localPoint, normal, characterVelocity}` (owner -> host,
@@ -2691,11 +2696,13 @@ inline Collider characterCapsule(double radius, double height);   // upright cap
   owns the character (an alive root with `CharacterBody`), the body is an alive host-owned root in its space without
   `CharacterBody`, the normal is a unit vector (renormalized), the velocity is within 2x the host's copy of
   `moveVelocity` + 1 m/s, the point within the body's bounding radius + 0.1 m and, in the body's present frame, within
-  the character's bounds + 2 m of the host's copy of its pose, and the copy's `CharacterBody` is valid; a body that is
+  the character's bounds + 2 m of the host's copy of its pose, the normal points towards the character's centre (no
+  pulling) and an upward push (normal.y < -0.7) touches the character's top (no lifting from beside), and the copy's
+  `CharacterBody` is valid (finite settings, velocities at most 500 m/s); a body that is
   not dynamic on the host is ignored (`pushesIgnored`). The newest push per (peer, character, body) and host step is
   applied before the next update in that order with Jolt's rule against the present body (`HandleContact` without the
-  penetration term): `0.9 ×` the relative speed along the normal at the point, the impulse clamped to `maxStrength ·
-  dt`, the downward part removed (`pushesApplied`). One clamped impulse per host step is weaker than Jolt's own pushes
+  penetration term): `0.9 ×` the relative speed along the normal at the point, the impulse clamped to `min(maxStrength,
+  1000 N) · dt` (the host's cap on the owner's bytes), the downward part removed (`pushesApplied`). One clamped impulse per host step is weaker than Jolt's own pushes
   of a host character (per contact solve): the platformer's hero has `maxStrength` 300 N for its 20 kg crates. Whether
   a game enables it is policy (`WorldConfig::clientPush`, default true; the host's value reaches clients in
   `JoinAccept` / `Resync`, so a client never uses its own); with it off the host drops every push and clients send

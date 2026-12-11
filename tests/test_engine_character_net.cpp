@@ -319,8 +319,9 @@ TEST(Proxy, PeekHasNoSideEffects)
     EXPECT_FALSE(empty.peek(1, s, p, q));
 }
 
-// The client's collision sets are centred on its players, characters and proxies: no colliders around a replicated body
-// beyond its physics radius
+// The client's collision sets are centred on its players and characters: no colliders around a replicated body beyond
+// its physics radius, and (regression, review) none around a proxied body either: proxies are kinematic and never touch
+// world colliders, but a client near many remote bodies built colliders around each of them
 TEST(Proxy, ClientCentresNarrowed)
 {
     WorldSetup s = characterSetup();
@@ -342,6 +343,41 @@ TEST(Proxy, ClientCentresNarrowed)
     EXPECT_TRUE(p.client().physics().colliderBuilt(p.client().chunkAt(0, 1000, 1000)));
     EXPECT_FALSE(p.client().physics().colliderBuilt(p.client().chunkAt(0, 3000, 3000)));
     EXPECT_FALSE(p.client().physics().hasProxy(cf));
+}
+
+// Regression (review): proxies were collision-set centres on clients. A proxied body 290 m away (a physics radius of
+// 300 m) in chunk 5 (from 1280 m), beyond the character's prefetch radius (192 m): a proxy, no colliders there
+TEST(Proxy, ProxiesAreNotCentres)
+{
+    WorldSetup s = characterSetup();
+    s.config.spaceTemplates.clear();
+    s.config.spaceTemplates.push_back(testSpaceTemplate(16, 2, flatHook));
+    s.config.spaceTemplates[0].clientPhysicsRadius = 300;
+    s.generators                                   = registerTestHookGenerators;
+    s.collisionAssets                              = nullptr;
+    Pair p(s);
+    const Entity c    = clientCharacter(p.host(), Vec3(1000, 0.1, 1000));
+    const Entity near = spawnBox(p.host(), Vec3(1290, 0.5, 1000), Vec3(0.5, 0.5, 0.5), MotionType::Kinematic);
+    const Entity cn   = p.arrive(near);
+    p.arrive(c);
+    p.peers.step(10);
+    EXPECT_TRUE(p.client().physics().hasProxy(cn));
+    EXPECT_TRUE(p.client().physics().colliderBuilt(p.client().chunkAt(0, 1000, 1000)));
+    EXPECT_FALSE(p.client().physics().colliderBuilt(p.client().chunkAt(0, 1290, 1000)));
+}
+
+// Regression (review): the proxy range was measured to the body's origin, so a 60 m deck whose origin lay beyond the
+// physics radius got no proxy while the client's character stood on its near end (it fell through on the client)
+TEST(Proxy, RangeToTheBodysBounds)
+{
+    Pair p(netSetup(20));
+    const Entity deck = spawnBox(p.host(), Vec3(128, -0.5, 100), Vec3(30, 0.5, 2), MotionType::Kinematic);
+    const Entity c    = clientCharacter(p.host(), Vec3(100, 0, 100));
+    const Entity cd   = p.arrive(deck);
+    const Entity cc   = p.arrive(c);
+    p.peers.step(10);
+    EXPECT_TRUE(p.client().physics().hasProxy(cd));
+    EXPECT_NEAR(pos(p.client(), cc).y(), 0, 0.05);
 }
 
 // ---- pushes (C14)
@@ -415,6 +451,8 @@ TEST(Push, Validated)
     // Regression (review): any unit normal passed, so a client could pull a body towards its character or lift it
     expectRejected("normal away from the character", c, box, face, -towards, slow);
     expectRejected("normal from below", c, box, Vec3(-0.4, -0.5, 0), Vec3(0, -1, 0), Vec3(0, 0.5, 0));
+    // Regression (review): a downward normal at the top of a box beside the character (above its centre) lifted the box
+    expectRejected("upward push from beside", c, box, Vec3(-0.4, 0.5, 0), Vec3(0, -1, 0), Vec3(0, 0.5, 0));
     // The owner's CharacterBody with a NaN maxStrength reaches the host's copy (owner state)
     p.client().get<CharacterBody>(cc).maxStrength = nan;
     p.peers.step(3);
