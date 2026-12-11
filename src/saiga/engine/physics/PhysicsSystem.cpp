@@ -70,6 +70,8 @@ void PhysicsWorld::step(double dt)
         m.retryIncomplete();
         m.createMarked();
         m.updateCollisionSets();
+        // S29b (C13): the client's proxies on the interpolation timeline
+        if (!host) m.updateProxies();
         if (host)
         {
             m.syncBodies(dt);

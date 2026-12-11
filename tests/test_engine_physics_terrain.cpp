@@ -289,12 +289,19 @@ TEST(PhysicsTerrain, RepeatedEditsDoNotDriftAt8Bits)
 TEST(PhysicsTerrain, ClientMessagePatches)
 {
     using namespace WorldNetTest;
-    // Without streaming: the client centres its collision set on the replicated box
+    // Without streaming: the client centres its collision set on its own player (S29b C13: no longer on every
+    // replicated body)
     {
         WorldSetup s = hookSetup(periodic4096Hook);
         NetPeers net(s, 1);
         ASSERT_TRUE(net.stepUntil([&] { return net.allJoined(); }));
-        const Entity box = spawnBox(*net.host, Vec3(2048, net.host->terrainHeight(0, 2048, 2048) + 0.5, 2048));
+        const Entity own = net.host->createIn(0);
+        net.host->get<Transform>(own).teleport(Vec3(2050, net.host->terrainHeight(0, 2050, 2048), 2048),
+                                               Quat::Identity());
+        Player owner;
+        owner.peer = 1;
+        net.host->add<Player>(own, owner);
+        net.host->setOwner(own, 1);
         net.step(3);
         World& client = net.client();
         ASSERT_TRUE(client.physics().colliderBuilt(client.chunkAt(0, 2048, 2048)));
@@ -304,7 +311,6 @@ TEST(PhysicsTerrain, ClientMessagePatches)
         EXPECT_GT(client.physics().stats().patches, patches);
         EXPECT_LE(worstError(client, 2052, 2052, 6, 0.7), quantizationBound(60));
         EXPECT_LT(client.terrainHeight(0, 2052, 2052), net.host->terrainHeight(0, 2052, 2052) + 1e-9);
-        (void)box;
     }
     // Streaming: the colliders are a residency part of the client's own player's chunks
     {

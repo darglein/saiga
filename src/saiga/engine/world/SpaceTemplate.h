@@ -73,6 +73,10 @@ struct SpaceTemplate
     // S29a (§11, C12): a terrain-less space gets the static collision plane at y = 0 (its terrainHeight); false: none
     // (a level over a void, e.g. the platformer's outdoor space). Part of the collision hash (host and clients agree)
     bool floorPlane = true;
+    // S29b (§11, C13): a client creates kinematic proxies of the replicated bodies (roots with Collider + RigidBody) it
+    // does not own within this distance of its own players and characters in the same space (removed beyond it + 16 m);
+    // scenario worlds lower it to at most 128 m. Finite, > 0
+    double clientPhysicsRadius = 384;
 
     // An enclosed space of sizeChunks x sizeChunks chunks (chunk range [0, sizeChunks)^2; 4: 1 km): no terrain, no sea
     static SpaceTemplate enclosed(std::string name, int32_t sizeChunks = 4)
@@ -102,7 +106,8 @@ struct SpaceTemplate
 // generation pipeline); an open-world template has spacing 1 or 2, a multiple of 16 chunks in 16..512 and a seaLevel
 // within kTerrainHeightLimit. S24: every streaming radius and margin finite, fullRadius and simulationRadius positive,
 // the margins not negative; with streaming also simulationRadius <= fullRadius and residencyRadius 0 or in
-// [simulationRadius, fullRadius]; S27a: farLevels 0 in an enclosed space, else in 0..min(9, ceil(log2(sizeChunks)))
+// [simulationRadius, fullRadius]; S29b: clientPhysicsRadius finite and positive; S27a: farLevels 0 in an enclosed
+// space, else in 0..min(9, ceil(log2(sizeChunks)))
 inline void validateSpaceTemplates(const std::vector<SpaceTemplate>& templates, bool streaming = false)
 {
     if (templates.size() > 65535)
@@ -128,6 +133,8 @@ inline void validateSpaceTemplates(const std::vector<SpaceTemplate>& templates, 
             if (!std::isfinite(r.second)) SAIGA_EXIT_ERROR(what + r.first + " must be finite");
         if (!(t.fullRadius > 0)) SAIGA_EXIT_ERROR(what + "fullRadius must be positive");
         if (!(t.simulationRadius > 0)) SAIGA_EXIT_ERROR(what + "simulationRadius must be positive");
+        if (!std::isfinite(t.clientPhysicsRadius) || !(t.clientPhysicsRadius > 0))
+            SAIGA_EXIT_ERROR(what + "clientPhysicsRadius must be finite and positive");
         // The order of the radii only matters where they are used (a world without streaming keeps S23b's templates
         // valid, e.g. a fullRadius below the default simulationRadius)
         if (streaming && t.simulationRadius > t.fullRadius)

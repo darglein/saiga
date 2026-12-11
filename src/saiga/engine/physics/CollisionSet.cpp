@@ -5,11 +5,11 @@
  */
 
 // The collision sets of worlds without streaming (S28 P12): per space the chunks around the centre bodies (host: roots
-// with a non-static RigidBody and, S29a, its characters; client: replicated roots with a Collider (incl. its own
-// characters) and the own players) have their colliders:
+// with a non-static RigidBody and, S29a, its characters; client, S29b: its own players and characters and its proxies)
+// have their colliders:
 // within PhysicsConfig::requiredMargin of a centre's bounds built synchronously at the start of phase 5 (ChunkId
 // order), within prefetchRadius on the streaming pool (inline in synchronous mode), dropped beyond prefetchRadius +
-// 64 m of every centre. Reads Transform, Collider, Parent, Player.
+// 64 m of every centre. Reads Transform, Collider, Player.
 
 #include "saiga/engine/physics/internal/JoltIncludes.h"
 #ifndef JPH_DOUBLE_PRECISION
@@ -17,7 +17,6 @@
 #endif
 
 #include "saiga/engine/components/Collider.h"
-#include "saiga/engine/components/Parent.h"
 #include "saiga/engine/components/Player.h"
 #include "saiga/engine/core/StreamingPool.h"
 #include "saiga/engine/physics/CollisionAssets.h"
@@ -129,14 +128,8 @@ void PhysicsWorld::Impl::updateCollisionSets()
     }
     else
     {
-        // Clients (no bodies in S28): the replicated roots with a Collider and the own players
-        const_cast<Registry&>(reg).view<const Collider>().each(
-            [&](Entity e, const Collider& c)
-            {
-                if (reg.has<Parent>(e)) return;
-                const Transform& t = reg.read<Transform>(e);
-                addCentre(t.space(), t.position(), colliderRadius(c, w.collisionAssets()));
-            });
+        // Clients (S29b C13, S28 P12's narrowing): the own players, the own characters and the proxies, so a client
+        // builds colliders only within its physics radius
         const_cast<Registry&>(reg).view<const Player>().each(
             [&](Entity e, const Player& p)
             {
@@ -145,6 +138,12 @@ void PhysicsWorld::Impl::updateCollisionSets()
                 const Transform& t = reg.read<Transform>(root);
                 addCentre(t.space(), t.position(), 1);
             });
+        for (const auto& [index, c] : characters)
+        {
+            const Transform& t = reg.read<Transform>(c.entity);
+            addCentre(t.space(), t.position(), c.radius);
+        }
+        for (const auto& [index, p] : proxies) addCentre(p.space, p.lastPos, p.radius);
     }
     if (centres.empty() && setChunks.empty()) return;
     // Completed prefetches first

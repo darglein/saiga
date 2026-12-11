@@ -1,0 +1,339 @@
+/**
+ * Copyright (c) 2021 Darius Rückert
+ * Licensed under the MIT License.
+ * See LICENSE file for more information.
+ */
+
+// Characters over the network (docs/engine_design.md §11 "Clients" and "Pushing"; S29b): the client's proxies of the
+// replicated bodies around its players and characters (C13), PushImpulse (C14) and ownerImpulse on client-owned
+// characters through OwnerCommand kImpulse (C15). A host and a client over loopback on the character setup.
+
+#include "saiga/engine/components/Parent.h"
+#include "saiga/engine/components/RenderPose.h"
+#include "saiga/engine/net/EngineMessages.h"
+#include "saiga/engine/net/InterpolationSystem.h"
+#include "saiga/engine/net/LoopbackTransport.h"
+#include "saiga/engine/net/Replication.h"
+#include "saiga/engine/physics/PhysicsWorld.h"
+#include "saiga/engine/world/World.h"
+
+#include "gtest/gtest.h"
+
+#include <cmath>
+#include <functional>
+#include <memory>
+#include <vector>
+
+#include "character_test_setup.h"
+#include "terrain_test_hooks.h"
+#include "world_net_test_setup.h"
+
+using namespace Saiga;
+using namespace Saiga::Engine;
+using namespace PhysicsTest;
+using namespace CharacterTest;
+using namespace TerrainTestHooks;
+
+namespace
+{
+const Vec3& pos(const World& w, Entity e)
+{
+    return w.read<Transform>(e).position();
+}
+
+// The character setup with the client physics radius of every template
+WorldSetup netSetup(double clientPhysicsRadius = 50, int spaces = 1)
+{
+    WorldSetup s = characterSetup(spaces);
+    for (SpaceTemplate& t : s.config.spaceTemplates) t.clientPhysicsRadius = clientPhysicsRadius;
+    return s;
+}
+
+// A host + client pair, the client joined
+struct Pair
+{
+    WorldNetTest::NetPeers peers;
+    explicit Pair(const WorldSetup& setup = netSetup()) : peers(setup)
+    {
+        peers.stepUntil([&]() { return peers.allJoined(); }, 200);
+    }
+    World& host() { return *peers.host; }
+    World& client() { return peers.client(1); }
+    Entity onClient(Entity hostEntity)
+    {
+        const NetId id = host().replication().netIdOf(hostEntity);
+        return client().replication().entityOfNetId(id);
+    }
+    // Steps until the entity exists on the client
+    Entity arrive(Entity hostEntity)
+    {
+        EXPECT_TRUE(peers.stepUntil([&]() { return onClient(hostEntity).valid(); }));
+        return onClient(hostEntity);
+    }
+};
+
+// A client-owned character player of peer 1 (spawned on the host)
+Entity clientCharacter(World& host, const Vec3& p, const CharacterBody& b = CharacterBody{}, SpaceId space = 0)
+{
+    const Entity e = host.createIn(space);
+    host.get<Transform>(e).teleport(p, Quat::Identity());
+    Player player;
+    player.peer = 1;
+    host.add<Player>(e, player);
+    host.add<PlayerInput>(e);
+    host.setOwner(e, 1);
+    makeCharacter(host, e, b);
+    return e;
+}
+}  // namespace
+
+// ---- proxies (C13)
+
+// A proxy is created inside clientPhysicsRadius of the client's player, kept within the 16 m hysteresis, removed beyond
+TEST(Proxy, WithinRadius)
+{
+    Pair p;
+    const Entity c   = clientCharacter(p.host(), Vec3(100, 0, 100));
+    const Entity box = spawnBox(p.host(), Vec3(140, 0.5, 100), Vec3(0.5, 0.5, 0.5), MotionType::Kinematic);
+    const Entity cb  = p.arrive(box);
+    p.arrive(c);
+    p.peers.step(12);
+    EXPECT_TRUE(p.client().physics().hasProxy(cb));
+    EXPECT_FALSE(p.client().physics().hasProxy(p.onClient(c)));  // its own character: a CharacterVirtual
+    EXPECT_FALSE(p.host().physics().hasProxy(box));              // the host simulates its bodies
+    EXPECT_EQ(p.client().physics().stats().proxies, 1u);
+    // 60 m: beyond the radius, within the hysteresis
+    p.host().get<Transform>(box).setPosition(Vec3(160, 0.5, 100));
+    p.peers.step(12);
+    EXPECT_TRUE(p.client().physics().hasProxy(cb));
+    // 70 m: removed
+    p.host().get<Transform>(box).setPosition(Vec3(170, 0.5, 100));
+    p.peers.step(12);
+    EXPECT_FALSE(p.client().physics().hasProxy(cb));
+    // 55 m: not created again (beyond the radius)
+    p.host().get<Transform>(box).setPosition(Vec3(155, 0.5, 100));
+    p.peers.step(12);
+    EXPECT_FALSE(p.client().physics().hasProxy(cb));
+    p.host().get<Transform>(box).setPosition(Vec3(145, 0.5, 100));
+    p.peers.step(12);
+    EXPECT_TRUE(p.client().physics().hasProxy(cb));
+    // The client's rays find it (the proxy carries the entity)
+    RayHit hit;
+    ASSERT_TRUE(p.client().physics().raycast(0, Vec3(145, 3, 100), Vec3(145, -1, 100), hit));
+    EXPECT_EQ(hit.kind, HitKind::Body);
+    EXPECT_EQ(hit.entity, cb);
+}
+
+// The proxy's pose is the entity's RenderPose of the same step; its velocity the forward difference of two peeks; a
+// snap (a host teleport) gives zero velocity
+TEST(Proxy, OnRenderPoseTimeline)
+{
+    Pair p;
+    p.arrive(clientCharacter(p.host(), Vec3(100, 0, 100)));
+    const Entity box = spawnBox(p.host(), Vec3(110, 0.5, 100), Vec3(0.5, 0.5, 0.5), MotionType::Kinematic);
+    const Entity cb  = p.arrive(box);
+    int compared = 0, moving = 0, snaps = 0;
+    Vec3 previous = Vec3::Zero();
+    for (int i = 0; i < 60; ++i)
+    {
+        if (i == 40)
+            p.host().get<Transform>(box).teleport(Vec3(110, 0.5, 120), Quat::Identity());
+        else
+            p.host().get<Transform>(box).setPosition(pos(p.host(), box) + Vec3(0.05, 0, 0));
+        p.peers.step();
+        Vec3 position, linear, angular;
+        Quat rotation;
+        if (!p.client().physics().proxyPose(cb, position, rotation, linear, angular)) continue;
+        const RenderPose* rp = p.client().tryRead<RenderPose>(cb);
+        ASSERT_TRUE(rp);
+        EXPECT_NEAR((rp->position - position).norm(), 0, 1e-5) << i;
+        compared++;
+        if (compared > 1 && (position - previous).norm() > 5)
+        {
+            snaps++;
+            EXPECT_EQ(linear, Vec3::Zero()) << i;
+        }
+        else if (i > 20 && i < 40)
+        {
+            EXPECT_NEAR(linear.x(), 3, 0.01) << i;
+            moving++;
+        }
+        EXPECT_LT(linear.norm(), 10) << i;
+        EXPECT_NEAR(angular.norm(), 0, 1e-9);
+        previous = position;
+    }
+    EXPECT_GT(compared, 40);
+    EXPECT_GT(moving, 10);
+    EXPECT_EQ(snaps, 1);
+}
+
+// A root that never moved has no interpolation sample: its proxy is at its Transform, at rest
+TEST(Proxy, OfStillBody)
+{
+    Pair p;
+    p.arrive(clientCharacter(p.host(), Vec3(100, 0, 100)));
+    const Entity box = spawnBox(p.host(), Vec3(105, 1, 100), Vec3(0.5, 1, 0.5), MotionType::Static);
+    const Entity cb  = p.arrive(box);
+    p.peers.step(10);
+    Vec3 position, linear, angular;
+    Quat rotation;
+    ASSERT_TRUE(p.client().physics().proxyPose(cb, position, rotation, linear, angular));
+    EXPECT_NEAR((position - Vec3(105, 1, 100)).norm(), 0, 1e-9);
+    EXPECT_EQ(linear, Vec3::Zero());
+    EXPECT_EQ(angular, Vec3::Zero());
+}
+
+// The remote entity changes space: the proxy goes; it comes back in the new space once the client's character is there
+TEST(Proxy, FollowsSpaceChange)
+{
+    Pair p(netSetup(50, 2));
+    const Entity c   = clientCharacter(p.host(), Vec3(100, 0, 100));
+    const Entity box = spawnBox(p.host(), Vec3(104, 0.5, 100), Vec3(0.5, 0.5, 0.5), MotionType::Kinematic);
+    const Entity cb  = p.arrive(box);
+    p.arrive(c);
+    p.peers.step(10);
+    ASSERT_TRUE(p.client().physics().hasProxy(cb));
+    p.host().moveToSpace(box, 1, Vec3(20, 0.5, 20), Quat::Identity());
+    p.peers.step(15);
+    EXPECT_FALSE(p.client().physics().hasProxy(cb));
+    p.host().moveToSpace(c, 1, Vec3(24, 0, 20), Quat::Identity());
+    p.peers.step(15);
+    EXPECT_EQ(p.client().read<Transform>(p.onClient(c)).space(), 1);
+    EXPECT_TRUE(p.client().physics().hasProxy(cb));
+    RayHit hit;
+    ASSERT_TRUE(p.client().physics().raycast(1, Vec3(20, 3, 20), Vec3(20, -1, 20), hit));
+    EXPECT_EQ(hit.entity, cb);
+    EXPECT_FALSE(p.client().physics().raycast(0, Vec3(104, 3, 100), Vec3(104, 0.6, 100), hit));
+}
+
+// A host Collider change (remove + add, S28's rule) reaches the owning client's character and the client's proxies
+TEST(Proxy, ColliderChangeReachesClient)
+{
+    Pair p;
+    const Entity c   = clientCharacter(p.host(), Vec3(100, 0, 100));
+    const Entity box = spawnBox(p.host(), Vec3(106, 0.5, 100), Vec3(0.5, 0.5, 0.5), MotionType::Static);
+    const Entity cb  = p.arrive(box);
+    const Entity cc  = p.arrive(c);
+    p.peers.step(10);
+    RayHit hit;
+    // Before: a ray 0.7 m beside the character's axis and 1.2 m beside the box's centre misses both
+    EXPECT_FALSE(p.client().physics().raycast(0, Vec3(100.7, 1, 98), Vec3(100.7, 1, 102), hit));
+    EXPECT_FALSE(p.client().physics().raycast(0, Vec3(107.2, 3, 100), Vec3(107.2, 0.6, 100), hit));
+    p.host().remove<Collider>(c);
+    p.host().add<Collider>(c, characterCapsule(0.8, kHeight));
+    p.host().remove<Collider>(box);
+    p.host().add<Collider>(box, boxCollider(Vec3(1.5, 0.5, 0.5)));
+    p.peers.step(10);
+    EXPECT_TRUE(p.client().physics().hasCharacter(cc));
+    ASSERT_TRUE(p.client().physics().raycast(0, Vec3(100.7, 1, 98), Vec3(100.7, 1, 102), hit));
+    EXPECT_EQ(hit.entity, cc);
+    ASSERT_TRUE(p.client().physics().raycast(0, Vec3(107.2, 3, 100), Vec3(107.2, 0.6, 100), hit));
+    EXPECT_EQ(hit.entity, cb);
+}
+
+// A host load (Resync): the client's character and proxies go with the replicated entities and are created again
+TEST(Proxy, ClientDropsOnResync)
+{
+    Pair p;
+    const Entity c   = clientCharacter(p.host(), Vec3(100, 0, 100));
+    const Entity box = spawnBox(p.host(), Vec3(104, 0.5, 100), Vec3(0.5, 0.5, 0.5), MotionType::Static);
+    p.arrive(box);
+    p.arrive(c);
+    p.peers.step(10);
+    ASSERT_EQ(p.client().physics().stats().proxies, 1u);
+    ASSERT_EQ(p.client().physics().stats().characters, 1u);
+    const std::vector<uint8_t> blob = p.host().save();
+    ASSERT_TRUE(p.host().tryLoad(blob).ok());
+    Entity hc, hb;
+    p.host().registry().view<const CharacterBody>().each([&](Entity x, const CharacterBody&) { hc = x; });
+    p.host().registry().view<const Collider>().each(
+        [&](Entity x, const Collider&)
+        {
+            if (x != hc) hb = x;
+        });
+    ASSERT_TRUE(hc.valid() && hb.valid());
+    ASSERT_TRUE(p.peers.stepUntil([&]() { return p.onClient(hc).valid() && p.onClient(hb).valid(); }));
+    p.peers.step(10);
+    EXPECT_TRUE(p.client().physics().hasCharacter(p.onClient(hc)));
+    EXPECT_TRUE(p.client().physics().hasProxy(p.onClient(hb)));
+    EXPECT_EQ(p.client().physics().stats().proxies, 1u);
+    EXPECT_EQ(p.client().physics().stats().characters, 1u);
+}
+
+// Sensors are the host's gameplay: no proxy for a Trigger collider (nor for a child body)
+TEST(Proxy, TriggerHasNoProxy)
+{
+    Pair p;
+    p.arrive(clientCharacter(p.host(), Vec3(100, 0, 100)));
+    const Entity trigger                  = spawnBox(p.host(), Vec3(104, 0.5, 100), Vec3(1, 1, 1), MotionType::Static);
+    p.host().get<Collider>(trigger).layer = CollisionLayer::Trigger;
+    const Entity parent = spawnBox(p.host(), Vec3(110, 0.5, 100), Vec3(0.5, 0.5, 0.5), MotionType::Kinematic);
+    const Entity child  = spawnBox(p.host(), Vec3(110, 2, 100), Vec3(0.5, 0.5, 0.5), MotionType::Kinematic);
+    Parent link;
+    link.entity = parent;
+    p.host().add<Parent>(child, link);
+    const Entity ct = p.arrive(trigger);
+    const Entity cc = p.arrive(child);
+    p.peers.step(10);
+    EXPECT_FALSE(p.client().physics().hasProxy(ct));
+    EXPECT_FALSE(p.client().physics().hasProxy(cc));
+    EXPECT_TRUE(p.client().physics().hasProxy(p.onClient(parent)));
+}
+
+// peek is const: peek then sample equals sample alone (no sample dropped, the snap state unchanged)
+TEST(Proxy, PeekHasNoSideEffects)
+{
+    InterpolationBuffer a, b;
+    for (int i = 0; i < 10; ++i)
+    {
+        const uint8_t counter = i < 6 ? 0 : 1;
+        a.push(double(i), 0, Vec3(i, 0, 0), Quat::Identity(), counter);
+        b.push(double(i), 0, Vec3(i, 0, 0), Quat::Identity(), counter);
+    }
+    for (double t : {2.5, 4.0, 6.5, 9.5})
+    {
+        SpaceId s1 = 0, s2 = 0;
+        Vec3 p1, p2, p3;
+        Quat q1, q2, q3;
+        uint8_t counter = 0;
+        ASSERT_TRUE(a.peek(t, s1, p1, q1, &counter));
+        ASSERT_TRUE(a.peek(t + 1, s1, p3, q3));
+        bool snapA = false, snapB = false;
+        ASSERT_TRUE(a.sample(t, s1, p1, q1, snapA));
+        ASSERT_TRUE(b.sample(t, s2, p2, q2, snapB));
+        EXPECT_EQ(p1, p2) << t;
+        EXPECT_EQ(snapA, snapB) << t;
+        EXPECT_EQ(a.size(), b.size()) << t;
+        EXPECT_EQ(counter, t < 6 ? 0 : 1);
+    }
+    InterpolationBuffer empty;
+    SpaceId s;
+    Vec3 p;
+    Quat q;
+    EXPECT_FALSE(empty.peek(1, s, p, q));
+}
+
+// The client's collision sets are centred on its players, characters and proxies: no colliders around a replicated body
+// beyond its physics radius
+TEST(Proxy, ClientCentresNarrowed)
+{
+    WorldSetup s = characterSetup();
+    s.config.spaceTemplates.clear();
+    s.config.spaceTemplates.push_back(testSpaceTemplate(16, 2, flatHook));
+    s.config.spaceTemplates[0].clientPhysicsRadius = 50;
+    s.generators                                   = registerTestHookGenerators;
+    s.collisionAssets                              = nullptr;
+    Pair p(s);
+    const Entity c   = clientCharacter(p.host(), Vec3(1000, 0.1, 1000));
+    const Entity far = spawnBox(p.host(), Vec3(3000, 0.5, 3000), Vec3(0.5, 0.5, 0.5), MotionType::Kinematic);
+    const Entity cf  = p.arrive(far);
+    p.arrive(c);
+    p.peers.step(10);
+    // The host builds both (its bodies and characters are centres)
+    EXPECT_TRUE(p.host().physics().colliderBuilt(p.host().chunkAt(0, 3000, 3000)));
+    EXPECT_TRUE(p.host().physics().colliderBuilt(p.host().chunkAt(0, 1000, 1000)));
+    // The client only around its character
+    EXPECT_TRUE(p.client().physics().colliderBuilt(p.client().chunkAt(0, 1000, 1000)));
+    EXPECT_FALSE(p.client().physics().colliderBuilt(p.client().chunkAt(0, 3000, 3000)));
+    EXPECT_FALSE(p.client().physics().hasProxy(cf));
+}

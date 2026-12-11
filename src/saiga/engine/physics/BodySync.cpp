@@ -151,6 +151,9 @@ void PhysicsWorld::Impl::consumeLog()
                     auto ct = characters.find(r.entity.index);
                     if (ct != characters.end() && ct->second.entity == r.entity) removeCharacter(r.entity.index);
                     characterOverflow.erase(r.entity);
+                    // S29b: a client's proxy too
+                    auto pt = proxies.find(r.entity.index);
+                    if (pt != proxies.end() && pt->second.entity == r.entity) removeProxy(r.entity.index);
                 }
                 else if (c == Parent::id || c == NetOwner::id || c == WheeledVehicle::id || c == CharacterBody::id)
                     markForCreation(r.entity);
@@ -173,12 +176,14 @@ void PhysicsWorld::Impl::createMarked()
         auto it = bodies.find(e.index);
         if (it != bodies.end()) removeBody(e.index);
         if (characters.count(e.index)) removeCharacter(e.index);
+        // S29b: a client's proxy is created again by updateProxies (shape, layer, owner)
+        if (proxies.count(e.index)) removeProxy(e.index);
         characterOverflow.erase(e);
         const Registry& reg = w.registry();
         if (!reg.alive(e) || !reg.has<Collider>(e) || !reg.has<RigidBody>(e)) continue;
         // S29a (C2, C4): a character this peer owns gets its CharacterVirtual (on a client only the presence of
         // RigidBody counts: it is not replicated); the host gives a client-owned character its forced-kinematic body
-        // (layer Character, C6); a client creates no other bodies (S29b's proxies)
+        // (layer Character, C6); a client creates no other bodies (S29b: its proxies are updateProxies')
         if (reg.has<CharacterBody>(e))
         {
             if (w.ownerOf(e) == w.localPeer())

@@ -18,6 +18,7 @@
 
 #pragma once
 
+#include "saiga/core/math/Quaternion.h"
 #include "saiga/core/math/Types.h"
 #include "saiga/engine/ecs/Entity.h"
 #include "saiga/engine/physics/PhysicsTypes.h"
@@ -82,6 +83,10 @@ class SAIGA_ENGINE_API PhysicsWorld
     bool hasBody(Entity e) const;
     // S29a: a CharacterVirtual exists for e on this peer (a character it owns; created in phase 5)
     bool hasCharacter(Entity e) const;
+    // S29b (C13): a client has a proxy body for e (a replicated root it does not own, within clientPhysicsRadius of its
+    // players and characters); its pose and velocities as set in the last phase 5 (false: no proxy)
+    bool hasProxy(Entity e) const;
+    bool proxyPose(Entity e, Vec3& position, Quat& rotation, Vec3& linear, Vec3& angular) const;
     // The body's motion type in Jolt (a frozen or held body is Static); Count: no body
     MotionType bodyMotionType(Entity e) const;
     // The body is active (not sleeping) in Jolt

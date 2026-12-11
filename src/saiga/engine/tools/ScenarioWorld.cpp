@@ -41,6 +41,8 @@ WorldSetup scenarioSetup(WorldSetup s)
         t.simulationRadius = std::min({t.simulationRadius, 128.0, t.fullRadius});
         if (t.residencyRadius != 0) t.residencyRadius = std::min(t.residencyRadius, t.fullRadius);
         t.prefetchMargin = 0;
+        // S29b (C13): client proxies within 128 m of the client's players, like the other radii
+        t.clientPhysicsRadius = std::min(t.clientPhysicsRadius, 128.0);
     }
     // The worlds of a scenario (host, clients, the save/load replacement) share one content cache (§17.2; one per
     // setup: the runner passes its own to every run)

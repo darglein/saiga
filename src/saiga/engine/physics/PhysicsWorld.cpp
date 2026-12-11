@@ -57,6 +57,7 @@ PhysicsWorld::Impl::~Impl()
     for (auto& s : spaces)
         if (s) s->characterList.mCharacters.clear();
     characters.clear();
+    proxies.clear();
     // The bodies before their systems (the systems own the body manager)
     for (auto& s : spaces)
     {
@@ -257,10 +258,11 @@ bool PhysicsWorld::hasCharacter(Entity e) const
 void PhysicsWorld::colliderChanged(Entity e)
 {
     // By the current components and ownership, not by whether the last creation succeeded (CodeRabbit: a valid Collider
-    // that replaced a rejected one was dropped, so the character never came back)
+    // that replaced a rejected one was dropped, so the character never came back); S29b: and a proxy gets the new shape
     const World& w = impl->w;
-    if (hasCharacter(e) || (w.registry().alive(e) && w.has<CharacterBody>(e) && w.has<Collider>(e) &&
-                            w.has<RigidBody>(e) && w.ownerOf(w.rootOf(e)) == w.localPeer()))
+    if (hasCharacter(e) || hasProxy(e) ||
+        (w.registry().alive(e) && w.has<CharacterBody>(e) && w.has<Collider>(e) && w.has<RigidBody>(e) &&
+         w.ownerOf(w.rootOf(e)) == w.localPeer()))
         impl->markForCreation(e);
 }
 
@@ -270,6 +272,9 @@ Entity PhysicsWorld::Impl::entityAt(uint32_t index) const
     if (b != bodies.end()) return b->second.entity;
     auto c = characters.find(index);
     if (c != characters.end()) return c->second.entity;
+    // S29b: a client's proxy names its entity (a character's groundEntity, rays and overlaps)
+    auto p = proxies.find(index);
+    if (p != proxies.end()) return p->second.entity;
     return Entity{};
 }
 

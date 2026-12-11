@@ -32,15 +32,13 @@ void InterpolationBuffer::push(double step, SpaceId space, const Vec3& position,
     while (samples.size() > kMaxSamples) samples.pop_front();
 }
 
-bool InterpolationBuffer::sample(double t, SpaceId& space, Vec3& position, Quat& rotation, bool& snapped)
+void InterpolationBuffer::lookup(double t, SpaceId& space, Vec3& position, Quat& rotation, uint8_t& counter) const
 {
-    snapped = false;
-    if (samples.empty()) return false;
     // The last sample at or before t (the first one if t is earlier: nothing older is known)
     auto next =
         std::upper_bound(samples.begin(), samples.end(), t, [](double x, const Sample& s) { return x < s.step; });
     const Sample& a = next == samples.begin() ? *next : *(next - 1);
-    uint8_t counter = a.counter;
+    counter         = a.counter;
     space           = a.space;
     if (next == samples.end() || next == samples.begin() || next->counter != a.counter || next->space != a.space)
     {
@@ -56,12 +54,29 @@ bool InterpolationBuffer::sample(double t, SpaceId& space, Vec3& position, Quat&
         position        = a.position + (b.position - a.position) * f;
         rotation        = a.rotation.slerp(f, b.rotation);
     }
+}
+
+bool InterpolationBuffer::sample(double t, SpaceId& space, Vec3& position, Quat& rotation, bool& snapped)
+{
+    snapped = false;
+    if (samples.empty()) return false;
+    uint8_t counter = 0;
+    lookup(t, space, position, rotation, counter);
     snapped        = haveSampled && (counter != sampledCounter || space != sampledSpace);
     haveSampled    = true;
     sampledCounter = counter;
     sampledSpace   = space;
     // Older samples than the one in use are not needed any more (one is kept before t)
     while (samples.size() > 2 && samples[1].step <= t) samples.pop_front();
+    return true;
+}
+
+bool InterpolationBuffer::peek(double t, SpaceId& space, Vec3& position, Quat& rotation, uint8_t* counter) const
+{
+    if (samples.empty()) return false;
+    uint8_t c = 0;
+    lookup(t, space, position, rotation, c);
+    if (counter) *counter = c;
     return true;
 }
 

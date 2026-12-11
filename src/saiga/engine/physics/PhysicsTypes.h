@@ -89,6 +89,7 @@ struct PhysicsStats
     uint64_t broadPhaseRebuilds = 0;  // OptimizeBroadPhase of spaces whose Update did not run (collider churn)
     uint32_t characters         = 0;  // S29a: CharacterVirtuals of the characters this peer owns
     uint64_t characterHolds     = 0;  // S29a: character updates skipped on chunks without colliders (C9)
+    uint32_t proxies            = 0;  // S29b: client proxies of replicated bodies (C13)
     double stepMs               = 0;  // the last physics system (wall clock; not state)
 };
 

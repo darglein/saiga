@@ -20,6 +20,7 @@
 #include "saiga/engine/physics/internal/CharacterBodies.h"
 #include "saiga/engine/physics/internal/ColliderCells.h"
 #include "saiga/engine/physics/internal/JoltIncludes.h"
+#include "saiga/engine/physics/internal/Proxies.h"
 #include "saiga/engine/physics/internal/SpaceSystem.h"
 #include "saiga/engine/physics/internal/TerrainCollider.h"
 #include "saiga/engine/physics/internal/VehicleBodies.h"
@@ -259,6 +260,16 @@ struct PhysicsWorld::Impl
     // The mover (characterPhysicsSystem): the owned, simulated characters in entity order
     void stepCharacters(double dt);
     int scopeCharacters = -1, counterCharacters = -1;
+
+    // ---- client proxies (Proxies.cpp, S29b C13)
+    std::map<uint32_t, PhysicsDetail::ProxyEntry> proxies;  // by entity index
+    // Clients: create, remove and place the proxies around the own players and characters (in entity order)
+    void updateProxies();
+    bool createProxy(Entity e, SpaceId space, const Vec3& position, const Quat& rotation);
+    void removeProxy(uint32_t index);
+    // The proxy of e (null: none)
+    const PhysicsDetail::ProxyEntry* proxyOf(Entity e) const;
+    std::vector<Entity> proxyCandidates;
 
     // ---- wheeled vehicles (VehicleBodies.cpp, S28b P19)
     std::map<uint32_t, PhysicsDetail::VehicleEntry> vehicles;  // by entity index
