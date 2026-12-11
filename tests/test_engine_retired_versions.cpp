@@ -160,9 +160,14 @@ const std::vector<uint8_t>& v1Save()
     return blob;
 }
 
-bool converted(World& w, double seconds = 10)
+// The bound of the waits for the conversion's pool jobs: it only ends a hang. complete() runs the jobs on the caller
+// until none is left; a short bound failed with correct code on a loaded CI runner (10 s:
+// Retirement.LoadStoresBasesOnce on Windows)
+constexpr double kWaitSeconds = 120;
+
+bool converted(World& w)
 {
-    return w.storedBaseConversionForUpdate().complete(seconds);
+    return w.storedBaseConversionForUpdate().complete(kWaitSeconds);
 }
 
 // The converting build's world after the conversion of v1Save (its save has BASE)
@@ -432,7 +437,7 @@ TEST(Retirement, ConversionRunsInTheBackground)
     ASSERT_TRUE(status.ok) << status.error;
     EXPECT_EQ(status.value["stored_bases"]["remaining"].number_value(), double(recordedChunks().size()));
     // Budgeted: at most two jobs in flight after each step; stopped in the middle, saved and loaded, it resumes
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(kWaitSeconds);
     while (b.storedBases().count() < 2 && std::chrono::steady_clock::now() < deadline)
     {
         b.step();
@@ -795,7 +800,7 @@ TEST(Retirement, OnDemandConversionForSubscribedChunk)
     const ChunkId c = recordedChunks()[5];
     EXPECT_EQ(p.host().storedBaseConversion().progress().remaining, recordedChunks().size());
     p.client().replication().chunkSync().hold(c);
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(kWaitSeconds);
     while (p.client().replication().chunkSync().state(c) != ClientChunkSync::State::Synced &&
            std::chrono::steady_clock::now() < deadline)
         p.peers->step();

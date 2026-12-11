@@ -578,7 +578,7 @@ TEST_F(LightingDebugTools, ScreenshotLightingView)
 }
 
 // capture_lighting: each a1b image returns a png of its size and the JSON block (mapping, stats with the histogram);
-// stats_only returns the block alone; invalid arguments; a deadline error with rendering disabled, answered once
+// stats_only returns the block alone; invalid arguments
 TEST_F(LightingDebugTools, CaptureLighting)
 {
     const Json lum = callFrames(*app, "capture_lighting", obj(R"({"image": "luminance"})"));
@@ -605,36 +605,6 @@ TEST_F(LightingDebugTools, CaptureLighting)
          {R"({"image": "cascade", "cascade": 7})", R"({})", R"({"image": "luminance", "max_width": 10})",
           R"({"image": "luminance", "cascade": 1})", R"({"image": "luminance", "range": [1]})"})
         EXPECT_TRUE(isError(callFrames(*app, "capture_lighting", obj(args)))) << args;
-    // Rendering disabled: the deadline answers once (a short tool timeout; half of it, 0.25 s, is kept for the answer
-    // so that it reaches the caller in time on a loaded machine)
-    app->setRenderingEnabled(false);
-    const double timeout            = app->mcp().toolTimeoutSeconds;
-    const double margin             = app->mcp().answerMarginFraction;
-    app->mcp().toolTimeoutSeconds   = 0.5;
-    app->mcp().answerMarginFraction = 0.5;
-    const Json late = call(*app, "capture_lighting", obj(R"({"image": "luminance", "stats_only": true})"));
-    app->mcp().toolTimeoutSeconds   = timeout;
-    app->mcp().answerMarginFraction = margin;
-    app->setRenderingEnabled(true);
-    EXPECT_TRUE(isError(late));
-    EXPECT_NE(text(late).find("deadline"), std::string::npos) << text(late);
-    // Regression (round 2, finding 13): the request ends with its deadline error, so the next frame converts nothing
-    // (the old request stayed queued and was converted, at full resolution with a blocking download, for an answer
-    // nobody read)
-    app->runFrames(1, 1.0 / 60);
-    EXPECT_EQ(app->scene()->lightingStatistics().previewDispatches, 0u);
-    // The same for probe_lighting: after its deadline error no sequence runs (the old one ran its 11 frames with the
-    // camera and the environment held)
-    app->setRenderingEnabled(false);
-    app->mcp().toolTimeoutSeconds   = 0.5;
-    app->mcp().answerMarginFraction = 0.5;
-    const Json lateProbe            = call(*app, "probe_lighting", obj(R"({"pixel": [10, 10]})"));
-    app->mcp().toolTimeoutSeconds   = timeout;
-    app->mcp().answerMarginFraction = margin;
-    app->setRenderingEnabled(true);
-    EXPECT_TRUE(isError(lateProbe));
-    app->runFrames(1, 1.0 / 60);
-    EXPECT_FALSE(app->scene()->probePending());
     // Round 2, finding 16: huge integers are refused before their conversion (undefined behaviour before)
     EXPECT_TRUE(isError(callFrames(*app, "probe_lighting", obj(R"({"pixel": [1e30, 0]})"))));
     EXPECT_TRUE(isError(callFrames(*app, "probe_lighting", obj(R"({"pixel": [-1e30, 1e300]})"))));

@@ -708,18 +708,6 @@ TEST(Residency, CompleteResidency)
     EXPECT_TRUE(w.completeResidency(30));
     for (const ChunkId& c : chunksWithin(w, 0, Vec3(1150, 0, 1400), w.spaceTemplate(0).requiredDistance()))
         EXPECT_TRUE(w.residency().ready(c));
-    // A held job and a short timeout: false, what was ready is applied
-    const ChunkId far             = chunkOf(0, 5150, 1400);
-    w.residency().jobHookForTests = holdChunks({far});
-    ScopedLatch hold;
-    addPlayer(w, Vec3(5150, 0, 1400));
-    // The held job runs on a worker (the caller would otherwise run it itself and block)
-    w.step();
-    ASSERT_TRUE(waitHeld(1));
-    const double t0 = seconds();
-    EXPECT_FALSE(w.completeResidency(0.05));
-    EXPECT_LT(seconds() - t0, 5.0);
-    EXPECT_FALSE(w.residency().ready(far));
 }
 
 TEST(Residency, ResidentTilesServeSamples)

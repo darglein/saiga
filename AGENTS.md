@@ -497,11 +497,16 @@ ctest -R test_core_ini --output-on-failure             # one test
     one for the committed file and the small hash-file test. Only tests that do not count generations, cache hits or
     in-flight jobs opt in (their assertions must not depend on what an earlier test generated).
   Rules for new tests:
-  - No fixed sleeps or wall-clock waits where a condition can be polled: loop until the condition, with a deadline
-    only as the bound. MCP deadline tests use a short timeout with a large margin (`McpServer::answerMarginFraction`,
-    `EngineAppSetup::mcpAnswerMarginFraction`; e.g. 0.6 s and 0.5: the tool answers after 0.3 s, 0.3 s before the
-    timeout); keep the absolute margin >= 0.2 s (CI is loaded). A time constant that a test would wait out becomes a
-    setting the test shortens (`EngineAppSetup::statisticsWarmupSeconds`, `ShaderModule::autoReloadInterval`).
+  - No dependence on wall-clock time: whether a test passes must not depend on how fast the machine runs (the CI
+    runners are loaded; such tests flaked and were removed). No assertions on measured durations, frame or step times;
+    no tests of real-time deadlines, timeouts or time budgets (MCP tool timeouts and `answerMarginFraction`, scenario
+    deadlines, the timeouts of `completeView` / `completeResidency`); no sleeps that make something happen. Background
+    work is waited for by polling its condition (no fixed sleeps), with a generous bound (tens of seconds or more) that
+    only ends a hang; where the code has a synchronous mode, the test uses it (`World::setStreamingSynchronous`, jobs
+    run on the caller as in `StoredBaseConversion::complete`). A time constant that a test would wait out becomes a
+    setting the test sets to zero (`ShaderModule::autoReloadInterval`). ImGui input that depends on ImGui's clock
+    (whose headless frames advance by the real time) widens ImGui's limit for the test (`doubleClickAt` in
+    `test_engine_app.cpp` raises `MouseDoubleClickTime`).
   - Rendering on lavapipe costs CPU (its vertex stage is single-threaded, sub-pixel triangles are expensive; a CDLOD
     terrain frame is ~100k triangles, 50 ms): small targets (the fixtures' 64 x 48 / 96 x 64), few frames
     (`RenderScene::statistics()` is the newest frame's: one frame after a change, not three; a terrain tile is
@@ -518,7 +523,8 @@ ctest -R test_core_ini --output-on-failure             # one test
     threads, a RelWithDebInfo build with Makefiles; all binaries: 207 s before the first pass, 89 s after it, now 54 s):
     `test_vulkan_world` 9.5 s (prototype scenes with terrain and trees; S36: their frames shade with the lighting's
     `shadeSurface` and per-vertex light terms, ~1.5x lavapipe's frame cost of S19a's shaders), `test_engine_app` 8.8 s
-    (75 tests; the MCP deadline tests wait ~3 s of real time; S24: the streaming app tests 0.6 s, an app whose complete
+    (78 tests; measured 6.4-6.6 s alone after the removal of the wall-clock tests (the MCP deadline tests had waited
+    ~3 s of real time); S24: the streaming app tests 0.6 s, an app whose complete
     point and arrival generate the residency of a terrain space; measured 8.1-8.3 s alone after S26, 6.9 s before S24; S19d: 8.8 s, +0.2 s for the inspector, camera and freeze tests, the sixth tab's render test at 2 frames per tab), `test_engine_terrain_render` 6 s (goldens at 512 x 512 in
     the S36 golden mode: cascades at 1024, the horizon map, ACES), `test_engine_content` 6 s (the test generator's
     pyramids and the committed hashes), `test_vulkan_scene` 5.5 s, `test_vulkan_terrain` 5 s, the S36 lighting

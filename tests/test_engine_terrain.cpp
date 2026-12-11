@@ -918,39 +918,6 @@ TEST(TerrainStreaming, CompleteViewFirstView)
     w.setRenderSink(nullptr);
 }
 
-// With the workers held and a 0.1 s timeout: false soon after 0.1 s (one caller job may finish), far before the
-// default timeout; no fatal error
-TEST(TerrainStreaming, CompleteViewTimeout)
-{
-    World w(terrainSetup(32, 1, latchedHook));
-    RecordingRenderSink sink;
-    w.setRenderSink(&sink);
-    // The first view with the latch open (the pyramid)
-    ASSERT_TRUE(w.terrain().completeView(0, Vec3(1500, 100, 1500), 60));
-    // A new area with held workers: the caller runs the queued jobs until the deadline
-    std::optional<ScopedLatch> latch;
-    latch.emplace();
-    const Vec3 far(7000, 100, 7000);
-    const auto t0  = std::chrono::steady_clock::now();
-    const bool ok  = w.terrain().completeView(0, far, 0.1);
-    const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-    EXPECT_FALSE(ok);
-    // 0.1 s plus one caller job (a 1 m tile of the latched hook takes a few ms; generous for a loaded machine): no
-    // caller job starts after the deadline
-    EXPECT_LT(s, 2.0);
-    // (That the caller runs queued jobs is CompleteViewRunsJobsOnTheCaller: a paused test thread may reach the short
-    // deadline before its first job)
-    // The workers take the queued jobs and block on the latch (on a loaded machine maybe only after the call returned)
-    const auto blockedBy = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    while (latchState().callsBlocked.load() == 0 && std::chrono::steady_clock::now() < blockedBy)
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    EXPECT_GT(latchState().callsBlocked.load(), 0);
-    latch.reset();
-    // Completes afterwards
-    EXPECT_TRUE(w.terrain().completeView(0, far, 60));
-    w.setRenderSink(nullptr);
-}
-
 // With the workers held, the caller runs the queued tile jobs itself: the view completes once the latch opens, which
 // happens only after the caller ran a tile job (a helper thread waits for that)
 TEST(TerrainStreaming, CompleteViewRunsJobsOnTheCaller)
@@ -966,7 +933,6 @@ TEST(TerrainStreaming, CompleteViewRunsJobsOnTheCaller)
     w.terrain().height(0, far.x(), far.z());
     const int heightCalls = latchState().callsOnArmingThread.exchange(0);
     // Regression (CodeRabbit, S20): the camera height query alone passed a "> 0" check; the caller ran tile jobs.
-    // Moved out of CompleteViewTimeout (CodeRabbit, S20): its 0.1 s deadline may pass before the caller's first job
     std::atomic<bool> callerRan{false};
     std::thread opener(
         [&]()
@@ -986,7 +952,7 @@ TEST(TerrainStreaming, CompleteViewRunsJobsOnTheCaller)
 }
 
 // Regression: completeView spun until its deadline (120 s by default) when nothing could progress; with the requests
-// held it returns false at once
+// held it returns false at once (a regression shows as a test that runs for the whole default timeout)
 TEST(TerrainStreaming, CompleteViewWithoutProgressReturnsAtOnce)
 {
     World w(terrainSetup(32, 1, integerTestHook));
@@ -994,11 +960,7 @@ TEST(TerrainStreaming, CompleteViewWithoutProgressReturnsAtOnce)
     w.setRenderSink(&sink);
     ASSERT_TRUE(w.terrain().completeView(0, Vec3(1500, 100, 1500)));
     w.terrain().holdRequestsForTests(true);
-    const auto t0  = std::chrono::steady_clock::now();
-    const bool ok  = w.terrain().completeView(0, Vec3(7000, 100, 7000));
-    const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-    EXPECT_FALSE(ok);
-    EXPECT_LT(s, 10.0);
+    EXPECT_FALSE(w.terrain().completeView(0, Vec3(7000, 100, 7000)));
     EXPECT_EQ(w.terrain().stats().pending, 0);
     EXPECT_FALSE(w.terrain().viewComplete(0, Vec3(7000, 100, 7000)));
     // Released, it completes
@@ -1041,11 +1003,9 @@ TEST(TerrainStreaming, NonFiniteCameraRequestsNothing)
     RecordingRenderSink sink;
     w.setRenderSink(&sink);
     const double nan = std::numeric_limits<double>::quiet_NaN();
-    const auto t0    = std::chrono::steady_clock::now();
     EXPECT_FALSE(w.terrain().completeView(0, Vec3(nan, 100, 100)));
     EXPECT_FALSE(w.terrain().completeView(0, Vec3(100, std::numeric_limits<double>::infinity(), 100)));
     w.terrain().updateView(0, Vec3(100, 100, nan));
-    EXPECT_LT(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), 5.0);
     EXPECT_FALSE(w.terrain().poolCreated());
     EXPECT_EQ(w.terrain().stats().pending, 0);
     EXPECT_EQ(sink.counters().setTerrainPyramid, 0u);

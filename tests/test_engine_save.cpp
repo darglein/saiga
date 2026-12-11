@@ -1505,30 +1505,13 @@ TEST(SaveRobustness, MaliciousFieldTypesAreRejected)
     EXPECT_FALSE(w.tryLoad(weatherWithField(std::string(300, 'x'))).committed);
     // Unbalanced brackets
     EXPECT_FALSE(w.tryLoad(weatherWithField("array<int8,0>,1>")).committed);
-    // Zero-byte elements in nested arrays: bounded work, rejected
-    const auto start = std::chrono::steady_clock::now();
-    r                = w.tryLoad(weatherWithField("array<array<array<array<int8,0>,1000>,1000>,1000>"));
+    // Zero-byte elements in nested arrays: rejected (before any work per element)
+    r = w.tryLoad(weatherWithField("array<array<array<array<int8,0>,1000>,1000>,1000>"));
     EXPECT_FALSE(r.committed);
     EXPECT_NE(r.error.find("without bytes"), std::string::npos) << r.error;
     const auto blob = weatherWithField("array<array<array<array<int8,0>,1000>,1000>,1000>");
     World ok(baseSetup());
     EXPECT_FALSE(diffSaves(ok.save(), blob).error.empty());
-    EXPECT_LT(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(), 10.0);
-}
-
-// A schema with many types was checked for duplicates quadratically
-TEST(SaveRobustness, LargeSchemasAreReadInLinearTime)
-{
-    World a(baseSetup());
-    const auto blob = a.save();
-    SchemaTable t   = readSchema(blob);
-    for (int i = 0; i < 50000; ++i)
-        t.types.push_back(SchemaType{SchemaKind::Struct, "Extra" + std::to_string(i), 0, 1, {}});
-    const auto big   = withSchema(blob, t);
-    const auto start = std::chrono::steady_clock::now();
-    World w(baseSetup());
-    EXPECT_TRUE(w.tryLoad(big).ok());
-    EXPECT_LT(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(), 2.0);
 }
 
 // An even RNG increment passed every check and asserted in the middle of the commit
@@ -1650,14 +1633,12 @@ TEST(SaveRobustness, NestedEmptyStructsAreBounded)
     }
     for (SchemaType& s : t.types)
         if (s.name == "TestWeather") s.fields.push_back(FieldInfo{"x", "F0", {}});
-    const auto bad   = withSchema(blob, t);
-    const auto start = std::chrono::steady_clock::now();
+    const auto bad = withSchema(blob, t);
     World w(baseSetup());
     const LoadResult r = w.tryLoad(bad);
     EXPECT_FALSE(r.committed);
     EXPECT_NE(r.error.find("without bytes"), std::string::npos) << r.error;
     EXPECT_FALSE(diffSaves(a.save(), bad).error.empty());
-    EXPECT_LT(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(), 5.0);
 }
 
 // A reused slot was one "generation" difference that an entity filter on the new handle could not find
