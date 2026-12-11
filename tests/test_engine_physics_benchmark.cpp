@@ -13,11 +13,14 @@
 //   cost and the cell rebuild of a tombstone;
 // - the step of 10^3 dynamic boxes on a height field;
 // - S29a: the character mover with 10, 100 and 1000 characters (CharacterStep).
+// - S29b: a client with 100 and 1000 moving proxies (ProxyStep: their placement and the broad-phase rebuilds) and the
+//   encoded size of a walking character's CharacterBody.
 
 #include "saiga/core/util/env.h"
 #include "saiga/engine/content/Generator.h"
 #include "saiga/engine/content/GeneratorList.h"
 #include "saiga/engine/content/gen/FlatGenerator.h"
+#include "saiga/engine/net/Replication.h"
 #include "saiga/engine/physics/CollisionAssets.h"
 #include "saiga/engine/physics/PhysicsWorld.h"
 #include "saiga/engine/terrain/TerrainBrush.h"
@@ -34,6 +37,7 @@
 #include "character_test_setup.h"
 #include "physics_test_setup.h"
 #include "terrain_test_hooks.h"
+#include "world_net_test_setup.h"
 
 using namespace Saiga;
 using namespace Saiga::Engine;
@@ -292,5 +296,79 @@ TEST(PhysicsBenchmark, CharacterStep)
         measure(false);
         EXPECT_EQ(w.physics().stats().overflows, 0u);
         EXPECT_EQ(w.physics().stats().characters, uint32_t(n));
+    }
+}
+
+// S29b (C13): a client whose character stands among n host bodies that move every step: the client's physics step
+// (the proxies placed on the interpolation timeline, the churn rebuilds of its broad phase) per step
+TEST(PhysicsBenchmark, ProxyStep)
+{
+    std::vector<int> counts = {100};
+    if (fullBenchmark()) counts.push_back(1000);
+    for (int n : counts)
+    {
+        WorldSetup s    = characterSetup();
+        s.workerThreads = fullBenchmark() ? 4 : 2;
+        s.profiling     = true;
+        WorldNetTest::NetPeers peers(s);
+        ASSERT_TRUE(peers.stepUntil([&]() { return peers.allJoined(); }, 200));
+        World& host    = *peers.host;
+        World& client  = peers.client(1);
+        const Entity c = host.createIn(0);
+        host.get<Transform>(c).teleport(Vec3(100, 0, 100), Quat::Identity());
+        Player player;
+        player.peer = 1;
+        host.add<Player>(c, player);
+        host.add<PlayerInput>(c);
+        host.setOwner(c, 1);
+        makeCharacter(host, c);
+        std::vector<Entity> bodies;
+        const int side = int(std::ceil(std::sqrt(double(n))));
+        for (int i = 0; i < n; ++i)
+            bodies.push_back(spawnBox(host, Vec3(110 + (i % side) * 2.0, 0.5, 80 + (i / side) * 2.0),
+                                      Vec3(0.4, 0.4, 0.4), MotionType::Kinematic));
+        auto move = [&](int k)
+        {
+            for (size_t i = 0; i < bodies.size(); ++i)
+            {
+                const double a = 0.05 * k + 0.3 * double(i);
+                const Vec3 p0(110 + (i % side) * 2.0, 0.5, 80 + (i / side) * 2.0);
+                host.get<Transform>(bodies[i]).setPosition(p0 + Vec3(0.5 * std::cos(a), 0, 0.5 * std::sin(a)));
+            }
+        };
+        for (int k = 0; k < 20; ++k)
+        {
+            move(k);
+            peers.step();
+        }
+        const int steps          = fullBenchmark() ? 300 : 30;
+        const uint64_t rebuilds0 = client.physics().stats().broadPhaseRebuilds;
+        double clientMs = 0, clientSync = 0;
+        client.profiler().reset();
+        for (int k = 0; k < steps; ++k)
+        {
+            move(20 + k);
+            peers.step();
+            clientMs += client.physics().stats().stepMs;
+        }
+        clientSync = client.profiler().scopeStats(client.profiler().scope("physics/sync")).p50;
+        std::printf(
+            "  %4d proxies: client physics step %.3f ms mean (sync incl. the proxies %.3f ms median), %.2f "
+            "broad-phase rebuilds per step\n",
+            int(client.physics().stats().proxies), clientMs / steps, clientSync,
+            double(client.physics().stats().broadPhaseRebuilds - rebuilds0) / steps);
+        EXPECT_EQ(client.physics().stats().proxies, uint32_t(n));
+        EXPECT_EQ(client.physics().stats().overflows, 0u);
+        // The encoded CharacterBody of the client's walking character (its owner state carries it every step it
+        // changes)
+        const Entity cc = client.replication().entityOfNetId(host.replication().netIdOf(c));
+        ASSERT_TRUE(cc.valid());
+        client.get<PlayerInput>(cc).move = Vec3(0.3, 0, 0);
+        peers.step(5);
+        std::vector<uint8_t> bytes, transform;
+        client.replication().encodeComponent(cc, CharacterBody::id, bytes);
+        client.replication().encodeComponent(cc, Transform::id, transform);
+        std::printf("  a walking character's CharacterBody: %zu bytes encoded (Transform %zu bytes)\n", bytes.size(),
+                    transform.size());
     }
 }
