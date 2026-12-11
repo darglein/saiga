@@ -1125,7 +1125,8 @@ static void ImGui_ImplGlfw_ShowWindow(ImGuiViewport* viewport)
 static void ImGui_ImplGlfw_UpdateWindow(ImGuiViewport* viewport)
 {
     HWND hwnd = (HWND)viewport->PlatformHandleRaw;
-    HWND owner = viewport->ParentViewport ? (HWND)viewport->ParentViewport->PlatformHandleRaw : nullptr;
+    ImGuiViewport* parent = ImGui::FindViewportByID(viewport->ParentViewportId);
+    HWND owner = parent ? (HWND)parent->PlatformHandleRaw : nullptr;
     if ((HWND)::GetWindowLongPtr(hwnd, GWLP_HWNDPARENT) != owner)
         ::SetWindowLongPtr(hwnd, GWLP_HWNDPARENT, (LONG_PTR)owner);
 }
