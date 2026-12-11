@@ -18,6 +18,7 @@
 
 #pragma once
 
+#include "saiga/core/math/Quaternion.h"
 #include "saiga/core/math/Types.h"
 #include "saiga/engine/ecs/Entity.h"
 #include "saiga/engine/physics/PhysicsTypes.h"
@@ -33,6 +34,7 @@ namespace Engine
 {
 class World;
 struct SampleRect;
+struct PushImpulseMessage;
 
 // What the physics code was built with (tests cannot include Jolt, S28 P4)
 struct PhysicsBuildInfo
@@ -82,6 +84,10 @@ class SAIGA_ENGINE_API PhysicsWorld
     bool hasBody(Entity e) const;
     // S29a: a CharacterVirtual exists for e on this peer (a character it owns; created in phase 5)
     bool hasCharacter(Entity e) const;
+    // S29b (C13): a client has a proxy body for e (a replicated root it does not own, within clientPhysicsRadius of its
+    // players and characters); its pose and velocities as set in the last phase 5 (false: no proxy)
+    bool hasProxy(Entity e) const;
+    bool proxyPose(Entity e, Vec3& position, Quat& rotation, Vec3& linear, Vec3& angular) const;
     // The body's motion type in Jolt (a frozen or held body is Static); Count: no body
     MotionType bodyMotionType(Entity e) const;
     // The body is active (not sleeping) in Jolt
@@ -98,6 +104,13 @@ class SAIGA_ENGINE_API PhysicsWorld
     void step(double dt);
     // S29a: the character mover (characterPhysicsSystem, phase 5 after step, exclusive, both roles)
     void stepCharacters(double dt);
+    // S29b (C14), the PushImpulse handler (host, phase 1): validated (rejected and counted: not the sender's character,
+    // not a host-owned non-character body in its space, non-finite values, not a unit normal, a velocity or a point
+    // beyond the bounds), then queued (the newest per peer, character and body); applied before the next update
+    void queuePush(uint8_t peer, const PushImpulseMessage& m);
+    // The pushes received in a World::stepNetworkOnly pass are dropped (no physics consumes them; CodeRabbit: they were
+    // applied at a much later step, after the character had moved away)
+    void dropQueuedPushes();
     // S29a (C4): a client received an in-place Collider change of e (no structural record): its character is recreated
     void colliderChanged(Entity e);
     // World::setWorkerThreads (between steps): Jolt's job system follows the world's worker count (P5)

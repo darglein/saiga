@@ -18,7 +18,8 @@
 //                collisionHash over the client's own slot tables) and the static collision hash (u64, collisionHash
 //                without slots: setup statics and terrain colliders)
 //   JoinReject   host -> client, Control: reason (u8, JoinRejectReason); text (string)
-//   JoinAccept   host -> client, State: epoch (u32); flags (u8: bit 0 generation info present); generation info
+//   JoinAccept   host -> client, State: epoch (u32); flags (u8: bit 0 generation info present; S29b (protocol 5) bit
+//                1: WorldConfig::clientPush, the host accepts PushImpulse); generation info
 //   Resync (v2)  host -> clients, State: the layout of JoinAccept (a host load)
 //
 // Bounds: names <= 256 bytes, <= 1024 generators, <= 255 slots, a JoinRequest <= 256 KB, a text <= 4096 bytes; unknown
@@ -46,13 +47,15 @@ namespace Engine
 // 2: S27b (the far hash in the generation info and JoinRequest, the region-level messages); 3: S27d (storeBelow in
 // the generation info and JoinRequest, ChunkSnapshot bit 3 and RegionSnapshot bit 2: stored and far bases of retired
 // placement versions); 4: S28a (the collision hash in JoinRequest and the generation info, JoinRejectReason::
-// CollisionMismatch)
-constexpr uint32_t kProtocolVersion        = 4;
+// CollisionMismatch); 5: S29b (the clientPush flag of JoinAccept / Resync, PushImpulse, OwnerCommand version 3 with
+// kImpulse)
+constexpr uint32_t kProtocolVersion        = 5;
 constexpr size_t kMaxJoinRequestBytes      = size_t(256) << 10;
 constexpr size_t kMaxJoinRejectTextBytes   = 4096;
 constexpr uint8_t kJoinFlagEnvironment     = 1;
 constexpr uint8_t kJoinFlagNonLegacy       = 2;
 constexpr uint8_t kJoinAcceptHasGeneration = 1;
+constexpr uint8_t kJoinAcceptClientPush    = 2;
 
 enum class JoinRejectReason : uint8_t
 {
@@ -106,6 +109,8 @@ struct JoinAccept
 {
     uint32_t epoch     = 0;
     bool hasGeneration = false;
+    // S29b: the host's WorldConfig::clientPush (clients send PushImpulse only when it is set)
+    bool clientPush = false;
     GenerationInfo generation;
 };
 

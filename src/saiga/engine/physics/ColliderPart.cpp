@@ -437,6 +437,11 @@ void PhysicsWorld::dropAllBodies()
     for (const auto& kv : impl->characters) indices.push_back(kv.first);
     for (uint32_t i : indices) impl->removeCharacter(i);
     impl->characterOverflow.clear();
+    impl->pushQueue.clear();
+    // S29b: the proxies (recreated in the next phase 5)
+    indices.clear();
+    for (const auto& kv : impl->proxies) indices.push_back(kv.first);
+    for (uint32_t i : indices) impl->removeProxy(i);
     impl->marked.clear();
     impl->markedSet.clear();
 }

@@ -89,7 +89,11 @@ struct PhysicsStats
     uint64_t broadPhaseRebuilds = 0;  // OptimizeBroadPhase of spaces whose Update did not run (collider churn)
     uint32_t characters         = 0;  // S29a: CharacterVirtuals of the characters this peer owns
     uint64_t characterHolds     = 0;  // S29a: character updates skipped on chunks without colliders (C9)
-    double stepMs               = 0;  // the last physics system (wall clock; not state)
+    uint32_t proxies            = 0;  // S29b: client proxies of replicated bodies (C13)
+    // S29b (C14): PushImpulse messages sent (client); applied, ignored (the body is not dynamic on the host) and
+    // rejected (validation, clientPush off) on the host
+    uint64_t pushesSent = 0, pushesApplied = 0, pushesIgnored = 0, pushesRejected = 0;
+    double stepMs = 0;  // the last physics system (wall clock; not state)
 };
 
 }  // namespace Engine

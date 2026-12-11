@@ -210,7 +210,8 @@ void runnerInput(World& w, Entity e, int32_t& waypoint)
     PlayerInput& in = input;
     in.move         = ci.move;
     // The runner holds the jump bit (full jump height) and presses only through a request (never through the bit)
-    in.heldButtons     = ci.jumpHeld ? (1u << int(PlatformerButton::Jump)) : 0u;
+    in.heldButtons = ci.jumpHeld ? (1u << int(PlatformerButton::Jump)) : 0u;
+    if (size_t(waypoint) < rt.size() && rt[size_t(waypoint)].walk) in.heldButtons |= 1u << int(PlatformerButton::Walk);
     CharacterMotion& m = motion;
     m.jumpRequest      = ci.jumpPressed;
     m.jumpWasHeld      = m.jumpWasHeld || ci.jumpHeld;
@@ -328,6 +329,9 @@ void addHeroCharacter(World& w, Entity e)
         b.stepHeight            = p.stepHeight;
         b.stickDown             = 0.3;
         b.collideWithCharacters = true;
+        // S29b: a hero shoves crates (DemoCrates: 76 N of friction): a co-op client's push is one clamped impulse per
+        // host step and fewer with an asynchronous client (Jolt's own pushes of a host hero apply it per contact solve)
+        b.maxStrength = 300;
         w.add<CharacterBody>(e, b);
     }
     if (!w.has<CharacterIntent>(e)) w.add<CharacterIntent>(e);
@@ -441,6 +445,7 @@ Entity spawnDemoRunner(World& host, PlatformerRoute route)
 
 void platformerPeerJoined(World& host, uint8_t peer, bool demo, PlatformerRoute route)
 {
+    if (demo && route == PlatformerRoute::Outdoor) route = PlatformerRoute::Crates;
     const Entity e = spawnHero(host, peer, peer, route);
     if (demo) host.add<DemoPilot>(e);
 }
@@ -466,11 +471,38 @@ void spawnDoors(World& host)
     door(1, CellarDoors::exit(), 0, CellarDoors::entranceArrival());
 }
 
+std::string crateMeshName()
+{
+    return "platformer/crate";
+}
+
+std::vector<Entity> spawnCrates(World& host)
+{
+    std::vector<Entity> crates;
+    for (const Vec3& p : DemoCrates::centres())
+    {
+        const Entity e = host.create();
+        host.moveToSpace(e, 0, p, Quat::Identity());
+        Collider c;
+        c.shape       = ShapeType::Box;
+        c.halfExtents = Vec3(DemoCrates::kHalf, DemoCrates::kHalf, DemoCrates::kHalf);
+        c.friction    = DemoCrates::kFriction;
+        host.add<Collider>(e, c);
+        RigidBody b;
+        b.type = MotionType::Dynamic;
+        b.mass = DemoCrates::kMass;
+        host.add<RigidBody>(e, b);
+        host.add<RenderInstance>(e, RenderInstance(crateMeshName()));
+        crates.push_back(e);
+    }
+    return crates;
+}
+
 PlatformerContext PlatformerContext::demo()
 {
     PlatformerContext c;
     c.levels = {Level::demoLevel(), Level::cellarLevel()};
-    c.routes = {outdoorRoute(c.levels[0]), cellarRoute(c.levels[0])};
+    c.routes = {outdoorRoute(c.levels[0]), cellarRoute(c.levels[0]), crateRoute(c.levels[0])};
     return c;
 }
 
@@ -590,6 +622,23 @@ WorldSetup platformerWorldSetup(std::shared_ptr<const PlatformerContext> context
                 m.append(MeshBuilder::box(Vec3(0.08, 1.2, 0.1), Vec3(0.3, 0.3, 0.32), Vec3(0.68, 1.2, 0)));
                 m.append(MeshBuilder::box(Vec3(0.76, 0.08, 0.1), Vec3(0.3, 0.3, 0.32), Vec3(0, 2.4, 0)));
                 m.append(MeshBuilder::box(Vec3(0.05, 0.05, 0.05), Vec3(0.9, 0.75, 0.3), Vec3(0.4, 1.05, 0.1)));
+                return m;
+            },
+            flat, 500);
+        // S29b: a wooden crate (planks and a darker frame)
+        registerDemoMesh(
+            w, crateMeshName(),
+            []()
+            {
+                const double h = DemoCrates::kHalf;
+                const Vec3 wood(0.6, 0.42, 0.24), frame(0.38, 0.25, 0.14);
+                MeshData m = MeshBuilder::box(Vec3(0.96 * h, 0.96 * h, 0.96 * h), wood, Vec3::Zero());
+                for (double y : {-1.0, 1.0})
+                    for (double z : {-1.0, 1.0})
+                        m.append(MeshBuilder::box(Vec3(h, 0.05, 0.05), frame, Vec3(0, y * (h - 0.05), z * (h - 0.05))));
+                for (double x : {-1.0, 1.0})
+                    for (double z : {-1.0, 1.0})
+                        m.append(MeshBuilder::box(Vec3(0.05, h, 0.05), frame, Vec3(x * (h - 0.05), 0, z * (h - 0.05))));
                 return m;
             },
             flat, 500);
@@ -714,8 +763,9 @@ void platformerScenarios(ScenarioList& list)
                  w.check(steep == 0, std::to_string(steep) + " steps on steep ground");
              });
     // S29a (user decision 7): heroes block and push each other: the default peer's hero walks into an idle second hero
-    // (the host's) and pushes it at least 1 m. Before S29b's proxies the push is the host's (the client's hero passes
-    // the host's hero on the client; on the host its body moves with the owner's pose and pushes the idle hero)
+    // (the host's) and pushes it at least 1 m. S29b: across peers the client's hero is blocked by the idle hero's proxy
+    // and pushes it on the host through its body's commanded velocity (CharacterBody::moveVelocity). Measured: 1.75 m
+    // (single world), 1.77 / 2.73 / 2.13 m (host + client, delay 0 / 2 / asynchronous; S29a without proxies: 6.6 m)
     list.add("heroes_push_each_other",
              [](ScenarioWorld& w)
              {
@@ -735,10 +785,8 @@ void platformerScenarios(ScenarioList& list)
                                 in.heldButtons  = on ? (1u << int(PlatformerButton::Walk)) : 0u;
                             });
                  };
-                 // Walking (2.5 m/s) for 3.3 s: in the single-world variants both are characters of the host, which
-                 // block each other and push by the contact's velocity in turns (about 0.6 m/s); in the network
-                 // variants the host's body of the client's hero moves with the owner's pose and shoves the idle hero
-                 // ahead of it (on the island: its edge is at z = -6)
+                 // Walking (2.5 m/s) for 3.3 s: both block each other and push by the contact's velocity in turns
+                 // (about 0.6 m/s; on the island: its edge is at z = -6)
                  walk(true);
                  w.step(200);
                  walk(false);
@@ -749,6 +797,40 @@ void platformerScenarios(ScenarioList& list)
                  w.check(std::abs(end.y()) < 0.03, "still on the island (y " + std::to_string(end.y()) + ")");
                  w.check(w.world().read<RunState>(idle).goalTime < 0, "not at the goal");
              });
+    // S29b: the default peer's hero (a client's in the network variants: through PushImpulse) runs the crate route with
+    // the demo pilot: it pushes the first crate at least 1 m towards -z on the host (the crate stays on the island, the
+    // others where they are) and runs on to the goal
+    list.add(
+        "pushes_a_crate",
+        [](ScenarioWorld& w)
+        {
+            const std::vector<Entity> crates = spawnCrates(w.world());
+            RunState run;
+            run.route         = int32_t(PlatformerRoute::Crates);
+            const Entity hero = w.spawnPlayer<PlatformerHero>(Vec3::Zero(), w.defaultPeer(), run);
+            w.world().add<DemoPilot>(hero);
+            double fastest = 0;
+            w.addStepListener(
+                [&]() { fastest = std::max(fastest, w.world().read<RigidBody>(crates[0]).linearVelocity.norm()); });
+            w.check(w.stepUntil([&] { return w.world().read<RunState>(hero).goalTime >= 0; }, 60 * 20),
+                    "reaches the goal");
+            const std::vector<Vec3> starts = DemoCrates::centres();
+            const Vec3 end                 = w.world().read<Transform>(crates[0]).position();
+            const double moved             = starts[0].z() - end.z();
+            w.check(moved > 1.0, "the crate moved " + std::to_string(moved) + " m");
+            w.check(std::abs(end.y() - DemoCrates::kHalf) < 0.05,
+                    "the crate is on the island (y " + std::to_string(end.y()) + ")");
+            for (size_t i = 1; i < crates.size(); ++i)
+                w.check((w.world().read<Transform>(crates[i]).position() - starts[i]).norm() < 0.1,
+                        "crate " + std::to_string(i) + " stays");
+            const PhysicsStats& ps = w.world().physics().stats();
+            if (w.networked() && w.world().ownerOf(hero) != 0)
+                w.check(ps.pushesApplied > 0 && ps.pushesRejected == 0,
+                        "pushes applied " + std::to_string(ps.pushesApplied) + ", rejected " +
+                            std::to_string(ps.pushesRejected));
+            SAIGA_LOG("platformer", "pushes_a_crate: moved %.2f m, at most %.2f m/s, goal %.2f s, pushes %llu", moved,
+                      fastest, w.world().read<RunState>(hero).goalTime, (unsigned long long)ps.pushesApplied);
+        });
     // S29a (Risk 7): --coop --demo's start: the host's demo runner and the default peer's hero with the demo pilot
     // (slot 1, beside the start) run the outdoor route at once; now that heroes block and push each other neither falls
     // (no restart) and both reach the goal

@@ -1,6 +1,6 @@
 # S29: Characters and proxies
 
-Status: S29a implemented (Results (S29a)); S29b planned. Plan written 2026-12-11 on branch `stage-s29`, based on `master` at 5f2f28607 (S28a and S28b merged; Jolt
+Status: S29a and S29b implemented (Results (S29a), Results (S29b)). Plan written 2026-12-11 on branch `stage-s29`, based on `master` at 5f2f28607 (S28a and S28b merged; Jolt
 v5.7.0 plus the height-field fixes, commit 46d7ecd3ae, double precision). Reviewed in two rounds (findings applied); open questions for the user at the end.
 
 Sections follow the S28 plan (`docs/stages/S28_physics_core.plan.md`), the template of S05 extended by "Current
@@ -1081,4 +1081,152 @@ twice; the upgrade now runs after every restart branch (platformer scenario `old
 
 ## Results (S29b)
 
-To be filled when S29b is implemented.
+S29b (plan steps 8-11) is implemented on `stage-s29b` (stacked on `stage-s29`). Same machine and builds as S29a (GCC
+RelWithDebInfo with asserts and `SAIGA_WARNINGS_AS_ERRORS` for the tests; Clang 19 with samples for the games; the
+benchmarks from `build-bench`, release without asserts).
+
+**Commits**: proxies, `peek`, the narrowed client collision sets (step 8); `PushImpulse`, `clientPush`, protocol 5 (step
+9); `OwnerCommand` 3 `kImpulse` (step 10); the network character scenarios with `CharacterBody::moveVelocity`; no
+extrapolation of client-owned characters on the host; the platformer's crates and `pushes_a_crate`; `ProxyStep`; docs
+(step 11).
+
+**Tests** (alone, wall clock incl. process start, best of three): `test_engine_character_net` 0.06 s (14 tests),
+`test_engine_character_scenarios` 0.63 s (16 scenarios x 6 variants; 0.43 s in S29a with 10), `test_engine_character`
+0.09 s, `test_engine_world_net` 1.09 s (1.09 s before), `test_engine_replication` 0.10 s, `test_engine_physics` 0.32 s,
+`test_engine_physics_scenarios` 0.41 s, `test_engine_physics_terrain` 0.37 s, `test_engine_physics_content` 0.28 s,
+`test_engine_physics_benchmark` 0.33 s (+ `ProxyStep`), `test_engine_streaming` 1.68 s, `test_engine_streaming_scenarios`
+0.74 s, `test_engine_host_step_benchmark` 0.13 s: every binary within its budget. Full `ctest --parallel 4` (GCC): 129 of
+129 pass. Game scenarios (Clang build): `game_platformer` 72 passed (12 scenarios x 6 variants), `game_racing` 24,
+`game_flight` 39.
+
+**Benchmarks** (release): `host_step` full: step median 2.20 ms, p95 3.20 ms, max 3.74 ms (S29a: 2.05 / 2.40 / 3.51;
+`physics/characters` 0.95 ms median against 0.88 ms: the `moveVelocity` write-back; run-to-run noise of the paced run is
+of the same order), 0 streaming stalls, 0 mover holds. `CharacterStep` unchanged (10 / 100 / 1000 walking: 4.0 / 6.7 /
+37.4 us per character). `ProxyStep`: a client among 100 moving host bodies 0.029 ms per client physics step (the sync
+with the proxies 0.019 ms), 1000: 0.275 ms (0.192 ms); the client's broad phase is rebuilt once per step at both (the
+churn of 64 moved bodies is reached). A walking character's `CharacterBody` is 186 bytes encoded (Transform 39), sent in
+its owner state when it changes; `moveVelocity` adds a `Vec3`. `test_engine_net_benchmark` has no characters, its paths
+are unchanged by S29b (after: 10^4 small messages 1.93 ms per step, snapshots of 10^4 moving entities: host 3.82 ms,
+client 2.33 ms, 84 KB per step).
+
+**Push distances** (the scenario logs): `heroes_push_each_other` 1.75 m in the single-world variants, 1.77 / 2.73 /
+2.13 m with a client (delay 0 / 2 / asynchronous; S29a without proxies: 6.6 m: Risk 4's over-shove is gone).
+`client_pushes_box` (10 kg, 2.5 m/s, 2 s): 3.5 m and at most 2.40 m/s in one world, 2.4-3.4 m and at most 2.53 m/s with a
+client (bound: the character's 2.5 + 1 m/s). `character_pushes_character` (2.5 s at 2.5 m/s): the player pushes the NPC
+2.4 m and the NPC the player 3.2 m in one world; 1.5-2.3 m and 1.3-1.8 m across peers. `character_rides_platform`: the
+largest drift 0 / 0.05 / 0.17 / 0.09 m (single world / delay 0 / 2 / asynchronous). Platformer `pushes_a_crate` (20 kg,
+the hero walking): 1.59 m in one world (Jolt's pushes), 1.59-1.70 m with a client, at most 2.56 m/s.
+`Push.OnLightBody` (1 kg at 3 m/s): at most 3.94 m/s (the box tips; a host character's own Jolt pushes: 2.90 m/s).
+
+**Deviations from the plan:**
+
+1. **`CharacterBody::moveVelocity`** (new field of the unreleased component, version 1 kept; `schema.json`
+   regenerated): the velocity the mover commanded in the last update. C6's "the forced body moved with `MoveKinematic`
+   carries the velocity" and C13's derived proxy velocities do not push across peers: a character blocked by the other
+   one's representation does not move, so neither does its body or proxy, and Jolt does not push a resting character
+   with a moving plane at contact distance 0 (it solves the floor first and stops at the velocity reversal; found with
+   prints in `SolveConstraints`). After the update the host's body of a client-owned character and every client's
+   proxy of a character carry `moveVelocity` and lie one step ahead along its horizontal part (penetrating, as a local
+   character's own update would); the host restores the body's pose before its next update. Raycasts see such a body
+   or proxy up to `v · dt` ahead.
+2. **`PushImpulse`'s velocity bound** is 2x the host's copy of `moveVelocity` + 1 m/s, not the copy's `velocity`: the
+   written-back velocity has no part into the contacts (S29a C5b), so a character blocked by the box it pushes has
+   none and every push was rejected.
+3. **Risk 4 (decision 9) measured and resolved without the forced-body filter**: the host extrapolated the owner pose up
+   to 6 steps, and the extrapolated body ran into the crate that blocked the client's hero on its owner (54 m/s with a
+   delayed client in `pushes_a_crate`). Client-owned characters are no longer extrapolated on the host (§13.4; their
+   pushes are `PushImpulse`). The filter would also have let thrown boxes pass client characters on the host
+   (`box_hits_client_character`).
+4. **Push strength**: the host applies one clamped impulse per host step and (peer, character, body); Jolt applies its
+   clamp per contact solve (S29a deviation 7: about 3x). With the default `maxStrength` 100 N a client could not move a
+   20 kg box on a 0.5-friction floor (98 N). `client_pushes_box` uses 10 kg; the platformer's crates are 20 kg with
+   friction 0.3 and the hero has `maxStrength` 300 N (an asynchronous client sends fewer pushes per host step).
+5. **Proxy centres**: the client's own players and its own characters (the plan names the player roots).
+6. **`InterpolationBuffer::peek`** has an optional `counter` output and the buffer `newestStep()` (the snap and the dry
+   test of the velocity); `PhysicsWorld::proxyPose` is a test accessor.
+7. **Scenario bounds**: `character_rides_platform` 0.05 m in one world and 0.2 m with a client (plan 0.1 m; measured
+   0.17 m with delay 2: the client's clock slews by up to 1/8 host step per step while the proxy's velocity is per host
+   step); `character_pushes_character` runs 2.5 s per direction.
+8. **`Push.Validated`** has no frozen-body case (it needs a streaming world; frozen, held, static and kinematic share
+   the `effectiveType` check, static and kinematic are tested).
+9. **`ownerImpulse` on a client-owned character before its spawn** is dropped with a log line (no command can reach the
+   owner yet).
+10. **Platformer**: the crates are off the demo route; the crate route (route 2, `DemoWaypoint::walk`) takes the
+    co-op client's demo pilot through the first crate at walking speed, then aside and over the level (a running hero
+    shoved the crate off the island); `--crates` pre-simulates the co-op demo for 100 steps, to the push, instead of the usual pre-simulation.
+11. `kProtocolVersion` 5 landed with `PushImpulse` (step 9), `OwnerCommand` 3 in step 10.
+
+**Screenshots** (headless): `--coop --demo`: the client's hero in the air between the first platforms, the host's
+runner beside it; `--coop --demo --crates --screenshot-frame 3` (pre-simulated to the push): the client's hero walking behind the first
+crate, pushed ahead of the other two.
+
+**Not verified**: MSVC (CI checks it); windowed runs.
+
+### Local review round 1 (S29b)
+
+- The host used the owner's `CharacterBody` bytes unchecked: a `moveVelocity` of 1e300 (inf as float) aborted the
+  host in Jolt's assert, and a NaN `moveVelocity` or a huge `maxStrength` let a client launch bodies.
+  `validCharacterBody` now bounds `velocity`, `externalVelocity` and `moveVelocity` (finite, at most 500 m/s, Jolt's
+  maximum linear velocity) and is applied at every use of the owner's bytes (the host's character body, proxies,
+  pushes); the velocity bound of a push is written negated (NaN fails); the host caps the push strength at 1000 N;
+  a push's normal must point towards the character (no pulling or lifting). Tests `Push.HugeMoveVelocity`, the new
+  cases of `Push.Validated`.
+- `moveVelocity` carried the step's gravity, so an idle client character's body on the host never slept: it is now
+  published without it (`Push.IdleClientCharacterSleeps`); frozen characters publish none.
+- A character proxy kept its owner's `moveVelocity` across a snap (teleport): zero on a snap.
+- Proxies are no longer collision-set centres on clients (kinematic, they never touch world colliders; a client near
+  many remote bodies built colliders around each) — a deviation from C13.
+- `OwnerImpulse.KeepsTheCounter` sends a `kImpulse` with another counter to a real character (the earlier test could
+  not tell); the dead lookup in `box_hits_client_character` is gone.
+- Not changed: honest clients can see counted rejections when a body or character accelerates between the owner state
+  and the push (`pushesRejected` is not a pure "bad client" signal); the plan's +0.5 m/s bound of `Push.OnLightBody` is
+  +1 m/s (measured 3.94 m/s at 3 m/s, the box tips); `box_hits_client_character` drops the box on the head instead of
+  throwing it (a thrown light box was stopped by the character's own push before touching it).
+
+### Local review round 2 (S29b)
+
+- The proxy range was measured to the body's origin: a large body whose origin lay beyond `clientPhysicsRadius` got no
+  proxy while a client's character stood on it. It is measured to the body's bounds (`Proxy.RangeToTheBodysBounds`).
+- A downward normal at a point beside the character (above its centre) still lifted a box: an upward push must touch
+  the character's top (the new case of `Push.Validated`).
+- The host applied the last `moveVelocity` of a client character forever when its owner left (or a save was loaded
+  without that client): only while the owner is connected. A stalled but connected client is not detected (S32).
+- `Proxy.ProxiesAreNotCentres` guards round 1's narrowing (a proxied body in a chunk beyond the character's prefetch
+  radius).
+- Not changed: a client-owned character puts no weight on dynamic bodies it stands on (Jolt's `mass · g · dt` on the
+  ground body happens only for host-owned characters; the host sees a kinematic body); documented as a limitation.
+  Within the 500 m/s bound a client still controls its own character's velocity and with it the push speed (movement
+  is owner-authoritative, §13.3; server-side movement validation is S32's).
+
+### After S29a's CodeRabbit round 2 (S29b)
+
+- A character moving at the clamped 500 m/s published a `moveVelocity` slightly above it (the clamp is on the command
+  with the step's gravity; `moveVelocity` is without it), which S29b's validation of the owner's bytes refused, so the
+  character stopped for good (`HugeIntentClamped` after the rebase). Every written velocity (`velocity`,
+  `externalVelocity`, `moveVelocity`) is clamped just below `kMaxCharacterSpeed`.
+
+### CodeRabbit round 1 (S29b, #134)
+
+8 findings, all fixed: `addCharacterImpulse` checks the complete resulting `velocity` (a vertical part on a fast
+horizontal velocity was refused by the mover afterwards); a client's `kImpulse` waits (bounded) for a `CharacterBody` that
+is still on the State channel; the host stops reapplying the last state of an owner that left and zeroes its character's
+`moveVelocity` (observers' proxies pushed with it); the push's top contact uses the collider's own vertical extent (the
+bounding radius counted the offset twice) and only a top contact may lift (an oblique normal from beside kept an upward
+part); proxy velocities are those of the collider's centre (an offset box turning about the entity had none);
+`ScenarioWorld` clamps the implicit default space too; `--crates` pre-simulates to the push (frame-rate independent
+screenshot). Tests: see `Push.Validated` (oblique lift), `OwnerImpulse.WaitsForCharacterBody`, `ImpulseBeyondTheLimit`.
+
+### CodeRabbit round 2 (S29b, #134)
+
+16 findings; 13 fixed: proxies skip spaces without a centre before computing bounds and cache a mesh asset's bound;
+proxy velocities at the shape's centre of mass (from Jolt's shape, also for meshes); a proxy moved to another space
+snaps (no carried command); a teleport is not held back by an impulse waiting for a `CharacterBody` (the impulse is
+dropped); characters of a departed owner command no velocity also without an owner record; the push's top contact uses
+the posed shape's extent along world up; queued pushes recheck the spaces and drop zero impulses (not counted); pushes
+of a `stepNetworkOnly` pass are dropped; `--cellar --crates` is refused; docs; `Proxy.RangeToTheBodysBounds` without
+the floor plane. Tests: `OwnerImpulse.DoesNotBlockATeleport`, `Push.ZeroStrengthIsNotApplied`.
+Not changed (replied on the PR): an impulse racing a replaced (not added) `CharacterBody` (a component revision in the
+command, out of proportion for a corner case: the impulse is overwritten once); a push validated against the owner state
+of a later step (accepted: a lost push in the first step of a contact, counted as rejected; the contact usually lasts
+longer); the proxy range by the bounding sphere (a conservative coarse test: a long thin body may get a proxy a bit
+early, never too late).

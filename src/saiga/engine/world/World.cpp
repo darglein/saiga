@@ -2113,6 +2113,8 @@ void World::stepNetworkOnly()
             repl->afterReceive(true);
         }
         flushCommands();
+        // S29b: no physics step consumes the pushes of this pass
+        physicsPtr->dropQueuedPushes();
         if (isHost())
         {
             phase = Phase::Physics;
@@ -2251,9 +2253,16 @@ void World::ownerImpulse(Entity e, const Vec3& impulse)
     const Entity root = rootOf(e);
     if (ownerOf(root) != 0)
     {
-        // S29 adds the owners' bodies and the command that applies it (P18)
-        SAIGA_ASSERT(false, "World::ownerImpulse: a client-owned root (S29)");
-        SAIGA_LOG("physics", "ownerImpulse on the client-owned entity %u refused (S29)", unsigned(e.index));
+        // S29b (C15): a client-owned character gets it through OwnerCommand kImpulse, applied by its owner; owners
+        // simulate no other bodies
+        if (reg.has<CharacterBody>(root))
+        {
+            repl->ownerImpulse(root, impulse);
+            return;
+        }
+        SAIGA_ASSERT(false, "World::ownerImpulse: a client-owned root without CharacterBody");
+        SAIGA_LOG("physics", "ownerImpulse on the client-owned entity %u without CharacterBody refused",
+                  unsigned(e.index));
         return;
     }
     // S29a (C15, host half): a host-owned character: J / mass at once, the vertical part into CharacterBody::velocity,
@@ -2261,22 +2270,9 @@ void World::ownerImpulse(Entity e, const Vec3& impulse)
     // Presence first: a declared system that only reads/writes RigidBody may impulse plain bodies (CodeRabbit)
     if (reg.has<CharacterBody>(root))
     {
-        CharacterBody* c = reg.tryGet<CharacterBody>(root);
-        if (!(c->mass > 0) || !std::isfinite(c->mass) || !impulse.allFinite()) return;
-        // Both results first, rejected (nothing changed) when they leave the mover's range (CodeRabbit: DBL_MAX / 0.5
-        // stored an infinite velocity and the mover refused the character until the game repaired it)
-        const Vec3 dv       = impulse / c->mass;
-        const double vy     = c->velocity.y() + dv.y();
-        const Vec3 external = c->externalVelocity + Vec3(dv.x(), 0, dv.z());
-        if (!std::isfinite(vy) || !external.allFinite() || std::abs(vy) > kMaxCharacterSpeed ||
-            external.norm() > kMaxCharacterSpeed)
-        {
-            SAIGA_LOG("physics", "ownerImpulse on the character %u refused (the velocity would exceed 500 m/s)",
+        if (!addCharacterImpulse(*reg.tryGet<CharacterBody>(root), impulse))
+            SAIGA_LOG("physics", "ownerImpulse on the character %u refused (non-finite, or beyond 500 m/s)",
                       unsigned(e.index));
-            return;
-        }
-        c->velocity.y()     = vy;
-        c->externalVelocity = external;
         return;
     }
     physicsPtr->addImpulse(e, impulse);

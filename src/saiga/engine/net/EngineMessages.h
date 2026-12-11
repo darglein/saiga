@@ -75,19 +75,23 @@ struct HierarchyMessage
 };
 
 // Host -> owner: an effect on an owned root, applied in phase 1 (kind 0: teleport to the pose in the space; version 2,
-// S21: the space); counter: the root's new command counter, which the owner stamps its owner states with
+// S21: the space); counter: the root's new command counter, which the owner stamps its owner states with. Version 3
+// (S29b, C15): kind 1, an impulse on a character (World::ownerImpulse; the pose fields are unused and the counter is
+// not taken: an impulse is no teleport)
 struct OwnerCommandMessage
 {
     static constexpr MessageId id      = MessageId(EngineMessage::OwnerCommand);
     static constexpr const char* name  = "OwnerCommand";
-    static constexpr uint32_t version  = 2;
+    static constexpr uint32_t version  = 3;
     static constexpr uint8_t kTeleport = 0;
+    static constexpr uint8_t kImpulse  = 1;
     NetId netId                        = 0;
     uint8_t kind                       = kTeleport;
     Vec3 position                      = Vec3::Zero();
     Quat rotation                      = Quat::Identity();
     uint8_t counter                    = 0;
     SpaceId space                      = 0;
+    Vec3 impulse                       = Vec3::Zero();
     template <class V>
     void visit(V& v)
     {
@@ -97,6 +101,33 @@ struct OwnerCommandMessage
         v("rotation", rotation);
         v("counter", counter);
         v("space", space);
+        v("impulse", impulse);
+    }
+};
+
+// Owner -> host (S29b, §11 "Pushing", C14): the owner's character touched a host-owned body (its proxy) in the client's
+// step: the contact point in the body's frame (relative to its Transform), the contact normal (unit, towards the
+// character) and the character's velocity before its update. The host validates it and finishes Jolt's push impulse
+// against the present body with its mass (PhysicsWorld::queuePush); at most one per character and body per client step
+struct PushImpulseMessage
+{
+    static constexpr MessageId id     = MessageId(EngineMessage::PushImpulse);
+    static constexpr const char* name = "PushImpulse";
+    static constexpr uint32_t version = 1;
+    static constexpr Channel channel  = Channel::State;
+    NetId character                   = 0;
+    NetId body                        = 0;
+    Vec3 localPoint                   = Vec3::Zero();
+    Vec3 normal                       = Vec3::Zero();
+    Vec3 characterVelocity            = Vec3::Zero();
+    template <class V>
+    void visit(V& v)
+    {
+        v("character", character);
+        v("body", body);
+        v("localPoint", localPoint);
+        v("normal", normal);
+        v("characterVelocity", characterVelocity);
     }
 };
 

@@ -1719,6 +1719,35 @@ TEST(SpaceReplication, OwnerCommandWithUnknownSpace)
     EXPECT_EQ(n.client().read<Transform>(c).space(), 0u);
 }
 
+// S29b (C15): OwnerCommand version 3 carries kImpulse; the owner rejects it on a root without CharacterBody (after
+// waiting, bounded, for the component to arrive: CodeRabbit #134) and an unknown kind, and takes no command counter
+// from either (test_engine_character_net applies it to a character)
+TEST(SpaceReplication, OwnerCommandImpulseKind)
+{
+    Net n(1, 0, true, spaceSetup);
+    const Entity p = makePlayer(*n.host, 1);
+    n.step(8);
+    const Entity c = n.onClient(p);
+    ASSERT_TRUE(c.valid());
+    EXPECT_EQ(OwnerCommandMessage::version, 3u);
+    OwnerCommandMessage m;
+    m.netId   = n.host->replication().netIdOf(p);
+    m.kind    = OwnerCommandMessage::kImpulse;
+    m.impulse = Vec3(1, 2, 3);
+    m.counter = 5;
+    n.host->send(1, m);
+    n.step(3);
+    EXPECT_EQ(n.client().netStats().rejected, 0u);  // waits for a CharacterBody
+    n.step(600);                                    // Replication::kPendingOwnerCommandSteps
+    EXPECT_EQ(n.client().netStats().rejected, 1u);
+    EXPECT_EQ(n.client().replication().commandCounter(c), 0);
+    m.kind = 7;
+    n.host->send(1, m);
+    n.step(3);
+    EXPECT_EQ(n.client().netStats().rejected, 2u);
+    EXPECT_EQ(n.client().replication().commandCounter(c), 0);
+}
+
 TEST(SpaceReplication, InterpolationNeverCrossesSpaces)
 {
     InterpolationBuffer b;

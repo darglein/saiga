@@ -70,10 +70,14 @@ void PhysicsWorld::step(double dt)
         m.retryIncomplete();
         m.createMarked();
         m.updateCollisionSets();
+        // S29b (C13): the client's proxies on the interpolation timeline
+        if (!host) m.updateProxies();
         if (host)
         {
             m.syncBodies(dt);
             m.syncVehicles();
+            // S29b (C14): the clients' pushes of this step against the present bodies, in (peer, character, body) order
+            m.applyPushes(dt);
         }
     }
     // S29a (C4b): the inner bodies of characters are active in every step (Jolt disables their sleeping), so a space
@@ -99,6 +103,8 @@ void PhysicsWorld::step(double dt)
             }
         }
     }
+    // S29b (C6): the host's bodies of client-owned characters carry their owners' commanded velocity for the movers
+    if (host) m.characterBodyVelocities(dt);
     // Spaces whose Update did not run (clients, no active bodies) rebuild their broad phase after enough churn
     for (auto& s : m.spaces)
     {

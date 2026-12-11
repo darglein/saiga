@@ -94,6 +94,9 @@ class SAIGA_ENGINE_API Replication final : public NetIdResolver
     uint64_t snapshotSequence() const { return snapshotSeq; }
     // Host: the last owner-state sequence received from a peer; client: the last one sent
     uint64_t ownerStateSequence(uint8_t peer) const { return ownerSeq[peer]; }
+    // S29b (C14): pushes of the own characters on host bodies are accepted (host: WorldConfig::clientPush; client: the
+    // host's value of JoinAccept / Resync, false before the join)
+    bool clientPush() const;
     // Owner side and host: the command counter of a root (§13.3)
     uint8_t commandCounter(Entity root) const;
     // Host: the snap counter of a root
@@ -120,6 +123,9 @@ class SAIGA_ENGINE_API Replication final : public NetIdResolver
     void abort(Phase aborted);
     // A committed host load: a new epoch, every entity is spawned again (Resync to the connected clients)
     void onHostLoad();
+    // S29b (C15), World::ownerImpulse on a spawned client-owned character: OwnerCommand kImpulse to its owner (the
+    // command counter is unchanged); before the spawn: dropped with a log line
+    void ownerImpulse(Entity root, const Vec3& impulse);
     // A client queues an action for an owned player: sent to the host
     void sendPlayerAction(const PlayerAction& action);
     // World::moveToSpace on the host (and ownerTeleport): the move, and for a spawned client-owned root the
@@ -385,6 +391,7 @@ class SAIGA_ENGINE_API Replication final : public NetIdResolver
 
     World& w;
     uint32_t currentEpoch = 0;
+    bool hostClientPush   = false;
     uint64_t snapshotSeq  = 0;
     std::array<uint64_t, 256> ownerSeq{};
     HostClock hostClock;

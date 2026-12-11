@@ -20,6 +20,7 @@
 #include "saiga/engine/physics/internal/CharacterBodies.h"
 #include "saiga/engine/physics/internal/ColliderCells.h"
 #include "saiga/engine/physics/internal/JoltIncludes.h"
+#include "saiga/engine/physics/internal/Proxies.h"
 #include "saiga/engine/physics/internal/SpaceSystem.h"
 #include "saiga/engine/physics/internal/TerrainCollider.h"
 #include "saiga/engine/physics/internal/VehicleBodies.h"
@@ -115,8 +116,11 @@ struct BodyEntry
     Vec3 lastLin = Vec3::Zero(), lastAng = Vec3::Zero();
     // The RigidBody fields the body was created or last updated with
     double mass = 1, linearDamping = 0.05, angularDamping = 0.05, gravityFactor = 1;
-    bool continuous           = false;
-    bool kinematicMoving      = false;  // a MoveKinematic in the last step (its velocity is cleared when it stops)
+    bool continuous      = false;
+    bool kinematicMoving = false;  // a MoveKinematic in the last step (its velocity is cleared when it stops)
+    // S29b: the body of a client-owned character got its moveVelocity and the step-ahead pose after the update
+    // (restored before the next one)
+    bool characterVelocity    = false;
     bool activeBefore         = false;
     JPH::EMotionType joltType = JPH::EMotionType::Static;  // the motion type set in Jolt
 
@@ -241,6 +245,10 @@ struct PhysicsWorld::Impl
     void syncBodies(double dt);
     void writeBack();
     void updateChildren();
+    // S29b (C6): after the update the host's bodies of client-owned characters carry the owner's commanded velocity
+    // (CharacterBody::moveVelocity) and lie one step ahead along it, so the host's characters are pushed by them as by
+    // a local character (Jolt's moving-contact rule); the sync before the next update restores their pose
+    void characterBodyVelocities(double dt);
     void setMotion(BodyEntry& b, MotionType t);
     void logOnce(Entity e, const std::string& message);
 
@@ -259,6 +267,25 @@ struct PhysicsWorld::Impl
     // The mover (characterPhysicsSystem): the owned, simulated characters in entity order
     void stepCharacters(double dt);
     int scopeCharacters = -1, counterCharacters = -1;
+
+    // ---- client proxies (Proxies.cpp, S29b C13)
+    std::map<uint32_t, PhysicsDetail::ProxyEntry> proxies;  // by entity index
+    std::map<std::string, double> assetRadius;  // the bounding radius of a mesh asset at the origin (S29b, proxies)
+    // Clients: create, remove and place the proxies around the own players and characters (in entity order)
+    void updateProxies();
+    bool createProxy(Entity e, SpaceId space, const Vec3& position, const Quat& rotation);
+    void removeProxy(uint32_t index);
+    // The proxy of e (null: none)
+    const PhysicsDetail::ProxyEntry* proxyOf(Entity e) const;
+    std::vector<Entity> proxyCandidates;
+
+    // ---- pushes (CharacterPush.cpp, S29b C14)
+    // Client, after the mover: per (character, proxy of a host-owned non-character) the deepest contact, sent as
+    // PushImpulse
+    void sendPushes(Entity character, const JPH::CharacterVirtual& v, const Vec3& velocity);
+    // Host: the validated pushes of the current host step, applied before the update in key order
+    std::map<PhysicsDetail::PushKey, PhysicsDetail::QueuedPush> pushQueue;
+    void applyPushes(double dt);
 
     // ---- wheeled vehicles (VehicleBodies.cpp, S28b P19)
     std::map<uint32_t, PhysicsDetail::VehicleEntry> vehicles;  // by entity index

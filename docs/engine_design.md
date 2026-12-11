@@ -216,7 +216,7 @@ The engine serves several games of the same genre. It offers capabilities; each 
 | Physics core (S28a): `PhysicsWorld` (one Jolt system per space, bodies of `Collider` + `RigidBody` from the structural log, the phase-5 system, sorted contacts and queries), collision assets and setup statics, terrain height fields per chunk with edit patches, floor planes, compound cells of tier 1 and static parts, `PartColliders` and the collision sets of worlds without streaming, the collision hash of the handshake | `src/saiga/engine/physics/`, `src/saiga/engine/components/{Collider,RigidBody}.h`, `tests/test_engine_physics*.cpp` | [exists] |
 | Wheeled vehicles (S28b): the component `WheeledVehicle` (settings, input, written-back state) on Jolt's `VehicleConstraint` with a `WheeledVehicleController`, created with the body, disabled while frozen or held | `src/saiga/engine/components/WheeledVehicle.h`, `src/saiga/engine/physics/VehicleBodies.cpp`, `physics/internal/VehicleBodies.h`, `tests/test_engine_vehicle.cpp` | [exists] |
 | Characters (S29a): the component `CharacterBody` on Jolt's `CharacterVirtual` (created on the owner, the inner body in `CharacterInner`, the per-space character list, holds), the `character_physics` mover in phase 5, `SpaceTemplate::floorPlane`, `ownerImpulse` on host-owned characters, the `host_step` benchmark | `src/saiga/engine/components/CharacterBody.h`, `src/saiga/engine/physics/CharacterBodies.cpp`, `physics/internal/CharacterBodies.h`, `tests/test_engine_character*.cpp`, `tests/character_test_setup.h`, `tests/test_engine_host_step_benchmark.cpp` | [exists] |
-| Proxies and pushing (S29b): client proxy bodies, `PushImpulse`, `OwnerCommand` `kImpulse` | `src/saiga/engine/physics/{Proxies,CharacterPush}.cpp` | [planned] |
+| Proxies and pushing (S29b): client proxy bodies on the interpolation timeline (`SpaceTemplate::clientPhysicsRadius`, `InterpolationBuffer::peek`), the narrowed client collision sets, `PushImpulse` (`WorldConfig::clientPush`), `OwnerCommand` `kImpulse`, `CharacterBody::moveVelocity` | `src/saiga/engine/physics/{Proxies,CharacterPush}.cpp`, `physics/internal/Proxies.h`, `tests/test_engine_character_net.cpp` | [exists] |
 | `MainLoop`: `update(float)` at `updatesPerSecond` (default 60), `interpolate(float dt, float alpha)` and `render()` once per frame, `framesPerSecond` (default 60, 0 = unlimited) | `src/saiga/core/window/MainLoop.*` | [exists] |
 | `HeadlessWindow` (no surface; `renderFrames` calls `update` and `render`, not `interpolate`; no ImGui) | `src/saiga/vulkan/window/HeadlessWindow.*` | [exists] |
 | Double math `Vec3`, `Mat4`, `Quat`, `AngleAxis` (tiny-eigen and Eigen) with the R-MATH-2 subset of §7.10; float helpers and the S05 double overloads in `EigenGLMInterface.h` | `src/saiga/core/math/`, `submodules/tiny-eigen/` | [exists] |
@@ -689,7 +689,8 @@ struct WorldConfig                               // game policies (R-MECH-1)
     int maxSimulationIslands = 4;                 // [exists: S24] IslandLimitEvent above it (§12.3)
     bool hardIslandLimit = false;                 // [exists: S24] true: requestArrival returns false beyond the limit
     int maxPlayers = 8;                           // [planned: S33]
-    bool clientPush = true;                       // S29: clients push host bodies with PushImpulse (§11)
+    bool clientPush = true;                       // [exists: S29b] clients push host bodies with PushImpulse (§11);
+                                                  // the host's value reaches clients in JoinAccept / Resync
     PhysicsConfig physics;                        // [exists: S28a] capacities, gravity, Jolt's job threads, the
                                                   // terrain height fields (bits 16, block 4), cells, the collision
                                                   // sets, PartColliders on/off (§11; validatePhysicsConfig)
@@ -721,7 +722,8 @@ struct SpaceTemplate                              // S20
     double simulationRadius = 384, fullRadius = 1000;   // §12.3; fullRadius exists from S23a (stamping),
                                                   // simulationRadius from S24 (by 32 m cells)
     double residencyRadius = 0;                   // [exists: S24] the required distance (0: fullRadius)
-    double clientPhysicsRadius = 384;             // S29b: client proxy bodies (§11); default = simulationRadius
+    double clientPhysicsRadius = 384;             // [exists: S29b] client proxy bodies (§11; finite, > 0; removed
+                                                  // beyond it + 16 m); ScenarioWorld lowers it to 128 m
     double terrainEditMargin = 64;                // [exists: S28a] metres of padding of a chunk's collision height
                                                   // range (§11; finite, > 0)
     bool floorPlane = true;                       // [exists: S29a] the collision plane at y = 0 of a terrain-less
@@ -907,7 +909,9 @@ class World
     void ownerImpulse(Entity e, const Vec3& impulse);               // host [exists: S28a: host-owned roots,
                                                 // physics().addImpulse; S29a: host-owned characters (J / mass: the
                                                 // vertical part in CharacterBody::velocity, the horizontal part in
-                                                // externalVelocity); a client-owned root is refused until S29b]
+                                                // externalVelocity); S29b: a client-owned character through
+                                                // OwnerCommand kImpulse (its owner applies it the same way); another
+                                                // client-owned root is refused]
     static std::string diff(const World& a, const World& b, int maxLines = 20);  // diffSaves of both saves [S11]
     uint8_t localPeer() const; bool isHost() const;   // [exists: S16] WorldSetup::role / localPeer
     uint8_t ownerOf(Entity e) const;                  // the root's owner (0: host) [S16]
@@ -1481,7 +1485,8 @@ entities with `CharacterBody` (the physics mover of §11 moves them) and takes t
 writes. The physics mover's velocity rule (C5 of the S29 plan): after `UpdateGroundVelocity`, `base = groundVelocity`
 when on ground and not moving away from it (`velocity.y - ground.y < 0.1`), else `(0, velocity.y, 0)`; a jump sets
 `base.y = (onGround ? ground.y : 0) + jumpSpeed`; `v = base + gravity · gravityFactor · dt + desiredVelocity.xz +
-externalVelocity`; acceleration, air control and the jump policy are the game's (what it puts into the intent).
+externalVelocity` (S29b: written back without the step's gravity as `CharacterBody::moveVelocity`, so a standing
+character's is zero; zero while frozen or held); acceleration, air control and the jump policy are the game's (what it puts into the intent).
 
 ### 9.4 Classes decide, systems execute
 
@@ -2467,7 +2472,7 @@ forests through the region quadtree with impostors at every level (§10.4), the 
 far content's view distance is `FarContentSettings::viewDistance` (default 30 km; nodes beyond it are dropped, every
 far-managed instance fades out before it), a runtime setting with `levelRatio`, `fullDistance` and `minPixels`.
 
-## 11. Physics (Jolt) [exists: S28a (core), S28b (vehicles), S29a (characters); planned: S29b (proxies, pushing)]
+## 11. Physics (Jolt) [exists: S28a (core), S28b (vehicles), S29a (characters), S29b (proxies, pushing)]
 
 Implemented in `engine/physics/` (S28a; Jolt only in `physics/*.cpp` and `physics/internal/`, §5.2). The plan with
 the decisions P1-P20 and the measurements is `docs/stages/S28_physics_core.plan.md`.
@@ -2587,8 +2592,10 @@ class PhysicsWorld
   covered by `prefabCollisionHash` over the host's plans (generation info), which a client compares over the plans it
   adopts or has; `JoinRequest` also carries the static collision hash (no slots) for worlds without generation info.
 - **`ownerImpulse`** (P18): host-owned roots in S28a (`physics().addImpulse`); S29a: a host-owned character gets `J /
-  mass` (the vertical part into `CharacterBody::velocity`, the horizontal part into `externalVelocity`); a
-  client-owned root is refused until S29b (`OwnerCommand` `kImpulse`).
+  mass` (the vertical part into `CharacterBody::velocity`, the horizontal part into `externalVelocity`); S29b (C15): a
+  client-owned character gets it through `OwnerCommand` `kImpulse` (version 3, reliable), applied by its owner in phase
+  1 the same way (`addCharacterImpulse`; no teleport counter is taken); another client-owned root is refused (owners
+  simulate no other bodies).
 - **Characters** [exists: S29a; plan `docs/stages/S29_characters_proxies.plan.md`, C1-C18]: an entity with `Collider`
   (convex, not a trigger), `RigidBody{Kinematic}` and the engine component `CharacterBody` (`Saved`,
   `Replicate::OwnerAuthoritative`), moved by the peer that owns it with Jolt's `CharacterVirtual`:
@@ -2603,6 +2610,7 @@ struct CharacterBody
     double gravityFactor = 1, externalDamping = 4;   // times the physics gravity; 1/s decay of externalVelocity
     bool collideWithCharacters = true;
     Vec3 velocity, externalVelocity;              // state, written by the owner's mover (externalVelocity: knockback)
+    Vec3 moveVelocity;                            // S29b: the commanded velocity of the last update (before contacts)
     GroundState ground; Vec3 groundNormal, groundVelocity; Entity groundEntity;
 };
 inline Collider characterCapsule(double radius, double height);   // upright capsule, bottom at the entity
@@ -2641,22 +2649,64 @@ inline Collider characterCapsule(double radius, double height);   // upright cap
     `CharacterVsCharacterCollisionSimple` per space (those with `collideWithCharacters`, entity order; rebuilt on add,
     remove or a flag change) and push each other by the contact velocity; their inner bodies (`CharacterInner`) collide
     only with `Moving` and `Trigger`, so a mover never hits them twice. A remote character is the `Character` body
-    (on the host the forced body moved with `MoveKinematic`; on a client S29b's proxy: in S29a a client has no body of a
-    remote character, so its own character passes through it there while the host blocks and pushes), which blocks and
-    pushes a local character the same way; `CharacterPassThrough` bodies are passed by every character mover (dynamic `Moving` bodies still collide with them).
+    (the host's forced body moved with `MoveKinematic`; S29b's proxies), which blocks and pushes a local character the
+    same way; `CharacterPassThrough` bodies are passed by every character mover (dynamic
+    `Moving` bodies still collide with them). S29b: after the update the host's body of a
+    client-owned character and every client's proxy of a character carry the owner's commanded velocity
+    (`CharacterBody::moveVelocity`) and lie one step ahead along its horizontal part (a resting character touching a
+    moving plane at distance 0 is not pushed in Jolt: the floor is solved first and the solver stops at the velocity
+    reversal; a penetrating one is); the host restores the body's pose before its next update. So a remote character
+    pushes a local one as a local character does; across peers the push is slower (the pushed character runs ahead of
+    the pusher's view by the interpolation delay: measured 1.3-2.3 m in 2.5 s at 2.5 m/s against 2.4-3.2 m in one
+    world, `character_pushes_character`).
   - Characters are centres of the collision sets; a space with a character updates every step (inner bodies never
     sleep: sensors and contacts of characters); `statistics.active` counts inner bodies. Save/load and unloading as
     bodies (C11): the `CharacterVirtual` is created in the first phase 5 after a load or reload (a save right after a
     load equals the loaded bytes); Jolt's contacts and ground velocity start fresh. A character's pushes on dynamic
     bodies are Jolt's impulses (`maxStrength · dt` per contact solve, several per update) applied after the write-back.
     Measured (S29a, `CharacterStep`): about 5-8 us per walking character on a 2 m height field among 100 boxes.
-  - Not in S29a: proxies and `PushImpulse` (S29b, below); crouching / shape changes, swimming, ladders.
-- **Clients** [planned: S29b] create kinematic proxy bodies for replicated entities with `RigidBody` inside
-  `SpaceTemplate::clientPhysicsRadius`. Proxies are moved every step to the interpolation buffer's pose for that step
-  (the same timeline as `RenderPose`), with velocities derived from it.
-- **Pushing** [planned: S29b]: when an owner's mover contacts a proxy of a host-owned dynamic body, it sends the contact impulse
-  as an unreliable `PushImpulse {NetId body; Vec3 impulse, point}`; the host applies it in phase 5 with `addImpulse`.
-  Whether a game enables it is policy (`WorldConfig::clientPush`, default true; `samples/games/world` uses it).
+  - Not in S29: crouching / shape changes, swimming, ladders, characters standing on other characters.
+- **Clients** [exists: S29b, C13]: a client creates a kinematic **proxy** body (`PhysicsWorld::hasProxy`) for each
+  replicated root with `Collider` + `RigidBody` (its presence: `RigidBody` stays `Replicate::Never`) that it does not
+  own, not for a `Trigger` (sensors are the host's gameplay) and not for children, within
+  `SpaceTemplate::clientPhysicsRadius` of one of its own players or characters in the same space; removed beyond the
+  radius + 16 m, checked every phase 5 in entity order. The layer is `objectLayerOf`'s (`Character` /
+  `CharacterPassThrough` for characters, else `Moving`). Its pose for step n is the interpolation buffer's at
+  `hostClock.estimate(n) - interpolationDelaySteps` (the `RenderPose` timeline of the same step), read with the const
+  `InterpolationBuffer::peek` (`sample` stays phase 8's); its velocities are the forward difference to `t + 1` (a
+  character standing on a moving proxy gets its ground velocity; measured: within 0.05 m on a swinging platform in one
+  world, 0.17 m with a client, `character_rides_platform`); a dry buffer: the displacement from the last placed pose; a
+  root that never moved has no sample: its `Transform`; a snap: zero. A character's proxy uses `moveVelocity` (above).
+  Clients never update Jolt: moved proxies and inner bodies count in the broad-phase churn (`OptimizeBroadPhase` at
+  64; `ProxyStep`: 0.03 ms per client step with 100 moving proxies, 0.28 ms with 1000, release). Rays and overlaps on a
+  client find proxies. The client's collision sets are centred on its players and its characters (not on proxies,
+  which are kinematic and never touch world colliders, nor on every replicated body); a proxy is created when the
+  body's bounds (not its origin) come within `clientPhysicsRadius` of them. The host applies a client character's
+  `moveVelocity` only while its owner is connected. The host's body of a client-owned character stays at the owner's last pose (no
+  extrapolation, §13.4: an extrapolated pose ran into the bodies that blocked the character on its owner and shoved
+  them). Proxy lag: a client collides with remote bodies' interpolated past (100 ms).
+- **Weight**: a host-owned character puts `mass · g · dt` on the dynamic body it stands on (Jolt); a client-owned one
+  does not (the host sees a kinematic body), so a seesaw tilts under the host's characters only [S29b limitation].
+- **Pushing** [exists: S29b, C14]: the client does not know a body's mass (`RigidBody` is not replicated), so after the
+  mover it sends, per character and proxy of a host-owned non-character body, the deepest contact (ties: the smaller
+  sub-shape) as `PushImpulse {NetId character, body; Vec3 localPoint, normal, characterVelocity}` (owner -> host,
+  `Channel::State`, unreliable; the point in the body's frame, the unit normal towards the character, the velocity the
+  mover commanded); a contact standing on top of the body is not sent. The host's handler (phase 1) rejects it
+  (`PhysicsStats::pushesRejected`; non-finite values and a long normal also count in `net/rejected`) unless the sender
+  owns the character (an alive root with `CharacterBody`), the body is an alive host-owned root in its space without
+  `CharacterBody`, the normal is a unit vector (renormalized), the velocity is within 2x the host's copy of
+  `moveVelocity` + 1 m/s, the point within the body's bounding radius + 0.1 m and, in the body's present frame, within
+  the character's bounds + 2 m of the host's copy of its pose, the normal points towards the character's centre (no
+  pulling) and an upward push (normal.y < -0.7) touches the character's top (no lifting from beside), and the copy's
+  `CharacterBody` is valid (finite settings, velocities at most 500 m/s); a body that is
+  not dynamic on the host is ignored (`pushesIgnored`). The newest push per (peer, character, body) and host step is
+  applied before the next update in that order with Jolt's rule against the present body (`HandleContact` without the
+  penetration term): `0.9 ×` the relative speed along the normal at the point, the impulse clamped to `min(maxStrength,
+  1000 N) · dt` (the host's cap on the owner's bytes), the downward part removed (`pushesApplied`). One clamped impulse per host step is weaker than Jolt's own pushes
+  of a host character (per contact solve): the platformer's hero has `maxStrength` 300 N for its 20 kg crates. Whether
+  a game enables it is policy (`WorldConfig::clientPush`, default true; the host's value reaches clients in
+  `JoinAccept` / `Resync`, so a client never uses its own); with it off the host drops every push and clients send
+  none.
 - **Save/load**: Jolt state is not saved. Loading recreates bodies from `Collider`, `RigidBody` (with the saved
   velocities) and `Transform` through the structural log, like a chunk reload (§7.6); characters are recreated from
   their components (S29a). Sleeping state and contact caches start fresh, so a loaded world continues equivalently, not
@@ -3491,7 +3541,8 @@ of `docs/stages/S27_far_content.plan.md`):
   (`adoptablePins`) and refuses to join on a mismatch. Not saved: colliders are derived, a save loads with the assets of
   the running build. Clients build colliders too (the residency part of streaming clients, the collision sets around
   replicated `Collider` roots otherwise; §11), patched by the received terrain changes; they create no bodies except
-  the `CharacterVirtual`s of their own characters (S29a; S29b adds proxies).
+  the `CharacterVirtual`s of their own characters (S29a) and kinematic proxies of the replicated bodies around them
+  (S29b).
 - **Region interest.** A streaming client subscribes (`RegionInterest`, `Control`: epoch, space, removes, adds with a
   ticket; 1..1024 entries, levels 1..9) the far nodes of levels >= 1 its `FarContentSystem` desires or has installed
   (a node stays subscribed, and its summary kept, as long as it is installed), and holds the chunks of its desired and
@@ -3562,7 +3613,10 @@ of `docs/stages/S27_far_content.plan.md`):
   an older counter. S21 (A13): `OwnerCommand` version 2 carries the space (sent always; the kind stays `kTeleport`, no
   separate move kind): `Replication::ownerMove` behind `moveToSpace`; the owner applies it with the World's space
   primitive; an unknown space is rejected input (the pose not applied, the counter taken, so the owner's later states
-  are not dropped as stale). The host never takes a space from an owner state: a root state at the current counter in
+  are not dropped as stale). S29b (C15): version 3 adds `kImpulse` (`Vec3 impulse`, `World::ownerImpulse` on a
+  client-owned character; the owner adds it to `CharacterBody` as the host does to its own characters; the pose fields
+  are unused and the counter is not taken, so a `kImpulse` after a teleport keeps it; an unknown kind is rejected
+  input); `kProtocolVersion` 5. The host never takes a space from an owner state: a root state at the current counter in
   another space than the host's is rejected input (`net/rejected`) before the owner record or the interpolation buffer
   is touched; the samples and the first `RenderPose` use the host's space. An aborted phase that dropped an
   `ownerMove`'s command also restores the host's `Transform` of the root (pose and space) with the counter, so host and
@@ -3585,7 +3639,10 @@ the owner ignores it). `ownerTeleport` on a spawned client-owned root applies th
 sends `OwnerCommand` and forgets the stored owner state; owner states with an older counter are dropped. The host's
 `ownerPoseSystem` (phase 5) writes the latest state of each client-owned root and its descendants' owner-authoritative
 components, extrapolating the pose from the last two states to the current host step (at most 6 steps; not when the
-stamps do not increase); `stepNetworkOnly` writes them without extrapolation.
+stamps do not increase; S29b: never for a character, whose body on the host would run into what blocked it on its
+owner); `stepNetworkOnly` writes them without extrapolation. The host's view of a client-owned character (S29a/b): its
+forced-kinematic body in the layer `Character` at that pose, after the update carrying the owner's
+`CharacterBody::moveVelocity` (§11).
 
 S16b (the tech demos, §18.4): a driving client's input is the game's control component on its **driver entity** next
 to `PlayerInput` (the racing `VehicleControls`, the flight `AircraftControls`; `OwnerAuthoritative`, written by the
@@ -3719,8 +3776,10 @@ S15 implementation (`engine/net/`; `docs/stages/S15_transport_messages.plan.md`)
   The engine's messages since S26: `JoinRequest` 0, `JoinReject` 1, `JoinAccept` 2 (frozen), `Spawn`, `Destroy`,
   `Hierarchy`, `ComponentChange`, `Snapshot`, `OwnerState`, `OwnerCommand`, `PlayerAction`, `Ping`, `Pong` (3..12),
   `Resync` (13, version 2), `Despawn` (14), `TerrainModification` (15), `TombstoneModification` (16), `ChunkInterest`
-  (17), `ChunkSnapshot` (18), `ChunkIndex` (19); `TerrainChunkState`, `GenerationState` and `ChunkRecordState` are
-  removed (no backward compatibility of the wire format).
+  (17), `ChunkSnapshot` (18), `ChunkIndex` (19), S27b `RegionInterest` (20), `RegionSnapshot` (21), S29b
+  `PushImpulse` (22: owner -> host, State, unreliable; §11 "Pushing"); `TerrainChunkState`, `GenerationState` and
+  `ChunkRecordState` are removed (no backward compatibility of the wire format). S29b (protocol 5): `JoinAccept` /
+  `Resync` flag bit 1 carries the host's `WorldConfig::clientPush`.
 
 Internet sessions need NAT traversal: candidates in S33 are Steam Networking Sockets (relay, NAT traversal) and ENet
 (LAN, tests), both behind the `Transport` interface (§13.1). `using MessageId = uint16_t;` with an `EngineMessage` enum
@@ -4348,7 +4407,8 @@ void registerEngineScenarios(ScenarioList& s)
   world's listener dispatch is not re-entrant: `World::step`/`advance` and the world API's edits are refused inside a
   step listener in every build).
 - `ScenarioWorld` overrides the radii of every `SpaceTemplate` with small defaults (`fullRadius = simulationRadius =
-  interestRadius = clientPhysicsRadius = 128`, `prefetchMargin = 0`), which a scenario can raise; it requests no visual
+  interestRadius = clientPhysicsRadius = 128`, `prefetchMargin = 0`; `clientPhysicsRadius` [exists: S29b]), which a
+  scenario can raise; it requests no visual
   tiles or far content, but builds content render sets around the players on every peer (S23b:
   `ContentCentres::Players` on every world's recording sink; only spaces with slots or static parts). [exists: S23a] `fullRadius` is lowered to at most 128 m (a scenario that needs content farther
   away moves its Player there); the worlds of a setup share one content cache (`WorldSetup::sharedContent`: the runner
@@ -4685,9 +4745,11 @@ and an atlas face; `tests/test_engine_far_render.cpp`: the sink's files, the gol
   `resident_chunks`) and asserts 0 streaming stalls; CI: 2 islands, 4 players, 5 edited chunks, 5 containers, 4 NPCs,
   scaled radii, 60 steps unpaced. S29 runs it without clients (an upper bound of the host's character cost), S32 adds 7
   loopback clients and reports the upload per client; the step time is reported against §17.10.
-- Physics benchmark [exists: S28a, S29a `CharacterStep`] (`SAIGA_PHYSICS_BENCHMARK=full`): S29a adds the character
-  mover with 10, 100 and 1000 characters walking and idle on a 2 m height field among 100 boxes (the mover's ms per
-  step and per character, the physics update).
+- Physics benchmark [exists: S28a, S29a `CharacterStep`, S29b `ProxyStep`] (`SAIGA_PHYSICS_BENCHMARK=full`): S29a adds
+  the character mover with 10, 100 and 1000 characters walking and idle on a 2 m height field among 100 boxes (the
+  mover's ms per step and per character, the physics update); S29b a client among 100 and 1000 moving host bodies (the
+  client's physics step with the proxies' placement and the broad-phase rebuilds) and the encoded size of a walking
+  character's `CharacterBody` (186 bytes).
 - Terraforming benchmark [exists: S22, extended in S28] `game_world --benchmark terraform` (window, 1920 x 1080; the
   edit schedule in the game's `TerraformBenchmark`, `WorldBenchmark` only knows the name and the static pose: eye
   (e, g + 300, e - 28) looking at (e, g, e), e = `kPrototypeAreaCentre` - 128 (S36; 3968 before), g the ground
@@ -4824,7 +4886,8 @@ colliders; a residency test that counts parts runs without `PartColliders` (`Phy
 S28b: the vehicle tests drive one car on the floor plane of a flat space. S29a: the character tests run on the flat
 setup with a few test statics (stairs, block, ramps) and one 2 m hook space; the host_step benchmark's CI form is 60
 unpaced steps with scaled radii (`test_engine_character` 0.1 s, `test_engine_character_scenarios` 0.45 s,
-`test_engine_host_step_benchmark` 0.15 s).
+`test_engine_host_step_benchmark` 0.15 s). S29b: `test_engine_character_net` (a host and a client on the character
+setup, 0.06 s); the character scenarios with S29b's six scenarios 0.65 s.
 
 ## 18. Files, names and cookbook
 
@@ -4905,7 +4968,7 @@ these stages keeps the demos working and shows its feature in them (screenshots 
 | Game | Shows | Directory, executable |
 |---|---|---|
 | Flight simulator | the large world and efficient rendering: a small airplane over a 32 km generated overworld (S23c: the integer `OverworldGenerator`: land over the 32 km space with mountain ranges, inland seas, rivers and lakes, ruin sites, forests, rocks and ruins to the horizon: tier-1 far content with impostors since S27e, CDLOD terrain); flight model with lift, drag, stall and crashes; the demo mode's autopilot flies a circuit past the fixed ruin | `samples/games/flight/`, `game_flight` |
-| Platformer | character animation: one level of platforms, a humanoid of boxes with procedural skeletal animation (idle, walk and run cycles blended by speed, jump and fall poses, landing squash; blend weights sum to 1), the hero on the engine's `CharacterVirtual` (S29a: a capsule against the level's boxes and ramps as setup statics, the outdoor space without a floor plane; the game's `characterControllerSystem` keeps coyote time, jump buffer, variable jump height through `gravityFactor` and the accelerations; a staircase and a 30-degree ramp beside the start; co-op heroes block and push each other); the demo runner plays the level; S21: an enclosed cellar (space 1) behind a door (`SpaceLink`, the interact action F, the engine's `spaceLinkSystem`), `--demo --cellar` runs the demo through it | `samples/games/platformer/`, `game_platformer` |
+| Platformer | character animation: one level of platforms, a humanoid of boxes with procedural skeletal animation (idle, walk and run cycles blended by speed, jump and fall poses, landing squash; blend weights sum to 1), the hero on the engine's `CharacterVirtual` (S29a: a capsule against the level's boxes and ramps as setup statics, the outdoor space without a floor plane; the game's `characterControllerSystem` keeps coyote time, jump buffer, variable jump height through `gravityFactor` and the accelerations; a staircase and a 30-degree ramp beside the start; co-op heroes block and push each other, S29b across peers through proxies; S29b: three 20 kg crates on the start island (`spawnCrates`), which the co-op client's demo pilot pushes first through `PushImpulse` (the crate route; `--coop --demo --crates` starts without the pre-simulation); the hero's `maxStrength` 300 N); the demo runner plays the level; S21: an enclosed cellar (space 1) behind a door (`SpaceLink`, the interact action F, the engine's `spaceLinkSystem`), `--demo --cellar` runs the demo through it | `samples/games/platformer/`, `game_platformer` |
 | Racing | physics and world: a car on Jolt's vehicle constraint (S28b: `Collider` + `RigidBody` + `WheeledVehicle` from `VehicleParameters` v2; before: a transitional spring-damper model) on a closed track placed on gentle, tree-poor land of the world prototype (the track a collision mesh, the terrain a height field); checkpoints and lap times; the demo mode's AI driver races | `samples/games/racing/`, `game_racing` |
 
 `game_world` (the world prototype on `EngineApp`, §19) has a terraform mode since S22 (game policy, D14): T toggles it,
@@ -5194,7 +5257,7 @@ GitHub Actions; "local" = GPU checks with MCP.
 | S27e | Flight to the horizon | `flight_overworld` v2 with hierarchical slots, far content and impostors in the flight demo, `fullRadius` 1200 m, `--benchmark crossing` (also headless) (§18.4) | S27c, S27d | flight across 32 km at 200 m/s: 0 streaming stalls; p99, max frame time and the far GPU time reported (local); flight demo flight to the horizon reviewed (local) [exists] |
 | S27f | Rendering efficiency (done: Tier 1; `docs/stages/S27f_render_efficiency.plan.md`) | The same image for less GPU and CPU time (§10.4, §10.7); Tier 2 (an almost invisible difference) was dropped | S27e | the goldens within tolerance; the flight crossing at noon and at 16:00 before and after each item (local) |
 | S28 | Physics core (done: S28a core, S28b vehicles and the racing demo) | Jolt required by the engine (CMake default, all engine CI jobs), `PhysicsWorld`, terrain and compound colliders, edit patches, bodies (recreated from components on load), `collisionAssets`, contacts (§7.9, §11); tech demo: the racing car on Jolt (vehicle constraint) | S24 | physics scenarios incl. the repeat and save/load variants; an edit on a chunk corner without a rebuild; Jolt's diagonal equals the terrain surface rule (CI); terraforming benchmark re-run with collider patches within §17.10 (local); `AGENTS.md` updated (`SAIGA_WITH_JOLT` default); the racing demo drives on Jolt (local) |
-| S29 | Characters and proxies (S29a done: characters; S29b: proxies and pushing) | `CharacterVirtual` movers, client proxy bodies (§11, §13.3); tech demo: the platformer character on `CharacterVirtual` | S28, S16, S16b | character scenarios incl. host + client (CI); `host_step` (`SAIGA_HOST_STEP_BENCHMARK=full`) without clients within §17.10 and with 0 streaming stalls (local); the platformer demo runs on `CharacterVirtual` (local) |
+| S29 | Characters and proxies (done: S29a characters, S29b proxies and pushing) | `CharacterVirtual` movers, client proxy bodies, `PushImpulse` (§11, §13.3); tech demo: the platformer character on `CharacterVirtual`, its crates pushed by the co-op client | S28, S16, S16b | character scenarios incl. host + client (CI); `host_step` (`SAIGA_HOST_STEP_BENCHMARK=full`) without clients within §17.10 and with 0 streaming stalls (local); the platformer demo runs on `CharacterVirtual` (local) |
 | S30 | Placed pieces | Piece types, per-chunk piece arrays, stamped pieces of prefabs, rendering, merged far meshes per region and summary input, colliders, light descriptions (through `RenderScene::addLights`, one list per chunk, S36b), queries, live modifications (§12.5); its `game_world` baselines stay on the prototype fixture | S27, S28 | build-a-wall scenario incl. save/load and host + client (CI); synchronous cell rebuild for a piece edit in a full base cell within the step budget; `host_step` re-run with the placed-piece base (local) |
 | S32 | Network production | Interest radius, snapshot rate (20 Hz), cosmetic events, loss and reordering handling, snapshot packets (§13.4) | S29, S26 | all scenarios pass in the host + client variant with seeded loss and reordering (CI); `--benchmark host_step` with 7 clients within the step budget, upload per client reported against §17.10 (local) |
 | S33 | Sessions and transport | UDP / Steam Networking transport, drop-in/out, character files (§13.6, §13.7, §15.4) | S32, S25, S30 | character file round trip incl. a rejoin of the same world (`Persistent` IDs kept) and a rejoin with the file of an older commit (receives the loaded commit's character); deposit, disconnect, commit, crash, rejoin: no duplicate item; leave and rejoin before the next commit: no item lost; a loopback disconnect removes the group and emits `PlayerDisconnectedEvent` (CI); two-process co-op session over UDP, join data reported against §17.10 (local) |

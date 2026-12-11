@@ -45,11 +45,18 @@ class SAIGA_ENGINE_API InterpolationBuffer
     void push(double step, SpaceId space, const Vec3& position, const Quat& rotation, uint8_t counter);
     // false: empty. snapped: a teleport counter or space change at or before t since the last sample() call
     bool sample(double t, SpaceId& space, Vec3& position, Quat& rotation, bool& snapped);
+    // S29b (C13): the pose sample() would give at t, without its bookkeeping (no sample is dropped, the snap state is
+    // unchanged); counter: the teleport counter of the sample in use. false: empty
+    bool peek(double t, SpaceId& space, Vec3& position, Quat& rotation, uint8_t* counter = nullptr) const;
+    // The step of the newest sample (0: empty)
+    double newestStep() const { return samples.empty() ? 0.0 : samples.back().step; }
     bool empty() const { return samples.empty(); }
     size_t size() const { return samples.size(); }
     void clear() { samples.clear(); }
 
    private:
+    // The interpolated pose at t and the counter of the sample in use (samples not empty)
+    void lookup(double t, SpaceId& space, Vec3& position, Quat& rotation, uint8_t& counter) const;
     std::deque<Sample> samples;
     bool haveSampled       = false;
     uint8_t sampledCounter = 0;

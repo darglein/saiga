@@ -304,6 +304,8 @@ if (MODULE_ENGINE)
     saiga_test(test_engine_character.cpp "saiga_engine")
     # The character scenarios in every variant (plain, repeat, save/load, host + client)
     saiga_test(test_engine_character_scenarios.cpp "saiga_engine")
+    # S29b: proxies, PushImpulse and ownerImpulse on client-owned characters (a host and a client over loopback)
+    saiga_test(test_engine_character_net.cpp "saiga_engine")
     # The non-gating host_step benchmark (SAIGA_HOST_STEP_BENCHMARK=full: the local form)
     saiga_test(test_engine_host_step_benchmark.cpp "saiga_engine")
 

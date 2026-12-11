@@ -114,6 +114,10 @@ struct WorldConfig
     NetworkConfig network;
     // S28a: the physics (capacities, gravity, the collider parameters; §11)
     PhysicsConfig physics;
+    // S29b (§11 "Pushing", C14): clients push host-owned dynamic bodies with their characters (PushImpulse, validated
+    // and finished on the host); false: the host drops every push and clients send none (the host's value reaches them
+    // in JoinAccept / Resync)
+    bool clientPush = true;
 };
 
 struct WorldSetup
@@ -1004,8 +1008,9 @@ class SAIGA_ENGINE_API World
     }
     // Host (P18): an impulse on a root's body: for a host-owned root physics().addImpulse; S29a: a host-owned
     // character (CharacterBody) gets J / mass at once, the vertical part in CharacterBody::velocity, the horizontal
-    // part in its decaying externalVelocity. A client-owned root is refused (asserts, a log line in release) until S29b
-    // (characters through OwnerCommand kImpulse)
+    // part in its decaying externalVelocity; S29b (C15): a client-owned character through OwnerCommand kImpulse,
+    // applied the same way by its owner in phase 1 (sent once the root is spawned). Another client-owned root is
+    // refused (asserts, a log line in release: owners simulate no other bodies)
     void ownerImpulse(Entity e, const Vec3& impulse);
     // Engine-internal: the resource check of the validation mode for World services outside World (the physics
     // queries)
@@ -1215,6 +1220,8 @@ class SAIGA_ENGINE_API World
     // S27b: the region-level sync (rejected input)
     friend class HostRegionSubscriptions;
     friend class ClientRegionSync;
+    // S29b: the PushImpulse handler rejects malformed input (PhysicsWorld::queuePush)
+    friend class PhysicsWorld;
     NetRole role     = NetRole::Host;
     uint8_t selfPeer = 0;
     std::unique_ptr<Replication> repl;

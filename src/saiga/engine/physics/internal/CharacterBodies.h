@@ -54,6 +54,7 @@ struct CharacterEntry
 // The settings of a CharacterBody are usable (finite, mass > 0 also as float, maxStrength >= 0, maxSlope in (0, pi/2],
 // stepHeight and stickDown >= 0, externalDamping >= 0, finite state); false: error names the problem
 bool validCharacterBody(const CharacterBody& b, std::string& error);
+// (the velocities: at most kMaxCharacterSpeed, CharacterBody.h)
 
 }  // namespace PhysicsDetail
 }  // namespace Engine

@@ -13,6 +13,7 @@
 #include "saiga/engine/ecs/Ids.h"
 #include "saiga/engine/ecs/Visit.h"
 
+#include <cmath>
 #include <cstdint>
 
 namespace Saiga
@@ -63,7 +64,11 @@ struct CharacterBody
     // Horizontal knockback added to every update and decaying by exp(-externalDamping * dt) (written by
     // World::ownerImpulse or the game)
     Vec3 externalVelocity = Vec3::Zero();
-    GroundState ground    = GroundState::InAir;
+    // S29b: the velocity the mover commanded in the last update (C5's velocity incl. the external part, before the
+    // contacts; zero while held): the velocity other characters are pushed with (Jolt's rule, C6), also by the host's
+    // body of a client-owned character and by clients' proxies of characters, and the bound of a PushImpulse (C14)
+    Vec3 moveVelocity  = Vec3::Zero();
+    GroundState ground = GroundState::InAir;
     Vec3 groundNormal = Vec3::Zero(), groundVelocity = Vec3::Zero();
     // The entity it stands on (none: a world collider, or not supported)
     Entity groundEntity;
@@ -83,12 +88,35 @@ struct CharacterBody
         v("collideWithCharacters", collideWithCharacters);
         v("velocity", velocity);
         v("externalVelocity", externalVelocity);
+        v("moveVelocity", moveVelocity);
         v("ground", ground, EnumNames{groundNames});
         v("groundNormal", groundNormal);
         v("groundVelocity", groundVelocity);
         v("groundEntity", groundEntity);
     }
 };
+
+// An impulse J on a character (World::ownerImpulse, applied by the owner; S29a/S29b C15): J / mass at once, the
+// vertical part into velocity, the horizontal part into the decaying externalVelocity. false: a mass that is not
+// finite and positive, a non-finite impulse, or a result beyond kMaxCharacterSpeed (nothing changes; CodeRabbit:
+// DBL_MAX on 0.5 kg stored an infinite velocity and the mover refused the character until the game repaired it)
+inline bool addCharacterImpulse(CharacterBody& c, const Vec3& impulse)
+{
+    if (!(c.mass > 0) || !std::isfinite(c.mass) || !impulse.allFinite()) return false;
+    const Vec3 dv = impulse / c.mass;
+    Vec3 velocity = c.velocity;
+    velocity.y() += dv.y();
+    const Vec3 external = c.externalVelocity + Vec3(dv.x(), 0, dv.z());
+    // The complete resulting vectors, as the validation of the mover checks them (CodeRabbit: a vertical part within
+    // the limit on top of a fast horizontal velocity made the whole velocity too large, and the mover refused the
+    // character)
+    if (!velocity.allFinite() || !external.allFinite() || !(velocity.norm() <= kMaxCharacterSpeed) ||
+        !(external.norm() <= kMaxCharacterSpeed))
+        return false;
+    c.velocity         = velocity;
+    c.externalVelocity = external;
+    return true;
+}
 
 // The Collider of an upright capsule of the given radius and total height whose bottom is at the entity (Transform is
 // the character's feet)

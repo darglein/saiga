@@ -24,6 +24,7 @@
 #include "saiga/engine/components/RigidBody.h"
 #include "saiga/engine/components/Transform.h"
 #include "saiga/engine/core/Profiler.h"
+#include "saiga/engine/net/Replication.h"
 #include "saiga/engine/physics/CollisionAssets.h"
 #include "saiga/engine/physics/Systems.h"
 #include "saiga/engine/physics/internal/Convert.h"
@@ -45,6 +46,18 @@ namespace
 {
 // A knockback (externalVelocity) below this is over (m/s)
 constexpr double kExternalRest = 1e-3;
+
+// v with a length of at most kMaxCharacterSpeed, scaled by the largest component first (CodeRabbit: the norm of 1e200
+// overflowed to infinity and the clamp zeroed the velocity)
+Vec3 clampSpeed(const Vec3& v)
+{
+    const double largest = std::max({std::abs(v.x()), std::abs(v.y()), std::abs(v.z())});
+    if (!(largest > 0)) return v;
+    const Vec3 unit = v / largest;
+    const double n  = unit.norm();
+    // A hair below the limit, so the rounded result passes the norm check of validCharacterBody
+    return n * largest <= kMaxCharacterSpeed ? v : Vec3(unit * (kMaxCharacterSpeed * (1 - 1e-9) / n));
+}
 
 // What a mover collides with (C6): world colliders and static bodies, moving bodies, and the bodies of characters it
 // does not simulate when it collides with characters; never sensors, pass-through characters or inner bodies (the
@@ -145,10 +158,15 @@ bool validCharacterBody(const CharacterBody& b, std::string& error)
             "externalDamping >= 0";
         return false;
     }
-    if (!b.velocity.allFinite() || !b.externalVelocity.allFinite())
+    // The velocities are owner-authoritative bytes on every other peer (review: a moveVelocity of 1e300 became inf as
+    // float and hit Jolt's assert on the host): finite and at most Jolt's maximum linear velocity
+    for (const Vec3* v : {&b.velocity, &b.externalVelocity, &b.moveVelocity})
     {
-        error = "finite velocity and externalVelocity";
-        return false;
+        if (!v->allFinite() || !(v->norm() <= kMaxCharacterSpeed))
+        {
+            error = "finite velocity, externalVelocity and moveVelocity of at most 500 m/s";
+            return false;
+        }
     }
     return true;
 }
@@ -311,6 +329,8 @@ void PhysicsWorld::Impl::stepCharacters(double dt)
     const bool host      = w.isHost();
     const bool streaming = w.streaming();
     const Vec3 gravity   = cfg.gravity;
+    // S29b (C14): a client sends the pushes of its characters on host bodies when the host accepts them
+    const bool pushes = !host && w.replication().clientPush();
     // A character does not collide with the bodies of its own subtree (review: a solid kinematic child overlapping the
     // capsule propelled its character; children are re-placed only after the mover)
     class OwnSubtreeFilter final : public JPH::BodyFilter
@@ -382,6 +402,9 @@ void PhysicsWorld::Impl::stepCharacters(double dt)
         if (!(reg.flags(e) & Registry::kSimulated) || !valid ||
             heldAt(it->second, fromR(it->second.character->GetPosition())))
             it->second.character->SetLinearVelocity(JPH::Vec3::sZero());
+        // S29b: a frozen character publishes no commanded velocity
+        if (!(reg.flags(e) & Registry::kSimulated) && cb.moveVelocity != Vec3::Zero())
+            reg.get<CharacterBody>(e).moveVelocity = Vec3::Zero();
     }
     for (auto& s : spaces)
         if (s && s->characterListDirty) rebuildCharacterList(*s);
@@ -505,13 +528,7 @@ void PhysicsWorld::Impl::stepCharacters(double dt)
             // index overflowed)
             // Scaled by the largest component first (CodeRabbit: the norm of 1e200 overflowed to infinity and the clamp
             // zeroed the velocity)
-            const double largest = std::max({std::abs(vel.x()), std::abs(vel.y()), std::abs(vel.z())});
-            if (largest > 0)
-            {
-                const Vec3 unit    = vel / largest;
-                const double speed = unit.norm() * largest;
-                if (!(speed <= kMaxCharacterSpeed)) vel = unit * (kMaxCharacterSpeed / unit.norm());
-            }
+            vel = clampSpeed(vel);
             // C9: held where the colliders under the character (now and after the step) are missing
             const Vec3 from = fromR(v.GetPosition());
             const bool held = heldAt(c, from) || heldAt(c, from + vel * dt);
@@ -519,6 +536,7 @@ void PhysicsWorld::Impl::stepCharacters(double dt)
             {
                 holds++;
                 v.SetLinearVelocity(JPH::Vec3::sZero());
+                if (body.moveVelocity != Vec3::Zero()) body.moveVelocity = Vec3::Zero();
                 return;
             }
             listener.allowSliding =
@@ -531,6 +549,7 @@ void PhysicsWorld::Impl::stepCharacters(double dt)
             settings.mWalkStairsStepUp     = JPH::Vec3(0, float(body.stepHeight), 0);
             v.ExtendedUpdate(float(dt), toF(g), settings, broadPhase, layers, bodies, shapes, tempAllocator());
             v.SetListener(nullptr);
+            if (pushes) sendPushes(e, v, vel);
             if (intent.jumpSpeed != 0) intent.jumpSpeed = 0;
 
             // C8: the write-back, only what changed
@@ -569,10 +588,18 @@ void PhysicsWorld::Impl::stepCharacters(double dt)
                 const double de = external.dot(h);
                 if (de < 0) external -= de * h;
             }
-            const Vec3 velocity = out - external;
+            // Every written velocity within kMaxCharacterSpeed: other peers validate the owner's bytes against it (the
+            // differences and the gravity term could exceed the clamped command, and the character was then refused)
+            const Vec3 velocity = clampSpeed(out - external);
             external *= std::exp(-body.externalDamping * dt);
             if (external.squaredNorm() < kExternalRest * kExternalRest) external = Vec3::Zero();
+            external = clampSpeed(external);
             if (velocity != body.velocity) body.velocity = velocity;
+            // S29b: the commanded velocity (what other characters are pushed with, on every peer), without this step's
+            // gravity: a standing character's is zero, so the host's body of an idle client character can sleep
+            // (review: it was (0, -g dt, 0) and kept its space updating every step)
+            const Vec3 moveVelocity = clampSpeed(vel - g * dt);
+            if (moveVelocity != body.moveVelocity) body.moveVelocity = moveVelocity;
             if (external != body.externalVelocity) body.externalVelocity = external;
             const GroundState ground = groundStateOf(v.GetGroundState());
             if (ground != body.ground) body.ground = ground;

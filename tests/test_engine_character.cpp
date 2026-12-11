@@ -840,6 +840,20 @@ TEST(CharacterBody, OwnerImpulseRefusesOverflow)
     EXPECT_TRUE(w.physics().hasCharacter(e));
 }
 
+// Regression (CodeRabbit): the impulse check tested the vertical part alone, so 400 m/s up on a character already at
+// 400 m/s sideways was stored and the mover refused the whole velocity from then on; the complete result is checked
+TEST(CharacterBody, ImpulseBeyondTheLimit)
+{
+    World w(characterSetup());
+    const Entity e = spawnCharacter(w, Vec3(100, 0, 100));
+    w.step(5);
+    CharacterBody b = body(w, e);
+    b.velocity      = Vec3(400, 0, 0);
+    EXPECT_FALSE(addCharacterImpulse(b, Vec3(0, 70 * 400, 0)));
+    EXPECT_EQ(b.velocity, Vec3(400, 0, 0));
+    EXPECT_TRUE(addCharacterImpulse(b, Vec3(0, 70 * 10, 0)));
+}
+
 // Regression (CodeRabbit): a client reported no active characters (the inner bodies were counted on the host only)
 TEST(CharacterBody, ClientCountsActiveCharacters)
 {

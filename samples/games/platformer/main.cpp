@@ -7,10 +7,12 @@
 /**
  * Platformer tech demo (samples/games/platformer, docs/engine_design.md §18.4) on the engine app: one level and an
  * enclosed cellar behind a door (S21), a procedurally animated character on the engine's CharacterVirtual (S29a: the
- * level is collision geometry; a staircase and a ramp beside the start; co-op heroes block and push each other). --demo: the character runs through the level
- * by itself; --demo --cellar: through the cellar first (the screenshot shows the cellar). --scenarios: the game's
- * scenarios. --coop [delay]: co-op over loopback in one process (S16b): the client's hero next to the host's demo
- * runner (with --demo the client's hero is run by the demo runner on the client too).
+ * level is collision geometry; a staircase and a ramp beside the start; co-op heroes block and push each other).
+ * --demo: the character runs through the level by itself; --demo --cellar: through the cellar first (the screenshot
+ * shows the cellar). --scenarios: the game's scenarios. --coop [delay]: co-op over loopback in one process (S16b): the
+ * client's hero next to the host's demo runner (with --demo the client's hero is run by the demo runner on the client
+ * too; S29b: it first pushes a crate of the start island through PushImpulse, then runs the level; --coop --demo
+ * --crates: without the pre-simulation, the screenshot shows the push).
  *
  * Controls (data/platformer/input.json): WASD move (relative to the camera), shift walk, space jump, F use a door, Q/E
  * turn the camera, R restart, G GUI, ESC quit.
@@ -23,6 +25,8 @@
 #include "games/common/Environment.h"
 #include "games/platformer/PlatformerRender.h"
 
+#include <stdexcept>
+
 using namespace Saiga;
 using namespace Saiga::Engine;
 using namespace Saiga::Game;
@@ -32,6 +36,7 @@ using namespace Saiga::Game;
 // (S29a: re-recorded on CharacterVirtual, unchanged)
 constexpr int kSoloCellarSteps = 108;  // entry 33, stay 270 (Plain)
 constexpr int kCoopCellarSteps = 142;  // entry 67, stay 270 (HostClientDelay, the client's hero)
+constexpr int kCratePushSteps  = 100;  // --coop --demo --crates: the client's hero is at the first crate (S29b)
 
 int main(int argc, char** argv)
 {
@@ -67,14 +72,21 @@ int main(int argc, char** argv)
     setup.onCameraReleased         = [&](EngineApp&) { renderer.cameraReleased(); };
 
     return engineMain(
-        argc, argv, setup, {"--demo", "--cellar"},
+        argc, argv, setup, {"--demo", "--cellar", "--crates"},
         [](EngineApp& app, const AppOptions& options)
         {
             // The start state on the host (the hidden host world with --coop; the client's hero comes
             // from the join policy): the doors of the cellar (S21), then the heroes
             World& start      = app.startWorld();
             const bool cellar = options.has("--cellar");
+            // The crate push is on the outdoor route (CodeRabbit: with --cellar the client's pilot took the cellar
+            // route and the pre-simulation showed no push)
+            if (cellar && options.has("--crates"))
+                throw std::runtime_error(
+                    "--crates and --cellar exclude each other (the crates are on the outdoor route)");
             spawnDoors(start);
+            // S29b: the crates of the start island (with --coop the client's demo pilot pushes the first one)
+            spawnCrates(start);
             if (options.has("--demo") || options.coop)
                 spawnDemoRunner(start, cellar ? PlatformerRoute::Cellar : PlatformerRoute::Outdoor);
             else
@@ -83,7 +95,12 @@ int main(int argc, char** argv)
             // bridge; with --cellar in the middle of the stay in the cellar: N = entry + stay / 2 - 60
             // steps before the capture of frame 60, from demo_runner_visits_the_cellar (solo) and
             // pilot_visits_the_cellar in HostClientDelay (co-op, the client's hero); S21)
-            if (options.has("--demo"))
+            // S29b: --coop --demo --crates runs to the client's hero pushing the first crate instead, so a screenshot a
+            // few frames later shows the push whatever the frame rate (CodeRabbit: frame 115 of a 240 fps run came
+            // before the contact)
+            if (options.has("--demo") && options.has("--crates"))
+                app.stepAll(kCratePushSteps);
+            else if (options.has("--demo"))
                 app.stepAll(cellar ? (options.coop ? kCoopCellarSteps : kSoloCellarSteps) : int(60 * 4.6));
         });
 }

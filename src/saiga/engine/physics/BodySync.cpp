@@ -27,6 +27,7 @@
 #include "saiga/engine/physics/internal/PhysicsWorldImpl.h"
 #include "saiga/engine/world/World.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <vector>
@@ -151,6 +152,9 @@ void PhysicsWorld::Impl::consumeLog()
                     auto ct = characters.find(r.entity.index);
                     if (ct != characters.end() && ct->second.entity == r.entity) removeCharacter(r.entity.index);
                     characterOverflow.erase(r.entity);
+                    // S29b: a client's proxy too
+                    auto pt = proxies.find(r.entity.index);
+                    if (pt != proxies.end() && pt->second.entity == r.entity) removeProxy(r.entity.index);
                 }
                 else if (c == Parent::id || c == NetOwner::id || c == WheeledVehicle::id || c == CharacterBody::id)
                     markForCreation(r.entity);
@@ -173,12 +177,14 @@ void PhysicsWorld::Impl::createMarked()
         auto it = bodies.find(e.index);
         if (it != bodies.end()) removeBody(e.index);
         if (characters.count(e.index)) removeCharacter(e.index);
+        // S29b: a client's proxy is created again by updateProxies (shape, layer, owner)
+        if (proxies.count(e.index)) removeProxy(e.index);
         characterOverflow.erase(e);
         const Registry& reg = w.registry();
         if (!reg.alive(e) || !reg.has<Collider>(e) || !reg.has<RigidBody>(e)) continue;
         // S29a (C2, C4): a character this peer owns gets its CharacterVirtual (on a client only the presence of
         // RigidBody counts: it is not replicated); the host gives a client-owned character its forced-kinematic body
-        // (layer Character, C6); a client creates no other bodies (S29b's proxies)
+        // (layer Character, C6); a client creates no other bodies (S29b: its proxies are updateProxies')
         if (reg.has<CharacterBody>(e))
         {
             if (w.ownerOf(e) == w.localPeer())
@@ -447,6 +453,14 @@ void PhysicsWorld::Impl::syncBodies(double dt)
                 if (bi.GetObjectLayer(b.id) != layer) bi.SetObjectLayer(b.id, layer);
             }
         }
+        // S29b: a client-owned character's body leaves the step-ahead pose and the commanded velocity of the movers
+        // (characterBodyVelocities) before the update
+        if (b.characterVelocity)
+        {
+            bi.SetPositionAndRotation(b.id, toR(b.lastPos), toQ(b.lastRot), JPH::EActivation::DontActivate);
+            bi.SetLinearAndAngularVelocity(b.id, JPH::Vec3::sZero(), JPH::Vec3::sZero());
+            b.characterVelocity = false;
+        }
         // S29a (C4): a character's body follows its collideWithCharacters (Character / CharacterPassThrough)
         if (b.character)
         {
@@ -581,6 +595,34 @@ void PhysicsWorld::Impl::syncBodies(double dt)
     {
         removeBody(e.index);
         createBody(e);
+    }
+}
+
+void PhysicsWorld::Impl::characterBodyVelocities(double dt)
+{
+    const Registry& reg = w.registry();
+    for (auto& [index, b] : bodies)
+    {
+        if (!b.character || b.joltType != JPH::EMotionType::Kinematic) continue;
+        SpaceSystem* s = space(b.space);
+        if (!s) continue;
+        // The owner's bytes, validated at use (review: a moveVelocity of 1e300 aborted the host in Jolt's assert)
+        const CharacterBody* c = reg.tryRead<CharacterBody>(b.entity);
+        // Only while its owner is connected (review: a save loaded without that client, or a client that left, kept the
+        // last owner velocity on the body forever)
+        const std::vector<uint8_t>& peers = w.connectedPeers();
+        const bool connected              = std::find(peers.begin(), peers.end(), w.ownerOf(b.entity)) != peers.end();
+        std::string error;
+        const Vec3 v = connected && c && validCharacterBody(*c, error) ? c->moveVelocity : Vec3::Zero();
+        if (v == Vec3::Zero()) continue;
+        // One step ahead along the horizontal part: a resting character that touches it at contact distance 0 is not
+        // pushed by the velocity alone (Jolt solves the floor first and stops at the velocity reversal), a penetrating
+        // one is (as by a local character, whose own update moved into it)
+        JPH::BodyInterface& bi = s->system->GetBodyInterfaceNoLock();
+        bi.SetPositionAndRotation(b.id, toR(b.lastPos + Vec3(v.x(), 0, v.z()) * dt), toQ(b.lastRot),
+                                  JPH::EActivation::DontActivate);
+        bi.SetLinearVelocity(b.id, toF(v));
+        b.characterVelocity = true;
     }
 }
 

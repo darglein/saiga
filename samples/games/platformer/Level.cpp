@@ -173,6 +173,24 @@ std::vector<DemoWaypoint> outdoorRoute(const Level& outdoor)
     return route;
 }
 
+std::vector<Vec3> DemoCrates::centres()
+{
+    return {Vec3(-2.0, kHalf, -2.5), Vec3(-3.2, kHalf, -2.5), Vec3(-4.4, kHalf, -2.5)};
+}
+
+std::vector<DemoWaypoint> crateRoute(const Level& outdoor)
+{
+    // Behind the first crate, through it at walking speed (the crate ends about 1.6 m further, its front 1 m from the
+    // island's edge), aside (clear of the crate), then the outdoor level
+    const Vec3 crate = DemoCrates::centres()[0];
+    std::vector<DemoWaypoint> route;
+    route.push_back(DemoWaypoint{0, Vec3(crate.x(), 0, -0.6), false});
+    route.push_back(DemoWaypoint{0, Vec3(crate.x(), 0, -3.8), false, true});
+    route.push_back(DemoWaypoint{0, Vec3(-0.4, 0, -3.5), false});
+    for (const DemoWaypoint& w : outdoorRoute(outdoor)) route.push_back(w);
+    return route;
+}
+
 std::vector<DemoWaypoint> cellarRoute(const Level& outdoor)
 {
     // The entrance, the cellar's platforms, the exit, then the outdoor level from its first platform

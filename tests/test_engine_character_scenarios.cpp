@@ -12,6 +12,7 @@
 // a flat 2 m terrain (the chunk-border walk), the flat character setup with its test statics (stairs, block, ramps)
 // and an enclosed second space, a streaming hook world.
 
+#include "saiga/engine/components/RenderPose.h"
 #include "saiga/engine/components/SpaceLink.h"
 #include "saiga/engine/physics/PhysicsWorld.h"
 #include "saiga/engine/tools/ScenarioList.h"
@@ -40,6 +41,7 @@ namespace
 enum class CharacterScenarioComponent : uint8_t
 {
     Wander = uint8_t(PhysicsTestComponent::Count),
+    Platform,
     Count
 };
 
@@ -82,15 +84,46 @@ void wanderSystem(World& w, double dt)
         });
 }
 
+// S29b: a host kinematic platform (saved, host only) swinging along x around origin (2 m, a 4 s period) while active
+struct Platform
+{
+    static constexpr const char* name = "Platform";
+    static constexpr ComponentId id   = ComponentId(CharacterScenarioComponent::Platform);
+    static constexpr uint32_t version = 1;
+    Vec3 origin                       = Vec3::Zero();
+    double time                       = 0;
+    bool active                       = false;
+    template <class V>
+    void visit(V& v)
+    {
+        v("origin", origin);
+        v("time", time);
+        v("active", active);
+    }
+};
+
+void platformSystem(World& w, double dt)
+{
+    w.view<Transform, Platform>().each(
+        [&](Entity, Transform& t, Platform& p)
+        {
+            if (!p.active) return;
+            p.time += dt;
+            t.setPosition(p.origin + Vec3(2 * std::sin(6.283185307179586 * p.time / 4), 0, 0));
+        });
+}
+
 void registerComponents(Registry& r)
 {
     registerPhysicsTestComponents(r);
     r.registerComponent<Wander>(Replicate::Never);
+    r.registerComponent<Platform>(Replicate::Never);
 }
 void registerSystems(SystemList& s)
 {
     registerPhysicsTestSystems(s);
     s.add(Phase::Gameplay, "wander", wanderSystem, RunOn::Host);
+    s.add(Phase::Gameplay, "platform", platformSystem, RunOn::Host);
 }
 
 WorldSetup flatSetup()
@@ -163,6 +196,19 @@ SpaceId spaceOf(ScenarioWorld& w, Entity e)
 std::string str(double v)
 {
     return std::to_string(v);
+}
+
+// The position of e as the owner of observer sees it: the owner's Transform for its own entities, the RenderPose (the
+// proxy's pose, C13) of a remote entity on a client
+Vec3 seenBy(ScenarioWorld& w, Entity observer, Entity e)
+{
+    const uint8_t owner = w.world().alive(observer) ? w.world().ownerOf(observer) : 0;
+    if (!w.networked() || owner == 0 || w.world().ownerOf(e) == owner) return pos(w, e);
+    const Entity c = w.onClient(owner, e);
+    if (!c.valid()) return pos(w, e);
+    World& client = w.client(owner);
+    if (const RenderPose* r = client.tryRead<RenderPose>(c)) return r->position;
+    return client.read<Transform>(c).position();
 }
 
 // On the owner: a jump in the next step
@@ -394,6 +440,157 @@ void registerCharacterScenarios(ScenarioList& list)
               w.check(travelled > 5, "walked " + str(travelled) + " m");
               w.check((pos(w, npc) - Vec3(100, 0, 100)).norm() < 45, "within its range");
               w.check(std::abs(pos(w, npc).y()) < 0.05, "on the floor");
+          });
+
+    // ---- S29b: proxies and pushing (in the network variants the player's character runs on the client: it meets the
+    // host's bodies and NPCs as proxies, C13, and pushes boxes through PushImpulse, C14)
+
+    // The player walks a 10 kg host box at least 1 m; in the network variants through PushImpulse (applied, none
+    // rejected); the box is never faster than the character + 1 m/s (C14's double push: impulses and the host's
+    // kinematic body of the client's character). 10 kg: a client's push is one clamped impulse per step (maxStrength
+    // 100 N), below the floor friction of 20 kg (98 N); Jolt's own pushes of a host character apply it per contact
+    // solve. Measured: 3.5 m, at most 2.4 m/s (single world); 2.4-3.4 m, at most 2.53 m/s (with a client)
+    s.add("client_pushes_box",
+          [](ScenarioWorld& w)
+          {
+              const Entity p   = spawnCharacterPlayer(w, Vec3(100, 0, 100));
+              const Entity box = spawnBox(w.world(), Vec3(102, 0.5, 100), Vec3(0.5, 0.5, 0.5), MotionType::Dynamic, 10);
+              w.step(10);
+              w.move(p, Vec3(0.5, 0, 0));  // 2.5 m/s
+              double fastest = 0;
+              w.addStepListener([&]()
+                                { fastest = std::max(fastest, w.world().read<RigidBody>(box).linearVelocity.norm()); });
+              w.step(120);
+              const double moved = pos(w, box).x() - 102;
+              w.check(moved > 1, "the box moved " + str(moved) + " m");
+              w.check(fastest < 2.5 + 1, "the box's fastest speed " + str(fastest) + " m/s");
+              const PhysicsStats& ps = w.world().physics().stats();
+              if (w.networked() && w.world().ownerOf(p) != 0)
+                  w.check(ps.pushesApplied > 0 && ps.pushesRejected == 0,
+                          "pushes applied " + str(double(ps.pushesApplied)) + ", rejected " +
+                              str(double(ps.pushesRejected)));
+          });
+    // The player stands on a host kinematic platform swinging 2 m along x (a 4 s period): it is carried and stays on
+    // it within 0.05 m of its place, 0.2 m on a client (as its owner sees the platform: through the proxy's derived
+    // velocity)
+    s.add("character_rides_platform",
+          [](ScenarioWorld& w)
+          {
+              const Vec3 origin(300, 0.75, 100);
+              const Entity platform = spawnBox(w.world(), origin, Vec3(2, 0.25, 2), MotionType::Kinematic, 100);
+              Platform pl;
+              pl.origin = origin;
+              w.world().add<Platform>(platform, pl);
+              const Entity p = spawnCharacterPlayer(w, Vec3(300, 1.02, 100));
+              w.step(30);
+              const Vec3 offset                        = pos(w, p) - seenBy(w, p, platform);
+              w.world().get<Platform>(platform).active = true;
+              double worst                             = 0;
+              int notOnIt                              = 0;
+              w.addStepListener(
+                  [&]()
+                  {
+                      Vec3 d = pos(w, p) - seenBy(w, p, platform) - offset;
+                      d.y()  = 0;
+                      worst  = std::max(worst, d.norm());
+                      if (body(w, p).ground != GroundState::OnGround) notOnIt++;
+                  });
+              w.step(180);
+              // Measured: 0 in the single world, 0.05 / 0.17 / 0.09 m with a client (delay 0 / 2 / asynchronous): the
+              // client's clock slews (1 +- 1/8 host steps per step) while its proxy's velocity is per host step
+              w.check(worst < (w.networked() ? 0.2 : 0.05), "the largest drift on the platform " + str(worst) + " m");
+              w.check(notOnIt == 0, str(notOnIt) + " steps not on the ground");
+              w.check(std::abs(pos(w, p).y() - 1.0) < 0.05, "on the platform (y " + str(pos(w, p).y()) + ")");
+          });
+    // A host NPC and the player walk into each other (2 m/s each): they stop apart and never pass (on the player's
+    // owner through the NPC's proxy, on the host through the client character's kinematic body)
+    s.add("characters_block_each_other",
+          [](ScenarioWorld& w)
+          {
+              const Entity p   = spawnCharacterPlayer(w, Vec3(104, 0, 100));
+              const Entity npc = spawnCharacter(w.world(), Vec3(110, 0, 100));
+              w.step(10);
+              w.move(p, Vec3(0.4, 0, 0));
+              walk(w.world(), npc, Vec3(-2, 0, 0));
+              double closest = 1e9, closestHost = 1e9;
+              w.addStepListener(
+                  [&]()
+                  {
+                      closest     = std::min(closest, seenBy(w, p, npc).x() - pos(w, p).x());
+                      closestHost = std::min(closestHost, w.world().read<Transform>(npc).position().x() -
+                                                              w.world().read<Transform>(p).position().x());
+                  });
+              w.step(120);
+              w.check(closest > 2 * kRadius - 0.1, "the owner's closest distance " + str(closest) + " m");
+              w.check(closestHost > 2 * kRadius - 0.3, "the host's closest distance " + str(closestHost) + " m");
+              w.check(std::abs(pos(w, p).z() - 100) < 0.5 && std::abs(pos(w, npc).z() - 100) < 0.5, "no sideways slip");
+          });
+    // The player walks into a standing host NPC and pushes it at least 1 m in 2.5 s; then the NPC walks back into the
+    // standing player and pushes it at least 1 m (across peers in the network variants: the host's kinematic body of
+    // the client's character and the NPC's proxy carry the commanded velocity, CharacterBody::moveVelocity, one step
+    // ahead). Measured: 2.4 m and 3.2 m (single world); 1.5-2.3 m and 1.3-1.8 m (with a client: the pushed character
+    // runs ahead of the pusher's view by the interpolation delay)
+    s.add("character_pushes_character",
+          [](ScenarioWorld& w)
+          {
+              const Entity p   = spawnCharacterPlayer(w, Vec3(104, 0, 100));
+              const Entity npc = spawnCharacter(w.world(), Vec3(106, 0, 100));
+              w.step(10);
+              w.move(p, Vec3(0.5, 0, 0));
+              w.step(150);
+              w.move(p, Vec3::Zero());
+              const double pushed = pos(w, npc).x() - 106;
+              w.check(pushed > 1, "the player pushed the NPC " + str(pushed) + " m");
+              w.step(20);
+              const double start = pos(w, p).x();
+              walk(w.world(), npc, Vec3(-2.5, 0, 0));
+              w.step(150);
+              walk(w.world(), npc, Vec3::Zero());
+              const double back = start - pos(w, p).x();
+              w.check(back > 1, "the NPC pushed the player " + str(back) + " m");
+          });
+    // A 50 kg host box dropped onto the player's head: the pair's ContactEvent on the host (the client character's
+    // kinematic body there, its inner body in the single world), and the box comes to rest beside or on it, never
+    // inside
+    s.add("box_hits_client_character",
+          [](ScenarioWorld& w)
+          {
+              const Entity p = spawnCharacterPlayer(w, Vec3(100, 0, 100));
+              w.step(20);
+              const Entity box = w.world().spawn<Toucher>(Vec3(100.1, 4, 100), boxCollider(Vec3(0.3, 0.3, 0.3)),
+                                                          rigidBody(MotionType::Dynamic, 50));
+              int inside       = 0;
+              w.addStepListener(
+                  [&]()
+                  {
+                      const Vec3 b = pos(w, box), c = w.world().read<Transform>(p).position();
+                      Vec3 d = b - c;
+                      d.y()  = 0;
+                      if (d.norm() < kRadius && b.y() < c.y() + kHeight - 0.05) inside++;
+                  });
+              w.step(120);
+              const ContactCount& cc = w.world().read<ContactCount>(box);
+              w.check(cc.contacts > cc.worldContacts, "a ContactEvent with the character on the host (" +
+                                                          str(double(cc.contacts - cc.worldContacts)) + ")");
+              w.check(inside == 0, str(inside) + " steps inside the character");
+          });
+    // C15: a horizontal and a vertical ownerImpulse launch the player (in the network variants through OwnerCommand
+    // kImpulse to its owner): it rises, moves sideways and lands
+    s.add("owner_impulse_launches_character",
+          [](ScenarioWorld& w)
+          {
+              const Entity p = spawnCharacterPlayer(w, Vec3(100, 0, 100));
+              w.step(20);
+              const Vec3 start = pos(w, p);
+              w.world().ownerImpulse(p, Vec3(70 * 4, 70 * 5, 0));
+              double highest = 0;
+              w.addStepListener([&]() { highest = std::max(highest, pos(w, p).y()); });
+              w.step(100);
+              // 5 m/s up: about 1.27 m; 4 m/s sideways decaying at 4 /s: about 1 m
+              w.check(highest > 1.1 && highest < 1.4, "the highest point " + str(highest) + " m");
+              const double side = pos(w, p).x() - start.x();
+              w.check(side > 0.8 && side < 1.2, "moved sideways " + str(side) + " m");
+              w.check(body(w, p).ground == GroundState::OnGround, "landed");
           });
 }
 

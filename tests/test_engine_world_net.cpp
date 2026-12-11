@@ -454,12 +454,13 @@ TEST(JoinMessages, RoundTripsAndBounds)
     const std::vector<uint8_t> unknownReason{99, 0};
     EXPECT_FALSE(decodeJoinReject(unknownReason.data(), unknownReason.size(), rd, error));
 
-    // JoinAccept and Resync (one layout), with and without the generation info
+    // JoinAccept and Resync (one layout), with and without the generation info; S29b: the clientPush flag
     for (bool gen : {false, true})
     {
         JoinAccept a;
         a.epoch         = 7;
         a.hasGeneration = gen;
+        a.clientPush    = gen;
         if (gen) a.generation = generationInfoOf(w);
         bytes.clear();
         encodeJoinAccept(a, bytes);
@@ -467,6 +468,7 @@ TEST(JoinMessages, RoundTripsAndBounds)
         ASSERT_TRUE(decodeJoinAccept(bytes.data(), bytes.size(), ad, error)) << error;
         EXPECT_EQ(ad.epoch, 7u);
         EXPECT_EQ(ad.hasGeneration, gen);
+        EXPECT_EQ(ad.clientPush, gen);
         EXPECT_TRUE(ad.generation == a.generation);
         for (size_t cut = 0; cut < bytes.size(); ++cut)
             EXPECT_FALSE(decodeJoinAccept(bytes.data(), cut, ad, error, "Resync")) << cut;

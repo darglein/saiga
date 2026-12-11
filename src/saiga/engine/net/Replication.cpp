@@ -9,6 +9,7 @@
 
 #include "saiga/engine/net/Replication.h"
 
+#include "saiga/engine/components/CharacterBody.h"
 #include "saiga/engine/components/Collider.h"
 #include "saiga/engine/components/LocalTransform.h"
 #include "saiga/engine/components/NetLocal.h"
@@ -269,6 +270,11 @@ std::vector<NetId> Replication::netIds() const
     return ids;
 }
 
+bool Replication::clientPush() const
+{
+    return w.isHost() ? w.worldConfig().clientPush : hostClientPush;
+}
+
 InterpolationBuffer* Replication::buffer(Entity e)
 {
     auto it = buffers.find(e.index);
@@ -524,6 +530,7 @@ void Replication::onHostLoad()
         JoinAccept resync;
         resync.epoch         = currentEpoch;
         resync.hasGeneration = w.writesGenerationState();
+        resync.clientPush    = w.worldConfig().clientPush;
         if (resync.hasGeneration) resync.generation = generationInfoOf(w);
         record.clear();
         encodeJoinAccept(resync, record);
@@ -790,6 +797,7 @@ void Replication::onJoinAccept(uint8_t from, const uint8_t* data, size_t size)
         return;
     }
     currentEpoch            = m.epoch;
+    hostClientPush          = m.clientPush;
     w.generationCheckedFlag = m.hasGeneration;
     w.joinStateValue        = JoinState::Joined;
     w.peers.push_back(0);
@@ -1312,6 +1320,7 @@ void Replication::hostReplicate(bool networkOnly)
         JoinAccept accept;
         accept.epoch         = currentEpoch;
         accept.hasGeneration = w.writesGenerationState();
+        accept.clientPush    = w.worldConfig().clientPush;
         if (accept.hasGeneration) accept.generation = generationInfoOf(w);
         record.clear();
         encodeJoinAccept(accept, record);
@@ -1506,6 +1515,25 @@ void Replication::ownerMove(Entity root, SpaceId space, const Vec3& position, co
     if (b != buffers.end() && b->second.first == root.generation)
         b->second.second.push(double(w.steps), space, position, rotation, ws.command);
     noteWritten(root, Transform::id);
+}
+
+void Replication::ownerImpulse(Entity root, const Vec3& impulse)
+{
+    const HostSlot* s   = hostSlot(root);
+    const uint8_t owner = w.ownerOf(root);
+    if (!s || !s->spawned || owner == 0 || !w.net)
+    {
+        SAIGA_LOG("physics", "ownerImpulse on the client-owned entity %u before its spawn: dropped",
+                  unsigned(root.index));
+        return;
+    }
+    OwnerCommandMessage m;
+    m.netId   = s->netId;
+    m.kind    = OwnerCommandMessage::kImpulse;
+    m.counter = s->command;
+    m.space   = w.reg.read<Transform>(root).space();
+    m.impulse = impulse;
+    w.send(owner, m);
 }
 
 void Replication::sendPlayerAction(const PlayerAction& action)
@@ -1710,12 +1738,36 @@ void Replication::onOwnerState(uint8_t from, const uint8_t* data, size_t size)
 void Replication::ownerPose(bool extrapolate)
 {
     Registry& reg = w.reg;
+    // S29b: a character whose owner left commands no velocity, also without an owner record (CodeRabbit: a teleport
+    // erased the record before the owner left, and observers' proxies kept pushing with the last moveVelocity)
+    {
+        const std::vector<uint8_t>& connected = w.connectedPeers();
+        reg.view<CharacterBody>().each(
+            [&](Entity e, CharacterBody& cb)
+            {
+                if (cb.moveVelocity == Vec3::Zero()) return;
+                const uint8_t owner = w.ownerOf(e);
+                if (owner != 0 && std::find(connected.begin(), connected.end(), owner) == connected.end())
+                    cb.moveVelocity = Vec3::Zero();
+            });
+    }
     for (auto it = ownerRecords.begin(); it != ownerRecords.end();)
     {
         const Entity e = reg.aliveAt(it->first);
         OwnerRecord& o = it->second;
         if (!e.valid() || e.generation != o.generation || w.ownerOf(e) != o.peer)
         {
+            it = ownerRecords.erase(it);
+            continue;
+        }
+        // S29b: an owner that left sends nothing more; its last state is not applied again, and a character it moved
+        // stops commanding a velocity (the host's copy reaches the observers, whose proxies would push with it;
+        // CodeRabbit)
+        const std::vector<uint8_t>& connected = w.connectedPeers();
+        if (std::find(connected.begin(), connected.end(), o.peer) == connected.end())
+        {
+            if (CharacterBody* cb = reg.tryGet<CharacterBody>(e))
+                if (cb->moveVelocity != Vec3::Zero()) cb->moveVelocity = Vec3::Zero();
             it = ownerRecords.erase(it);
             continue;
         }
@@ -1738,8 +1790,10 @@ void Replication::ownerPose(bool extrapolate)
         {
             Vec3 p = o.position;
             // Extrapolated from the last two poses to the current host step, at most 6 steps (§13.4); not when the
-            // stamps are equal or not increasing (asynchronous stepping, clock jumps)
-            if (extrapolate && o.havePrevious && o.stamp > o.previousStamp)
+            // stamps are equal or not increasing (asynchronous stepping, clock jumps). S29b: not for a character (its
+            // body on the host would run into what blocked it on its owner, e.g. a crate, and shove it: up to 54 m/s
+            // measured; its pushes are PushImpulse)
+            if (extrapolate && o.havePrevious && o.stamp > o.previousStamp && !reg.hasId(e, CharacterBody::id))
             {
                 const double k = std::min(6.0, double(w.steps) - o.stamp);
                 if (k > 0) p += (o.position - o.previousPosition) * (k / (o.stamp - o.previousStamp));
@@ -2346,6 +2400,13 @@ void Replication::onOwnerCommand(uint8_t from, const OwnerCommandMessage& m)
         return;
     }
     const Entity e = entityOfNetId(m.netId);
+    // A teleport of a spawned root does not wait behind impulses that wait for a CharacterBody (CodeRabbit: a component
+    // removed again before it replicated blocked the teleport for 600 steps); those impulses are superseded and dropped
+    if (e.valid() && m.kind == OwnerCommandMessage::kTeleport)
+        pendingOwnerCommands.erase(
+            std::remove_if(pendingOwnerCommands.begin(), pendingOwnerCommands.end(), [&](const auto& q)
+                           { return q.second->netId == m.netId && q.second->kind == OwnerCommandMessage::kImpulse; }),
+            pendingOwnerCommands.end());
     // An earlier command of the entity still waits (its Spawn and this command arrived in one pass): this one waits
     // behind it, so the retry applies them in order (else the older pose and counter would overwrite the newer)
     bool earlierWaits = false;
@@ -2362,13 +2423,34 @@ void Replication::onOwnerCommand(uint8_t from, const OwnerCommandMessage& m)
         return;
     }
     if (w.ownerOf(e) != w.selfPeer) return;
+    // S29b (C15): an impulse on the owned character, applied as the host applies it to its own (no pose, the counter
+    // is not taken: a kImpulse after a teleport must not reset it)
+    if (m.kind == OwnerCommandMessage::kImpulse)
+    {
+        // Its CharacterBody may still be on the way (a component added after the spawn travels on State, the command on
+        // Control, CodeRabbit): kept and retried like a command for an entity not spawned yet
+        if (!w.reg.hasId(e, CharacterBody::id) && pendingOwnerCommands.size() < kMaxPendingOwnerCommands)
+        {
+            pendingOwnerCommands.push_back({w.stepIndex(), std::make_shared<OwnerCommandMessage>(m)});
+            return;
+        }
+        CharacterBody* c = w.reg.tryGet<CharacterBody>(e);
+        if (!c || w.reg.hasId(e, Parent::id) || !addCharacterImpulse(*c, m.impulse))
+            w.rejectInput(from, "OwnerCommand: an impulse on a root without a valid CharacterBody or a non-finite one");
+        return;
+    }
+    if (m.kind != OwnerCommandMessage::kTeleport)
+    {
+        w.rejectInput(from, "OwnerCommand: the unknown kind " + std::to_string(m.kind));
+        return;
+    }
     if (m.space >= w.spaceCount())
     {
         // Network input never asserts: the pose is not applied, but the counter is taken (otherwise every later owner
         // state would carry the old counter and the host would drop them all as stale)
         w.rejectInput(from, "OwnerCommand: the unknown space " + std::to_string(m.space));
     }
-    else if (m.kind == OwnerCommandMessage::kTeleport)
+    else
     {
         if (w.reg.hasId(e, Parent::id))
         {
@@ -2388,7 +2470,10 @@ void Replication::retryOwnerCommands()
     waiting.swap(pendingOwnerCommands);
     for (auto& [step, m] : waiting)
     {
-        if (entityOfNetId(m->netId).valid())
+        const Entity e = entityOfNetId(m->netId);
+        // An impulse waits for its CharacterBody as a command waits for its spawn (bounded the same way)
+        const bool ready = e.valid() && (m->kind != OwnerCommandMessage::kImpulse || w.reg.hasId(e, CharacterBody::id));
+        if (ready)
             onOwnerCommand(0, *m);
         else if (w.stepIndex() - step < kPendingOwnerCommandSteps)
             pendingOwnerCommands.push_back({step, m});
@@ -2455,7 +2540,8 @@ void Replication::onResync(uint8_t from, const uint8_t* data, size_t size)
         return;
     }
     Immediate scope(w.flushing);
-    currentEpoch = m.epoch;
+    currentEpoch   = m.epoch;
+    hostClientPush = m.clientPush;
     // S26 (D6): the loaded generation info is adopted (a failure as at the join: Rejected, local)
     if (m.hasGeneration && !adoptGeneration(m.generation, error))
     {
