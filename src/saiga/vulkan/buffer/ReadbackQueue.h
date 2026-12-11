@@ -9,6 +9,7 @@
 #include "saiga/core/math/math.h"
 #include "saiga/vulkan/buffer/StagingBuffer.h"
 
+#include <deque>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -87,7 +88,7 @@ class SAIGA_VULKAN_API ReadbackQueue
 
     VulkanBase& base;
     mutable std::mutex mutex;
-    std::vector<Read> reads;
+    std::deque<Read> reads;
 };
 
 }  // namespace Vulkan

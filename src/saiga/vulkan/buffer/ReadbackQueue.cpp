@@ -112,7 +112,7 @@ size_t ReadbackQueue::complete(uint64_t value)
             std::scoped_lock lock(mutex);
             if (reads.empty() || reads.front().frameValue > value) break;
             read = std::move(reads.front());
-            reads.erase(reads.begin());
+            reads.pop_front();
         }
         bytes.resize(read.size);
         read.staging->download(bytes.data(), read.size);
