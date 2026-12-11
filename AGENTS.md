@@ -63,7 +63,10 @@ src/
                         shaderDemoteToHelperInvocation (shaders are compiled for SPIR-V 1.6: discard is a demote).
                         Renderer (VulkanRenderer): the base of VulkanForwardRenderer and RenderScene's frame (swap chain
                         or offscreen images in VulkanParameters::offscreenFormat, command buffers and submit, ImGui
-                        frame, screenshots, selectSampleCount, the GPU sections).
+                        frame, screenshots, selectSampleCount, the GPU sections). Without vsync the swap chain takes
+                        MAILBOX, else IMMEDIATE, else FIFO (VulkanSwapChain::choosePresentMode); the image acquire waits
+                        at most VulkanParameters::acquireTimeoutMs and skips the frame then (a window the compositor
+                        doesn't show must not stop the main loop).
                         Resources: buffer/ (vertex, index, uniform, staging, indirect; ReadbackQueue, VulkanBase::
                         readbacks(): reads of textures and buffers whose callbacks run once their frame completed), texture/ (Texture2D, 2DArray,
                         Cube, 3D with mipmaps and download; fromImage flips by default, fromData/upload/uploadRegion

@@ -176,25 +176,8 @@ void VulkanSwapChain::create(int* width, int* height, bool vsync)
         *height         = surfCaps.currentExtent.height;
     }
 
-    VkPresentModeKHR swapchainPresentMode;
-
-    if (vsync)
-    {
-        // this is always supported.
-        swapchainPresentMode = VK_PRESENT_MODE_FIFO_KHR;
-    }
-    else
-    {
-        swapchainPresentMode = VK_PRESENT_MODE_IMMEDIATE_KHR;
-        for (size_t i = 0; i < presentModeCount; i++)
-        {
-            if (presentModes[i] == VK_PRESENT_MODE_MAILBOX_KHR)
-            {
-                swapchainPresentMode = VK_PRESENT_MODE_MAILBOX_KHR;
-                break;
-            }
-        }
-    }
+    const VkPresentModeKHR swapchainPresentMode = choosePresentMode(presentModes, vsync);
+    presentMode                                 = swapchainPresentMode;
 
 
 
@@ -203,7 +186,7 @@ void VulkanSwapChain::create(int* width, int* height, bool vsync)
     // other frame: alternating short and long frames with the GPU idle in between (flyover benchmark on an RTX 5080,
     // Wayland: the CPU waited 1.5 ms per frame in the acquire, 50% long frames, 1% low 174 fps; with 4 images: the
     // GPU 99% busy, 5% long frames, 1% low 232 fps). With vsync (FIFO) 3 images: more only add latency.
-    const uint32_t wanted                   = vsync ? 3u : 4u;
+    const uint32_t wanted                   = swapchainPresentMode == VK_PRESENT_MODE_FIFO_KHR ? 3u : 4u;
     uint32_t desiredNumberOfSwapchainImages = std::max(wanted, surfCaps.minImageCount);
     if ((surfCaps.maxImageCount > 0) && (desiredNumberOfSwapchainImages > surfCaps.maxImageCount))
     {
@@ -326,14 +309,20 @@ void VulkanSwapChain::create(int* width, int* height, bool vsync)
     }
 }
 
-VkResult VulkanSwapChain::acquireNextImage(VkSemaphore presentCompleteSemaphore, uint32_t* imageIndex)
+VkPresentModeKHR VulkanSwapChain::choosePresentMode(const std::vector<VkPresentModeKHR>& available, bool vsync)
 {
-    // By setting timeout to UINT64_MAX we will always wait until the next image has been acquired or an actual error is
-    // thrown With that we don't have to handle VK_NOT_READY
-    //		return fpAcquireNextImageKHR(device, swapChain, UINT64_MAX, presentCompleteSemaphore, (VkFence)nullptr,
-    // imageIndex);
-    return vkAcquireNextImageKHR(device, swapChain, UINT64_MAX, presentCompleteSemaphore, (VkFence) nullptr,
-                                 imageIndex);
+    if (vsync) return VK_PRESENT_MODE_FIFO_KHR;
+    for (VkPresentModeKHR mode : {VK_PRESENT_MODE_MAILBOX_KHR, VK_PRESENT_MODE_IMMEDIATE_KHR})
+    {
+        if (std::find(available.begin(), available.end(), mode) != available.end()) return mode;
+    }
+    return VK_PRESENT_MODE_FIFO_KHR;
+}
+
+VkResult VulkanSwapChain::acquireNextImage(VkSemaphore presentCompleteSemaphore, uint32_t* imageIndex,
+                                           uint64_t timeoutNs)
+{
+    return vkAcquireNextImageKHR(device, swapChain, timeoutNs, presentCompleteSemaphore, (VkFence) nullptr, imageIndex);
 }
 
 VkResult VulkanSwapChain::queuePresent(Saiga::Vulkan::Queue& queue, uint32_t imageIndex, VkSemaphore waitSemaphore)

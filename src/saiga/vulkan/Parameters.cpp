@@ -23,6 +23,7 @@ void VulkanParameters::fromConfigFile(const std::string& file)
     enableDefragmentation = ini.GetAddBool("Vulkan", "enableDefragmentation", false);
     vsync                 = ini.GetAddBool("Vulkan", "vsync", vsync);
     preferredDevice       = ini.GetAddLong("Vulkan", "preferredDevice", preferredDevice);
+    acquireTimeoutMs      = (uint32_t)ini.GetAddLong("Vulkan", "acquireTimeoutMs", acquireTimeoutMs);
     if (ini.changed()) ini.SaveFile(file.c_str());
 }
 

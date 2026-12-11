@@ -221,11 +221,20 @@ void VulkanRenderer::render(const RenderInfo& renderInfo)
     {
         uint32_t imageIndex     = 0;
         const auto acquireStart = Clock::now();
-        err                     = swapChain.acquireNextImage(sync.imageAvailable, &imageIndex);
+        const uint64_t timeoutNs =
+            vulkanParameters.acquireTimeoutMs > 0 ? uint64_t(vulkanParameters.acquireTimeoutMs) * 1000000 : UINT64_MAX;
+        err = swapChain.acquireNextImage(sync.imageAvailable, &imageIndex, timeoutNs);
         waited(acquireStart, acquireWaitMs);
         if (err == VK_ERROR_OUT_OF_DATE_KHR)
         {
             resetWaited();
+            return;
+        }
+        // No image in time (e.g. a window the compositor doesn't show): skip the frame. Nothing was acquired or
+        // signaled, so the frame slot stays as it is.
+        if (err == VK_TIMEOUT || err == VK_NOT_READY)
+        {
+            acquireTimeouts++;
             return;
         }
         // VK_SUBOPTIMAL_KHR is a success code: the image was acquired, so render and present it and recreate the swap
