@@ -103,13 +103,17 @@ struct CharacterBody
 inline bool addCharacterImpulse(CharacterBody& c, const Vec3& impulse)
 {
     if (!(c.mass > 0) || !std::isfinite(c.mass) || !impulse.allFinite()) return false;
-    const Vec3 dv       = impulse / c.mass;
-    const double vy     = c.velocity.y() + dv.y();
+    const Vec3 dv = impulse / c.mass;
+    Vec3 velocity = c.velocity;
+    velocity.y() += dv.y();
     const Vec3 external = c.externalVelocity + Vec3(dv.x(), 0, dv.z());
-    if (!std::isfinite(vy) || !external.allFinite() || !(std::abs(vy) <= kMaxCharacterSpeed) ||
+    // The complete resulting vectors, as the validation of the mover checks them (CodeRabbit: a vertical part within
+    // the limit on top of a fast horizontal velocity made the whole velocity too large, and the mover refused the
+    // character)
+    if (!velocity.allFinite() || !external.allFinite() || !(velocity.norm() <= kMaxCharacterSpeed) ||
         !(external.norm() <= kMaxCharacterSpeed))
         return false;
-    c.velocity.y()     = vy;
+    c.velocity         = velocity;
     c.externalVelocity = external;
     return true;
 }

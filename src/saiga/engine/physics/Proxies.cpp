@@ -225,6 +225,10 @@ void PhysicsWorld::Impl::updateProxies()
         // displacement from the last placed pose; a snap (another counter or space between the samples) or a new proxy:
         // none
         Vec3 lin = Vec3::Zero(), ang = Vec3::Zero();
+        // The linear velocity of the shape's centre (the collider's offset), as Jolt reads contact velocities relative
+        // to the centre of mass (CodeRabbit: an offset box turning about the entity had a moving centre and no
+        // velocity)
+        const Vec3 offset  = reg.read<Collider>(e).offset;
         const bool snapped = !created && counter != p.counter;
         if (buffer && !snapped && t + 1 <= buffer->newestStep())
         {
@@ -234,13 +238,13 @@ void PhysicsWorld::Impl::updateProxies()
             uint8_t c1 = 0;
             if (buffer->peek(t + 1, sp1, p1, q1, &c1) && c1 == counter && sp1 == sp && p1.allFinite())
             {
-                lin = (p1 - position) * perSecond;
+                lin = (p1 + q1 * offset - (position + rotation * offset)) * perSecond;
                 ang = angularVelocity(rotation, q1, perSecond);
             }
         }
         else if (buffer && !created && !snapped)
         {
-            lin = (position - p.lastPos) * perSecond;
+            lin = (position + rotation * offset - (p.lastPos + p.lastRot * offset)) * perSecond;
             ang = angularVelocity(p.lastRot, rotation, perSecond);
         }
         // A character's proxy moves with its owner's commanded velocity (CharacterBody::moveVelocity) and lies one step

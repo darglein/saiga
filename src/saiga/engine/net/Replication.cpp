@@ -1747,6 +1747,17 @@ void Replication::ownerPose(bool extrapolate)
             it = ownerRecords.erase(it);
             continue;
         }
+        // S29b: an owner that left sends nothing more; its last state is not applied again, and a character it moved
+        // stops commanding a velocity (the host's copy reaches the observers, whose proxies would push with it;
+        // CodeRabbit)
+        const std::vector<uint8_t>& connected = w.connectedPeers();
+        if (std::find(connected.begin(), connected.end(), o.peer) == connected.end())
+        {
+            if (CharacterBody* cb = reg.tryGet<CharacterBody>(e))
+                if (cb->moveVelocity != Vec3::Zero()) cb->moveVelocity = Vec3::Zero();
+            it = ownerRecords.erase(it);
+            continue;
+        }
         // S24 (G12): a held client-owned root keeps its host pose until its arrival completes (the owner's states are
         // dropped; the command counter rule of §13.3 is unchanged)
         if (w.streaming() && w.heldRoot(e))
@@ -2396,6 +2407,13 @@ void Replication::onOwnerCommand(uint8_t from, const OwnerCommandMessage& m)
     // is not taken: a kImpulse after a teleport must not reset it)
     if (m.kind == OwnerCommandMessage::kImpulse)
     {
+        // Its CharacterBody may still be on the way (a component added after the spawn travels on State, the command on
+        // Control, CodeRabbit): kept and retried like a command for an entity not spawned yet
+        if (!w.reg.hasId(e, CharacterBody::id) && pendingOwnerCommands.size() < kMaxPendingOwnerCommands)
+        {
+            pendingOwnerCommands.push_back({w.stepIndex(), std::make_shared<OwnerCommandMessage>(m)});
+            return;
+        }
         CharacterBody* c = w.reg.tryGet<CharacterBody>(e);
         if (!c || w.reg.hasId(e, Parent::id) || !addCharacterImpulse(*c, m.impulse))
             w.rejectInput(from, "OwnerCommand: an impulse on a root without a valid CharacterBody or a non-finite one");
@@ -2432,7 +2450,10 @@ void Replication::retryOwnerCommands()
     waiting.swap(pendingOwnerCommands);
     for (auto& [step, m] : waiting)
     {
-        if (entityOfNetId(m->netId).valid())
+        const Entity e = entityOfNetId(m->netId);
+        // An impulse waits for its CharacterBody as a command waits for its spawn (bounded the same way)
+        const bool ready = e.valid() && (m->kind != OwnerCommandMessage::kImpulse || w.reg.hasId(e, CharacterBody::id));
+        if (ready)
             onOwnerCommand(0, *m);
         else if (w.stepIndex() - step < kPendingOwnerCommandSteps)
             pendingOwnerCommands.push_back({step, m});

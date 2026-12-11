@@ -48,6 +48,8 @@ struct QueuedPush
 {
     Entity character, body;
     Vec3 localPoint = Vec3::Zero(), normal = Vec3::Zero(), characterVelocity = Vec3::Zero();
+    // The contact is at the character's top: the push may lift the body (else its upward part is removed)
+    bool fromTop = false;
 };
 // (peer, character index, body index): the newest message per key and host step
 using PushKey = std::tuple<uint8_t, uint32_t, uint32_t>;

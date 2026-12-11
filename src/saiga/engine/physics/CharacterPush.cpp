@@ -158,9 +158,16 @@ void PhysicsWorld::queuePush(uint8_t peer, const PushImpulseMessage& m)
     if (!(m.normal.dot(centre - point) > 0)) return reject("a normal that does not point to the character", false);
     // A push up (a normal pointing down to the character) comes from a character below the body: the contact lies at
     // the character's top (review: a downward normal at a point beside the character, above its centre, lifted a box)
-    const double charRadius = colliderRadius(reg.read<Collider>(c), w.collisionAssets());
-    if (m.normal.y() < -kUpwardNormal * len && point.y() < centre.y() + charRadius - kTopSlack)
-        return reject("an upward push from beside the body", false);
+    // The character's top from the collider's own vertical extent (CodeRabbit: the bounding radius already holds the
+    // offset, which the centre counted again, so a capsule's top lay 0.6 m too high)
+    const Collider& col = reg.read<Collider>(c);
+    const double halfUp = col.shape == ShapeType::Box || col.shape == ShapeType::Cylinder ? col.halfExtents.y()
+                          : col.shape == ShapeType::Sphere                                ? col.halfExtents.x()
+                          : col.shape == ShapeType::Capsule
+                              ? col.halfExtents.y() + col.halfExtents.x()
+                              : colliderRadius(col, w.collisionAssets()) - col.offset.norm();
+    const bool fromTop  = point.y() >= centre.y() + halfUp - kTopSlack;
+    if (m.normal.y() < -kUpwardNormal * len && !fromTop) return reject("an upward push from beside the body", false);
     // Valid; a body that is not dynamic on the host (static, kinematic, frozen, held: the client cannot tell) is
     // ignored
     if (be == d.bodies.end() || be->second.entity != b || be->second.effectiveType() != MotionType::Dynamic)
@@ -174,6 +181,7 @@ void PhysicsWorld::queuePush(uint8_t peer, const PushImpulseMessage& m)
     q.localPoint        = m.localPoint;
     q.normal            = m.normal / len;
     q.characterVelocity = m.characterVelocity;
+    q.fromTop           = fromTop;
     // The newest per (peer, character, body) and host step
     d.pushQueue[PushKey(peer, c.index, b.index)] = q;
 }
@@ -225,6 +233,9 @@ void PhysicsWorld::Impl::applyPushes(double dt)
             impulse          = -float(magnitude) * n;
             const float down = impulse.GetY();
             if (down < 0) impulse.SetY(0);
+            // Only a contact at the character's top lifts (CodeRabbit: an oblique normal from beside kept an upward
+            // part)
+            if (!q.fromTop && impulse.GetY() > 0) impulse.SetY(0);
         }
         s->system->GetBodyInterfaceNoLock().AddImpulse(id, impulse, point);
         statistics.pushesApplied++;

@@ -34,6 +34,7 @@ using namespace Saiga::Game;
 // (S29a: re-recorded on CharacterVirtual, unchanged)
 constexpr int kSoloCellarSteps = 108;  // entry 33, stay 270 (Plain)
 constexpr int kCoopCellarSteps = 142;  // entry 67, stay 270 (HostClientDelay, the client's hero)
+constexpr int kCratePushSteps  = 100;  // --coop --demo --crates: the client's hero is at the first crate (S29b)
 
 int main(int argc, char** argv)
 {
@@ -87,8 +88,12 @@ int main(int argc, char** argv)
             // bridge; with --cellar in the middle of the stay in the cellar: N = entry + stay / 2 - 60
             // steps before the capture of frame 60, from demo_runner_visits_the_cellar (solo) and
             // pilot_visits_the_cellar in HostClientDelay (co-op, the client's hero); S21)
-            // S29b: --coop --demo --crates starts without it (the screenshot shows the client's hero pushing a crate)
-            if (options.has("--demo") && !options.has("--crates"))
+            // S29b: --coop --demo --crates runs to the client's hero pushing the first crate instead, so a screenshot a
+            // few frames later shows the push whatever the frame rate (CodeRabbit: frame 115 of a 240 fps run came
+            // before the contact)
+            if (options.has("--demo") && options.has("--crates"))
+                app.stepAll(kCratePushSteps);
+            else if (options.has("--demo"))
                 app.stepAll(cellar ? (options.coop ? kCoopCellarSteps : kSoloCellarSteps) : int(60 * 4.6));
         });
 }

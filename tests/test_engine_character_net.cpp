@@ -593,6 +593,50 @@ TEST(OwnerImpulse, ClientCharacter)
     EXPECT_NEAR(pos(p.host(), c).x(), pos(p.client(), cc).x(), 0.2);
 }
 
+// Regression (CodeRabbit): an oblique normal from beside the body (normal.y -0.6) passed the top-contact check and its
+// upward part lifted the body; only a contact at the character's top may lift
+TEST(Push, FromBesideDoesNotLift)
+{
+    Pair p;
+    const Entity c   = clientCharacter(p.host(), Vec3(100, 0, 100));
+    const Entity box = spawnBox(p.host(), Vec3(101.5, 0.5, 100), Vec3(0.5, 0.5, 0.5), MotionType::Dynamic, 20);
+    p.host().get<Collider>(box).friction = 0;
+    const Entity cc                      = p.arrive(c);
+    // The host's cap (1000 N): the upward part per step exceeds gravity's, so the old code lifted the box
+    p.client().get<CharacterBody>(cc).maxStrength = 1000;
+    p.peers.step(30);
+    double maxUp = 0;
+    for (int i = 0; i < 20; ++i)
+    {
+        sendPush(p, c, box, Vec3(-0.5, 0, 0), Vec3(-0.8, -0.6, 0), Vec3(1, 0, 0));
+        p.peers.step();
+        maxUp = std::max(maxUp, p.host().read<RigidBody>(box).linearVelocity.y());
+    }
+    EXPECT_GT(p.host().physics().stats().pushesApplied, 0u);
+    EXPECT_LT(maxUp, 1e-3);
+}
+
+// Regression (CodeRabbit): a kImpulse for a client character whose CharacterBody was added after its spawn could arrive
+// before the component (Control overtakes State) and was rejected; it waits for the component
+TEST(OwnerImpulse, WaitsForCharacterBody)
+{
+    Pair p;
+    const Entity c = p.host().createIn(0);
+    p.host().get<Transform>(c).teleport(Vec3(100, 0, 100), Quat::Identity());
+    Player player;
+    player.peer = 1;
+    p.host().add<Player>(c, player);
+    p.host().add<PlayerInput>(c);
+    p.host().setOwner(c, 1);
+    const Entity cc = p.arrive(c);
+    p.peers.step(5);
+    makeCharacter(p.host(), c);
+    p.host().ownerImpulse(c, Vec3(0, 70 * 4, 0));
+    p.peers.step(10);
+    ASSERT_TRUE(p.client().has<CharacterBody>(cc));
+    EXPECT_GT(pos(p.client(), cc).y(), 0.05);
+}
+
 // Regression (review): a client's CharacterBody::moveVelocity of 1e300 (finite as double, inf as float) reached Jolt's
 // SetLinearVelocity on the host's kinematic body and aborted the host; the owner's mover leaves an invalid body alone,
 // so the bytes are sent as they are. The host validates them at use (no velocity) and rejects pushes of that character

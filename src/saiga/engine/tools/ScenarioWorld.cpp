@@ -33,6 +33,9 @@ WorldSetup scenarioSetup(WorldSetup s)
     s.profiling = false;
     // Content within 128 m of a player is stamped (§17.2; S23a): a scenario that needs content farther away moves its
     // Player there
+    // The implicit default space first, so the clamps below apply to it too (CodeRabbit: an empty template list got the
+    // default 384 m clientPhysicsRadius later)
+    if (s.config.spaceTemplates.empty()) s.config.spaceTemplates.push_back(SpaceTemplate());
     for (SpaceTemplate& t : s.config.spaceTemplates) t.fullRadius = std::min(t.fullRadius, 128.0);
     // S24 (§17.2): the simulation radius at most 128 m (and the lowered fullRadius), a residencyRadius clamped to it,
     // no prefetch: a scenario world's required and requested distance is fullRadius

@@ -1157,7 +1157,7 @@ the hero walking): 1.59 m in one world (Jolt's pushes), 1.59-1.70 m with a clien
 11. `kProtocolVersion` 5 landed with `PushImpulse` (step 9), `OwnerCommand` 3 in step 10.
 
 **Screenshots** (headless): `--coop --demo`: the client's hero in the air between the first platforms, the host's
-runner beside it; `--coop --demo --crates --screenshot-frame 115`: the client's hero walking behind the first crate,
+runner beside it; `--coop --demo --crates --screenshot-frame 115` (CodeRabbit round 1: now pre-simulated to the push, frame 3): the client's hero walking behind the first crate,
 pushed ahead of the other two.
 
 **Not verified**: MSVC (CI checks it); windowed runs.
@@ -1204,3 +1204,14 @@ pushed ahead of the other two.
   with the step's gravity; `moveVelocity` is without it), which S29b's validation of the owner's bytes refused, so the
   character stopped for good (`HugeIntentClamped` after the rebase). Every written velocity (`velocity`,
   `externalVelocity`, `moveVelocity`) is clamped just below `kMaxCharacterSpeed`.
+
+### CodeRabbit round 1 (S29b, #134)
+
+8 findings, all fixed: `addCharacterImpulse` checks the complete resulting `velocity` (a vertical part on a fast
+horizontal velocity was refused by the mover afterwards); a client's `kImpulse` waits (bounded) for a `CharacterBody` that
+is still on the State channel; the host stops reapplying the last state of an owner that left and zeroes its character's
+`moveVelocity` (observers' proxies pushed with it); the push's top contact uses the collider's own vertical extent (the
+bounding radius counted the offset twice) and only a top contact may lift (an oblique normal from beside kept an upward
+part); proxy velocities are those of the collider's centre (an offset box turning about the entity had none);
+`ScenarioWorld` clamps the implicit default space too; `--crates` pre-simulates to the push (frame-rate independent
+screenshot). Tests: see `Push.Validated` (oblique lift), `OwnerImpulse.WaitsForCharacterBody`, `ImpulseBeyondTheLimit`.
