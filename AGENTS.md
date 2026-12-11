@@ -553,7 +553,9 @@ ctest -R test_core_ini --output-on-failure             # one test
 - **Window tests**: `test_opengl_window` and `test_vulkan_standalone_window` run a `StandaloneWindow` with the
   headless backend (ImGui drawn into the frame, clicks through ImGui's input queue, resizing). They create a window per
   test instead of using the `OpenGLTest` / `VulkanTest` fixtures; the OpenGL one checks for GL errors in `TearDown` as
-  the fixture does. ImGui shows a new window
+  the fixture does. So do `test_opengl_glfw_window` and `test_vulkan_glfw_window`, which test the GLFW windows of the
+  window system (and the swap chain): they need a display, skip without one and have the ctest label `display`, which CI
+  runs in Xvfb (`xvfb-run`). ImGui shows a new window
   from its second frame on, and spreads a mouse move and a button change of one frame over two frames, so they send one
   input event per frame.
 - **Vulkan tests** (`test_vulkan_*`) need no window system either: the `VulkanTest` fixture creates a

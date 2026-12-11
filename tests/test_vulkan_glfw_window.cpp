@@ -17,6 +17,8 @@
 
 #include "gtest/gtest.h"
 
+#include <cstring>
+
 
 using namespace Saiga;
 
@@ -139,6 +141,16 @@ TEST_F(VulkanGLFWWindow, WindowOperations)
     window->setGLFWcursor(cursor);
     window->setGLFWcursor(nullptr);
     glfwDestroyCursor(cursor);
+
+    // An image with padded rows (16-byte rows for 3 texels): GLFW gets them packed.
+    Image padded;
+    padded.create(5, 3, 16, UC4);
+    ASSERT_EQ(padded.pitchBytes, 16);
+    std::memset(padded.data8(), 255, size_t(padded.pitchBytes) * padded.height);
+    window->setWindowIcon(&padded);
+    GLFWcursor* paddedCursor = window->createGLFWcursor(&padded, 1, 1);
+    ASSERT_TRUE(paddedCursor);
+    glfwDestroyCursor(paddedCursor);
 
     window->hideMouseCursor();
     EXPECT_EQ(glfwGetInputMode(window->window, GLFW_CURSOR), GLFW_CURSOR_HIDDEN);

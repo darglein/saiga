@@ -11,6 +11,7 @@
 #include "saiga/core/glfw/saiga_glfw.h"
 #include "saiga/core/image/templatedImage.h"
 #include "saiga/core/util/env.h"
+#include "saiga/opengl/opengl.h"
 #include "saiga/opengl/window/glfw_window.h"
 
 #include "gtest/gtest.h"
@@ -45,6 +46,17 @@ class OpenGLGLFWWindow : public ::testing::Test
             GTEST_SKIP() << "No OpenGL window: " << e.what();
         }
         if (!window->isCreated()) GTEST_SKIP() << "No OpenGL window";
+        // Clear the errors of the window's creation, as OpenGLTest does
+        while (glGetError() != GL_NO_ERROR)
+        {
+        }
+    }
+
+    // As OpenGLTest: a test must not leave a GL error behind (the window's context is current until it is destroyed).
+    void TearDown() override
+    {
+        if (window && window->isCreated()) EXPECT_EQ(glGetError(), GL_NO_ERROR);
+        window.reset();
     }
 
     std::unique_ptr<glfw_Window> window;

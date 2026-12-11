@@ -15,8 +15,10 @@
 #include "internal/noGraphicsAPI.h"
 
 #include <cmath>
+#include <cstring>
 #include <iostream>
 #include <stdexcept>
+#include <vector>
 
 namespace Saiga
 {
@@ -121,7 +123,9 @@ void installEventCallbacks(GLFWwindow* window)
     glfwSetWindowContentScaleCallback(window, glfw_EventHandler::content_scale_callback);
 }
 
-static GLFWimage toGLFWImage(Image* image, const char* function)
+// GLFW reads tightly packed RGBA8 rows: an image with padded rows is packed into `packed`, which must live until GLFW
+// has read the pixels.
+static GLFWimage toGLFWImage(Image* image, const char* function, std::vector<unsigned char>& packed)
 {
     if (image->type != UC4)
     {
@@ -132,19 +136,31 @@ static GLFWimage toGLFWImage(Image* image, const char* function)
     glfwImage.width  = image->width;
     glfwImage.height = image->height;
     glfwImage.pixels = image->data8();
+    const size_t rowBytes = size_t(image->width) * 4;
+    if (size_t(image->pitchBytes) != rowBytes)
+    {
+        packed.resize(rowBytes * image->height);
+        for (int y = 0; y < image->height; ++y)
+        {
+            std::memcpy(packed.data() + y * rowBytes, image->data8() + size_t(y) * image->pitchBytes, rowBytes);
+        }
+        glfwImage.pixels = packed.data();
+    }
     return glfwImage;
 }
 
 void setIcon(GLFWwindow* window, Image* image)
 {
     SAIGA_ASSERT(window);
-    GLFWimage glfwImage = toGLFWImage(image, "GLFWWindowUtil::setIcon");
+    std::vector<unsigned char> packed;
+    GLFWimage glfwImage = toGLFWImage(image, "GLFWWindowUtil::setIcon", packed);
     glfwSetWindowIcon(window, 1, &glfwImage);
 }
 
 GLFWcursor* createCursor(Image* image, int midX, int midY)
 {
-    GLFWimage glfwImage = toGLFWImage(image, "GLFWWindowUtil::createCursor");
+    std::vector<unsigned char> packed;
+    GLFWimage glfwImage = toGLFWImage(image, "GLFWWindowUtil::createCursor", packed);
     return glfwCreateCursor(&glfwImage, midX, midY);
 }
 
