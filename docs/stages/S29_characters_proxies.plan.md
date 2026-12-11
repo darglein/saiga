@@ -1197,3 +1197,10 @@ pushed ahead of the other two.
   ground body happens only for host-owned characters; the host sees a kinematic body); documented as a limitation.
   Within the 500 m/s bound a client still controls its own character's velocity and with it the push speed (movement
   is owner-authoritative, §13.3; server-side movement validation is S32's).
+
+### After S29a's CodeRabbit round 2 (S29b)
+
+- A character moving at the clamped 500 m/s published a `moveVelocity` slightly above it (the clamp is on the command
+  with the step's gravity; `moveVelocity` is without it), which S29b's validation of the owner's bytes refused, so the
+  character stopped for good (`HugeIntentClamped` after the rebase). Every written velocity (`velocity`,
+  `externalVelocity`, `moveVelocity`) is clamped just below `kMaxCharacterSpeed`.
