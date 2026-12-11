@@ -9,6 +9,7 @@
 #include "ImGuiVulkanRenderer.h"
 
 #include "saiga/core/imgui/imgui.h"
+#include "saiga/core/imgui/imgui_internal.h"
 #include "saiga/core/math/imath.h"
 #include "saiga/core/util/fileChecker.h"
 
@@ -57,8 +58,9 @@ ImGuiVulkanRenderer::ImGuiVulkanRenderer(size_t _frameCount, const ImGuiParamete
 
 ImGuiVulkanRenderer::~ImGuiVulkanRenderer()
 {
-    // ImGui's textures first: they are added textures too (the context is destroyed after this, by ImGuiRenderer)
-    for (ImTextureData* tex : ImGui::GetPlatformIO().Textures)
+    // ImGui's textures first: they are added textures too. Of this renderer's context (destroyed after this, by
+    // ImGuiRenderer), which need not be the current one when several renderers are destroyed in turn.
+    for (ImTextureData* tex : ImGui::GetPlatformIO(imguiContext()).Textures)
     {
         if (tex->BackendUserData) destroyTexture(tex);
     }

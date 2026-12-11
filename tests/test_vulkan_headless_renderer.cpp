@@ -397,3 +397,46 @@ TEST(VulkanImGui, FontAtlasUpdatesAndRebuilds)
 
     renderer->waitIdle();
 }
+
+// Each renderer destroys the textures of its own ImGui context, whichever context is current (here none) when
+// several renderers are destroyed in turn.
+TEST(VulkanImGui, RenderersDestroyTheirOwnTextures)
+{
+    if (!Vulkan::Instance::suitableDeviceAvailable()) GTEST_SKIP() << "No Vulkan 1.3 device available";
+    WindowParameters wp;
+    wp.width  = 64;
+    wp.height = 48;
+    wp.saigaParameters.shaderDirectory.push_back(SAIGA_PROJECT_SOURCE_DIR "/shader");
+    wp.imguiParameters.enable = true;
+    Vulkan::VulkanParameters vp;
+    vp.enableImgui = true;
+
+    struct App
+    {
+        std::unique_ptr<Vulkan::HeadlessWindow> window;
+        std::unique_ptr<Vulkan::VulkanForwardRenderer> renderer;
+        ImageGuiApp gui;
+    };
+    std::vector<std::unique_ptr<App>> apps;
+    for (int i = 0; i < 2; ++i)
+    {
+        auto app      = std::make_unique<App>();
+        app->window   = std::make_unique<Vulkan::HeadlessWindow>(wp);
+        app->renderer = std::make_unique<Vulkan::VulkanForwardRenderer>(*app->window, vp);
+        app->renderer->setRenderObject(app->gui);
+        app->window->setUpdateObject(app->gui);
+        app->renderer->should_render_imgui = true;
+        // Each frame with its renderer's context: the font atlas of each context becomes a texture of its renderer
+        ImGui::SetCurrentContext(app->renderer->imguiRenderer()->imguiContext());
+        app->window->renderFrames(2);
+        apps.push_back(std::move(app));
+    }
+    for (auto& app : apps) app->renderer->waitIdle();
+
+    ImGui::SetCurrentContext(nullptr);
+    for (auto& app : apps)
+    {
+        app->renderer.reset();
+        app->window.reset();
+    }
+}
