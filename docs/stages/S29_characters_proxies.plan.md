@@ -1076,7 +1076,8 @@ a transfer waits for a finite position too; the pre-pass zeroes the Jolt velocit
 (a hold only at the step's endpoint is known in the character's own turn); pending terrain edits are kept as separate
 rectangles; the platformer adds an old save's character components once per tick (`restart()` adds them itself);
 docs (pass-through is for character movers; the impulse limit per part). Tests: `HugeIntentClamped` with 1e200,
-`TransferWaitsForFinitePosition`.
+`TransferWaitsForFinitePosition`. Follow-up: the demo runner's restart after the goal also queued the components
+twice; the upgrade now runs after every restart branch (platformer scenario `old_save_runner_restarts_once`).
 
 ## Results (S29b)
 

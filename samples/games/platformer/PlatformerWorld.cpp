@@ -381,13 +381,9 @@ void HeroBase::update(double dt)
         if (a.player == entity() && a.action == uint32_t(PlatformerAction::Restart)) restartNow = true;
     if (restartNow || transform().position().y() < level.killHeight)
     {
-        // restart() adds the character components itself (CodeRabbit: both adding them queued duplicates)
         restart();
         return;
     }
-    // A hero from a save of before S29a has no character components: added in its first tick (onLoad may not change
-    // saved components, CodeRabbit; a structural change in update is an ordinary command)
-    if (!has<CharacterBody>()) addHeroCharacter(world(), entity());
     RunState& run = write<RunState>();
     if (run.goalTime < 0 && transform().space() == 0)
     {
@@ -402,6 +398,10 @@ void HeroBase::update(double dt)
         restart();
         return;
     }
+    // A hero from a save of before S29a has no character components: added in its first tick (onLoad may not change
+    // saved components, CodeRabbit), after every restart branch (restart() adds them itself; CodeRabbit: both adding
+    // them queued duplicates)
+    if (!has<CharacterBody>()) addHeroCharacter(world(), entity());
     run.runTime += dt;
 }
 
@@ -633,6 +633,26 @@ void platformerScenarios(ScenarioList& list)
                  w.check(std::abs(t - 7.25) < 0.1, "in 7.25 s: " + std::to_string(t));
                  w.check(w.world().physics().hasCharacter(hero), "a character (S29a)");
                  SAIGA_LOG("platformer", "demo_reaches_goal: goal %.3f s", t);
+             });
+    // Regression (CodeRabbit): a demo runner from a save of before S29a (no character components) whose run is past the
+    // goal: its first tick restarts it, and the upgrade and restart() both queued the character components (a duplicate
+    // add asserts at the flush). The components are removed here to make that saved state
+    list.add("old_save_runner_restarts_once",
+             [](ScenarioWorld& w)
+             {
+                 const Entity hero = w.spawn<DemoRunner>(Vec3::Zero());
+                 w.step(5);
+                 w.world().remove<CharacterBody>(hero);
+                 w.world().remove<CharacterIntent>(hero);
+                 w.world().remove<Collider>(hero);
+                 w.world().remove<RigidBody>(hero);
+                 RunState& run = w.world().get<RunState>(hero);
+                 run.goalTime  = 1;
+                 run.runTime   = 5;
+                 w.step(3);
+                 w.check(w.world().has<CharacterBody>(hero) && w.world().has<Collider>(hero), "the character is back");
+                 w.check(w.world().read<RunState>(hero).goalTime < 0, "restarted");
+                 w.check(w.world().physics().hasCharacter(hero), "a character again");
              });
     // S16b: a hero of the default peer (a client's in the host + client variants); the jump is decided inside edit from
     // the owner's own Transform (not the host's extrapolated pose) and the held bit written there
