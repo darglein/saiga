@@ -23,6 +23,12 @@ struct SAIGA_VULKAN_API VulkanParameters
     // Incremental defragmentation of the dynamic allocations after every frame (see Memory::VulkanMemory).
     bool enableDefragmentation = false;
     bool vsync                 = true;
+    /**
+     * How long the renderer waits for a swap chain image (ms). A compositor can hold on to the images of a window it
+     * doesn't show (e.g. behind a locked screen): the renderer then skips the frame and the main loop goes on, instead
+     * of waiting until the window is shown again. 0: wait as long as it takes.
+     */
+    uint32_t acquireTimeoutMs = 100;
     // Index of the physical device to use (vkEnumeratePhysicalDevices order). -1: pick the best suitable device.
     int preferredDevice        = -1;
     uint32_t maxDescriptorSets = 4096 * 4;

@@ -13,12 +13,15 @@
 #include "saiga/core/image/templatedImage.h"
 #include "saiga/core/util/env.h"
 #include "saiga/vulkan/Instance.h"
+#include "saiga/vulkan/SwapChain.h"
 #include "saiga/vulkan/VulkanForwardRenderer.h"
 #include "saiga/vulkan/window/GLFWWindow.h"
 
 #include "gtest/gtest.h"
 
+#include <chrono>
 #include <cstring>
+#include <vector>
 
 
 using namespace Saiga;
@@ -66,10 +69,11 @@ class VulkanGLFWWindow : public ::testing::Test
     }
 
     // A renderer without vsync (a hidden window is never shown, which FIFO may wait for)
-    void CreateRenderer()
+    void CreateRenderer(uint32_t acquireTimeoutMs = Vulkan::VulkanParameters().acquireTimeoutMs)
     {
         Vulkan::VulkanParameters vulkanParameters;
-        vulkanParameters.vsync = false;
+        vulkanParameters.vsync            = false;
+        vulkanParameters.acquireTimeoutMs = acquireTimeoutMs;
         Vulkan::VulkanForwardRenderer::ParameterType params;
         renderer = std::make_unique<Vulkan::VulkanForwardRenderer>(*window, vulkanParameters, params);
         renderer->setRenderObject(rendering);
@@ -241,4 +245,48 @@ TEST(GLFWWindowUtil, PacksPaddedRows)
     std::vector<unsigned char> unused;
     EXPECT_EQ(GLFWWindowUtil::packedRGBA8(tight, unused), tight.data8());
     EXPECT_TRUE(unused.empty());
+}
+
+TEST(VulkanSwapChain, ChoosesThePresentMode)
+{
+    using SC                                = ::VulkanSwapChain;
+    const std::vector<VkPresentModeKHR> all = {VK_PRESENT_MODE_FIFO_KHR, VK_PRESENT_MODE_IMMEDIATE_KHR,
+                                               VK_PRESENT_MODE_MAILBOX_KHR};
+    EXPECT_EQ(SC::choosePresentMode(all, true), VK_PRESENT_MODE_FIFO_KHR);
+    EXPECT_EQ(SC::choosePresentMode(all, false), VK_PRESENT_MODE_MAILBOX_KHR);
+    EXPECT_EQ(SC::choosePresentMode({VK_PRESENT_MODE_FIFO_KHR, VK_PRESENT_MODE_IMMEDIATE_KHR}, false),
+              VK_PRESENT_MODE_IMMEDIATE_KHR);
+    // e.g. some Wayland drivers: no IMMEDIATE, and FIFO is the only mode every driver has
+    EXPECT_EQ(SC::choosePresentMode({VK_PRESENT_MODE_FIFO_KHR}, false), VK_PRESENT_MODE_FIFO_KHR);
+}
+
+// A window the compositor doesn't show must not stop the frame loop (the renderer skips frames when no image comes).
+TEST_F(VulkanGLFWWindow, KeepsRenderingWhileHiddenOrMinimized)
+{
+    // Shown first, so that the window has been mapped by the compositor.
+    glfwShowWindow(window->window);
+    // A short acquire timeout, so that frames without an image don't take long (the default is 100 ms)
+    constexpr uint32_t timeoutMs = 20;
+    constexpr int frames         = 20;
+    CreateRenderer(timeoutMs);
+    ASSERT_GT(Frame().width, 0);
+
+    for (bool minimize : {true, false})
+    {
+        if (minimize)
+            glfwIconifyWindow(window->window);
+        else
+            glfwHideWindow(window->window);
+        const auto start = std::chrono::steady_clock::now();
+        for (int i = 0; i < frames; ++i)
+        {
+            window->update(0);
+            static_cast<Vulkan::VulkanRenderer&>(*renderer).render(RenderInfo());
+        }
+        const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        // Frames that each waited at most for the acquire timeout, with slack for the rendering and the scheduling
+        EXPECT_LT(seconds, frames * timeoutMs / 1000.0 + 2) << (minimize ? "minimized" : "hidden");
+        glfwRestoreWindow(window->window);
+        glfwShowWindow(window->window);
+    }
 }

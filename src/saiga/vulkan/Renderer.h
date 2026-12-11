@@ -119,7 +119,8 @@ class SAIGA_VULKAN_API VulkanRenderer : public RendererBase
      * (one per frame in flight) and nothing is presented. No swap chain or surface extension is used.
      */
     bool isHeadless() const { return device->surface == VK_NULL_HANDLE; }
-    // Frames submitted so far (render() skips a frame for a minimized window or an out-of-date swap chain)
+    // Frames submitted so far (render() skips a frame for a minimized window, an out-of-date swap chain or an acquire
+    // timeout)
     uint64_t submittedFrames() const { return submitted; }
     // CPU time of the last frame's command recording and submit (without the wait for the frame slot and the image)
     double lastRecordingMs() const { return recordingMs; }
@@ -137,7 +138,13 @@ class SAIGA_VULKAN_API VulkanRenderer : public RendererBase
     // that the presentation engine rejected (an out-of-date swap chain)
     bool lastPresented() const { return presented; }
     // True if the frames are presented with vsync (FIFO): the frame rate follows the display; false when headless
-    bool vsync() const { return !isHeadless() && vulkanParameters.vsync; }
+    bool vsync() const
+    {
+        if (isHeadless()) return false;
+        return state == State::RENDERABLE ? swapChain.presentMode == VK_PRESENT_MODE_FIFO_KHR : vulkanParameters.vsync;
+    }
+    // Frames skipped because no swap chain image became available within VulkanParameters::acquireTimeoutMs
+    uint64_t acquireTimeoutCount() const { return acquireTimeouts; }
     // The GPU section times of the oldest completed frame not yet taken (FrameTimings::popCompleted)
     bool takeCompletedFrame(FrameTimings<>::CompletedFrame& out) { return timings.popCompleted(out); }
 
@@ -247,6 +254,7 @@ class SAIGA_VULKAN_API VulkanRenderer : public RendererBase
    private:
     uint32_t frameIndex = 0;
     uint64_t submitted  = 0;
+    uint64_t acquireTimeouts = 0;
     double recordingMs  = 0;
     double waitMs       = 0;
     double slotWaitMs = 0, acquireWaitMs = 0, presentWaitMs = 0;
