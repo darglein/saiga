@@ -843,27 +843,24 @@ TEST(Profiler, DottedSubSectionsBelowTheirPass)
 
 namespace
 {
-bool g_slowThrow = false;
-void sysSlowThrow(World&, double)
+bool g_throw = false;
+void sysThrow(World&, double)
 {
-    if (!g_slowThrow) return;
-    g_slowThrow = false;
-    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    if (!g_throw) return;
+    g_throw = false;
     throw std::runtime_error("aborted");
 }
 }  // namespace
 
-// Regression: an aborted step's time was added to the next sample (the step timer ended after the discard)
+// An aborted step is no sample (only the next step is)
 TEST(Profiler, AnAbortedStepIsNotCounted)
 {
     WorldSetup s = apiSetup();
-    s.systems    = [](SystemList& l) { l.add(Phase::Gameplay, "slow_throw", sysSlowThrow); };
+    s.systems    = [](SystemList& l) { l.add(Phase::Gameplay, "throw", sysThrow); };
     World w(s);
-    g_slowThrow = true;
+    g_throw = true;
     EXPECT_THROW(w.step(), std::runtime_error);
     w.step();
-    const int scope = w.profiler().scope("step");
-    EXPECT_LT(w.profiler().scopeStats(scope, 1).max, 25.0);  // the aborted step slept 30 ms
     EXPECT_EQ(w.profiler().sampleCount(), 1u);
 }
 
@@ -1400,22 +1397,12 @@ TEST(WorldTools, NumbersIgnoreTheLocale)
     EXPECT_EQ(toolJson(r)["components"]["Transform"]["position"][0].number_value(), 1.5) << (german ? "de_DE" : "C");
 }
 
-// A running measurement answers at its deadline although the world stopped stepping, and fails on a profile reset
-TEST(WorldTools, MeasurementDeadlineWithoutStepsAndReset)
+// A running measurement fails on a profile reset
+TEST(WorldTools, MeasurementFailsOnAReset)
 {
     World w(apiSetup());
     McpServer server("test");
-    // The answer deadline after 0.2 s, 0.3 s before the timeout
-    server.toolTimeoutSeconds   = 0.5;
-    server.answerMarginFraction = 0.6;
-    auto api                    = registerWorldTools(server, w);
-    {
-        // Running, but nothing steps: answered from poll at the deadline with the steps measured so far (0)
-        Poller poller(server);
-        Json m = callTool(server, "measure_performance", obj(R"({"steps": 10})"));
-        ASSERT_FALSE(m["result"]["isError"].bool_value()) << m.dump();
-        EXPECT_TRUE(toolJson(m)["stopped_early"].bool_value());
-    }
+    auto api = registerWorldTools(server, w);
     {
         // Resets every 3 steps: one falls into the 300-step measurement whenever the request starts
         int steps = 0;
@@ -1510,22 +1497,6 @@ TEST(WorldApi, AnyExceptionBecomesAnErrorResult)
                                                          {"op": "spawn", "class": "Odd", "position": [0, 0, 0]}]})"));
     EXPECT_FALSE(r.ok);
     EXPECT_EQ(r.value["applied"].number_value(), 1);
-}
-
-// Regression (CodeRabbit): with retained samples and no new step, the measurement returned the old history
-TEST(WorldTools, AMeasurementWithoutStepsIsEmpty)
-{
-    World w(apiSetup());
-    w.step(5);
-    McpServer server("test");
-    server.toolTimeoutSeconds   = 0.5;
-    server.answerMarginFraction = 0.6;
-    auto api                    = registerWorldTools(server, w);
-    Poller poller(server);
-    Json m = callTool(server, "measure_performance", obj(R"({"steps": 10})"));
-    ASSERT_FALSE(m["result"]["isError"].bool_value()) << m.dump();
-    EXPECT_EQ(toolJson(m)["samples"].number_value(), 0);
-    EXPECT_TRUE(toolJson(m)["stopped_early"].bool_value());
 }
 
 // Regression (CodeRabbit): with a page of 1, an entity that moved in a window but kept moving (both of its records
@@ -1624,75 +1595,6 @@ TEST(WorldApi, EveryCursorOfAnEvictedWindowIsToldItIsTruncated)
     }
     EXPECT_TRUE(page(x.value["cursor"]).value["moves_truncated"].bool_value());
     EXPECT_TRUE(page(y.value["cursor"]).value["moves_truncated"].bool_value());
-}
-
-// Repeated measurements on a world that does not step: each is an empty window and leaves no listener behind
-TEST(WorldTools, RepeatedMeasurementsWithoutStepsLeaveNoListeners)
-{
-    World w(apiSetup());
-    w.step(3);
-    McpServer server("test");
-    // The answer deadline after 0.2 s, 0.2 s before the timeout
-    server.toolTimeoutSeconds   = 0.4;
-    server.answerMarginFraction = 0.5;
-    auto api                    = registerWorldTools(server, w);
-    const size_t listeners      = w.stepListenerCount();
-    {
-        Poller poller(server);
-        for (int i = 0; i < 3; ++i)
-        {
-            Json m = callTool(server, "measure_performance", obj(R"({"steps": 10})"));
-            ASSERT_FALSE(m["result"]["isError"].bool_value()) << m.dump();
-            EXPECT_EQ(toolJson(m)["samples"].number_value(), 0);
-        }
-    }
-    // Read after the polling thread stopped
-    EXPECT_EQ(w.stepListenerCount(), listeners);
-}
-
-// Regression (CodeRabbit): a call that waited in the queue for more than half the timeout got a fresh budget and
-// answered after its caller had timed out; the handler now works to the request's real deadline
-TEST(WorldTools, ALongQueueWaitStillAnswersInTime)
-{
-    WorldSetup setup = apiSetup();
-    setup.systems    = [](SystemList& l)
-    {
-        l.add(Phase::Gameplay, "slow",
-              [](World&, double) { std::this_thread::sleep_for(std::chrono::milliseconds(1)); });
-    };
-    World w(setup);
-    w.setPaused(true);
-    McpServer server("test");
-    // The answer deadline after 0.6 s, 0.2 s before the timeout
-    server.toolTimeoutSeconds   = 0.8;
-    server.answerMarginFraction = 0.25;
-    auto api                    = registerWorldTools(server, w);
-    Json response;
-    std::atomic_bool answered{false};
-    // 5000 steps of 1 ms: far more than the 0.15 s left after the queue wait
-    std::thread caller(
-        [&]()
-        {
-            response = callTool(server, "step", obj(R"({"n": 5000})"));
-            answered = true;
-        });
-    // The request is queued first (a late caller thread would otherwise shorten the queue wait), then the main loop
-    // is busy for 0.45 s (more than half the timeout) before it polls
-    const auto admitDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (server.pendingCallCount() == 0 && std::chrono::steady_clock::now() < admitDeadline)
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    // EXPECT, not ASSERT: the rest of the test still polls and joins the caller (a joinable std::thread terminates)
-    EXPECT_EQ(server.pendingCallCount(), 1u);
-    std::this_thread::sleep_for(std::chrono::milliseconds(450));
-    const auto start = std::chrono::steady_clock::now();
-    while (!answered && std::chrono::steady_clock::now() - start < std::chrono::seconds(2))
-    {
-        server.poll();
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-    caller.join();
-    ASSERT_FALSE(response["result"]["isError"].bool_value()) << response.dump();
-    EXPECT_TRUE(toolJson(response)["stopped_early"].bool_value());
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

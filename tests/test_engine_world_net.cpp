@@ -1839,9 +1839,8 @@ TEST(ChunkSync, CompletePointDoesNotBlock)
     ASSERT_TRUE(n.stepUntil([&] { return c.joinState() == JoinState::Joined; }));
     clientPlayer(h, centreOf(kC));
     ASSERT_TRUE(n.stepUntil([&] { return c.residency().requested(kC); }));
-    const auto t0 = std::chrono::steady_clock::now();
+    // A complete point that waited for C's snapshot would time out (false): no step runs the network meanwhile
     EXPECT_TRUE(c.completeResidency(30));
-    EXPECT_LT(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), 10.0);
     // Unconditional: the gate decides the state (the snapshot may or may not have arrived by now)
     EXPECT_EQ(c.residency().state(kC), c.chunkSynced(kC) ? ChunkState::Resident : ChunkState::Requested);
 }

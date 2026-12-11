@@ -122,15 +122,12 @@ inline int32_t integerTestHook(uint64_t seed, int64_t x, int64_t z)
 
 // ---- the gated hook (file-static state): latchedHook blocks on a latch only when called off the thread that armed it
 // (the pool's workers), so the main thread's synchronous paths and its share of completeView never block. openLatch()
-// before the world is destroyed. sleepAtOrigin mode: no latch, but 100 ms of sleep when called at sample (0, 0) (once
-// per pyramid and per tile containing the origin). The heights are integerTestHook's.
+// before the world is destroyed. The heights are integerTestHook's.
 struct LatchState
 {
     std::mutex mutex;
     std::condition_variable cv;
     bool armed = false, open = true;
-    // Read by the workers without the mutex
-    std::atomic<bool> sleepAtOrigin{false};
     std::thread::id armingThread;
     // Calls on the arming thread, calls that blocked (or would have) on another thread
     std::atomic<int> callsOnArmingThread{0}, callsBlocked{0};
@@ -170,14 +167,9 @@ struct ScopedLatch
     ScopedLatch(const ScopedLatch&)            = delete;
     ScopedLatch& operator=(const ScopedLatch&) = delete;
 };
-inline void setSleepAtOrigin(bool on)
-{
-    latchState().sleepAtOrigin = on;
-}
 inline int32_t latchedHook(uint64_t seed, int64_t x, int64_t z)
 {
     LatchState& s = latchState();
-    if (s.sleepAtOrigin && x == 0 && z == 0) std::this_thread::sleep_for(std::chrono::milliseconds(100));
     {
         std::unique_lock<std::mutex> lock(s.mutex);
         if (s.armed && std::this_thread::get_id() == s.armingThread)

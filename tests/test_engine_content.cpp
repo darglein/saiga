@@ -3948,7 +3948,7 @@ TEST(GrassFromGenerator, EditedChunksAndTombstones)
     };
     b.center = Vec3(1160, 0, 1410);
     w.editTerrain(0, b);
-    for (int i = 0; i < 200 && held == 0; ++i)
+    for (int i = 0; i < 30000 && held == 0; ++i)
     {
         w.terrain().updateView(0, cam);
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -3965,7 +3965,7 @@ TEST(GrassFromGenerator, EditedChunksAndTombstones)
     held     = 0;
     b.center = Vec3(1170, 0, 1420);
     w.editTerrain(0, b);
-    for (int i = 0; i < 200 && held == 0; ++i)
+    for (int i = 0; i < 30000 && held == 0; ++i)
     {
         w.terrain().updateView(0, cam);
         std::this_thread::sleep_for(std::chrono::milliseconds(1));

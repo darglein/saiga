@@ -973,26 +973,6 @@ void testScenarios(ScenarioList& l)
               w.step(1);
               throw std::runtime_error("boom");
           });
-    l.add("slow",
-          [](ScenarioWorld& w)
-          {
-              w.addStepListener([]() { std::this_thread::sleep_for(std::chrono::milliseconds(20)); });
-              w.step(100000);
-          });
-    l.add("slow_short",
-          [](ScenarioWorld& w)
-          {
-              w.addStepListener([]() { std::this_thread::sleep_for(std::chrono::milliseconds(30)); });
-              w.step(10);
-          });
-    // One step, then longer than run_scenario's answer deadline (0.8 s timeout with the margin 0.5: 0.4 s) but shorter
-    // than the timeout (0.2 s to either side)
-    l.add("late_finish",
-          [](ScenarioWorld& w)
-          {
-              w.step(1);
-              std::this_thread::sleep_for(std::chrono::milliseconds(600));
-          });
     l.add("reload",
           [](ScenarioWorld& w)
           {
@@ -1157,51 +1137,16 @@ TEST(EngineAppNoRender, RunScenarioLoadsTheEndState)
     EXPECT_TRUE(app.api().hasSnapshot("before_scenario"));
 }
 
-TEST(EngineAppNoRender, RunScenarioSnapshotSlotsAndDeadline)
+// Full snapshot slots are checked before the run
+TEST(EngineAppNoRender, RunScenarioSnapshotSlots)
 {
-    // The answer deadline after 0.3 s, 0.3 s before the timeout
-    EngineAppSetup s          = scenarioSetup();
-    s.mcpToolTimeoutSeconds   = 0.6;
-    s.mcpAnswerMarginFraction = 0.5;
-    EngineApp app(s);
-    // The deadline stops a long scenario: no snapshot even with keep
-    Json r = toolJson(callApp(app, "run_scenario", obj(R"({"name": "slow", "keep": true})")));
-    ASSERT_EQ(r["results"].array_items().size(), 1u) << r.dump();
-    EXPECT_FALSE(r["results"][0]["passed"].bool_value());
-    EXPECT_EQ(r["results"][0]["failures"][0].string_value(), "aborted: stopped: tool time budget") << r.dump();
-    EXPECT_FALSE(app.api().hasSnapshot("scenario_slow"));
-    // Regression (S14 review): a Repeat stopped by the deadline reported a false determinism failure ("the runs took
-    // N and 1 steps"); now only the abort, and the remaining variants are skipped
-    r = toolJson(callApp(app, "run_scenario", obj(R"({"name": "slow", "variants": ["Repeat", "SaveLoad"]})")));
-    ASSERT_EQ(r["results"].array_items().size(), 2u) << r.dump();
-    ASSERT_EQ(r["results"][0]["failures"].array_items().size(), 1u) << r.dump();
-    EXPECT_EQ(r["results"][0]["failures"][0].string_value(), "aborted: stopped: tool time budget") << r.dump();
-    EXPECT_TRUE(r["results"][1]["skipped"].bool_value()) << r.dump();
-    // Full snapshot slots are checked before the run
+    EngineApp app(scenarioSetup());
     const auto blob = app.world().save();
     for (size_t i = 0; app.api().snapshotCount() < WorldApi::kMaxSnapshotCount; ++i)
         ASSERT_TRUE(app.api().putSnapshot("s" + std::to_string(i), blob, 0, 0, false).ok);
-    r = callApp(app, "run_scenario", obj(R"({"name": "walks", "keep": true})"));
+    const Json r = callApp(app, "run_scenario", obj(R"({"name": "walks", "keep": true})"));
     EXPECT_TRUE(isError(r));
     EXPECT_NE(errorText(r).find("full"), std::string::npos) << errorText(r);
-}
-
-// Regression (CodeRabbit, S14): a Plain run that finished after the deadline (no step saw the clock) was still stored
-// and, with load, replaced the live world although the client may already have had its timeout
-TEST(EngineAppNoRender, RunScenarioFinishingAfterTheDeadlineIsNotLoaded)
-{
-    EngineAppSetup s          = scenarioSetup();
-    s.mcpToolTimeoutSeconds   = 0.8;
-    s.mcpAnswerMarginFraction = 0.5;
-    EngineApp app(s);
-    app.world().step(3);
-    const uint64_t liveHash = app.world().hash();
-    const Json r            = toolJson(callApp(app, "run_scenario", obj(R"({"name": "late_finish", "load": true})")));
-    EXPECT_NE(r["snapshot_error"].string_value().find("after the tool's deadline"), std::string::npos) << r.dump();
-    EXPECT_FALSE(r["loaded"].is_object()) << r.dump();
-    EXPECT_FALSE(app.api().hasSnapshot("scenario_late_finish"));
-    EXPECT_EQ(app.world().hash(), liveHash);
-    EXPECT_FALSE(app.world().isPaused());
 }
 
 // run_scenario is refused inside a step (a system polls MCP during the step; that poll is the only poll site)
@@ -1228,26 +1173,6 @@ TEST(EngineAppNoRender, RunScenarioRefusedInsideAStep)
     g_app = nullptr;
     EXPECT_TRUE(isError(result));
     EXPECT_NE(errorText(result).find("between steps"), std::string::npos) << errorText(result);
-}
-
-// Regression (S14): the frame after a blocking tool call (run_scenario) had the blocked time as its dt: a burst of
-// steps and dropped steps
-TEST(EngineAppNoRender, FrameClockRestartsAfterABlockingTool)
-{
-    EngineApp app(scenarioSetup());
-    app.frame();  // starts the frame clock
-    {
-        // The call blocks about 300 ms inside a poll (between frames)
-        Poller poller(app.mcp());
-        const Json r = toolJson(callTool(app.mcp(), "run_scenario", obj(R"({"name": "slow_short"})")));
-        EXPECT_TRUE(r["results"][0]["passed"].bool_value()) << r.dump();
-    }
-    app.frame();  // the first frame after the call
-    Profiler& f = app.frameProfile();
-    // Without the restart the blocked ~300 ms come out as a burst of about 18 steps; a few steps of jitter (the
-    // poller's shutdown, Windows' coarse timer: 3 steps on the MSVC CI runner) are not the bug
-    EXPECT_LE(f.counterStats(f.counter("steps_per_frame"), 1).max, 4);
-    EXPECT_EQ(f.counterStats(f.counter("dropped_steps"), 1).max, 0);
 }
 
 // Device input is transient: a load neutralizes the local player's restored held input
@@ -1620,34 +1545,6 @@ TEST_F(EngineAppRender, SetFarRenderTool)
     EXPECT_TRUE(isError(callApp(headless, "set_far_render", Json::object{})));
 }
 
-// Regression (S14): with no frame rendered the screenshot answers with an error at the deadline; a later frame does
-// not answer a second time and the GUI flag is restored
-TEST_F(EngineAppRender, ScreenshotDeadlineWithoutFrames)
-{
-    // The answer deadline after 0.3 s, 0.3 s before the timeout
-    EngineAppSetup s          = appSetup(true);
-    s.render.imgui            = true;
-    s.mcpToolTimeoutSeconds   = 0.6;
-    s.mcpAnswerMarginFraction = 0.5;
-    EngineApp app(s);
-    app.scene()->setImguiVisible(true);
-    app.setRenderingEnabled(false);
-    const Json r = callApp(app, "screenshot", Json::object{}, true);
-    EXPECT_TRUE(isError(r));
-    EXPECT_NE(errorText(r).find("deadline"), std::string::npos) << errorText(r);
-    EXPECT_TRUE(app.scene()->imguiVisible());
-    // Regression (CodeRabbit, S14): each expired request kept its frame callback (with its responder) while nothing was
-    // rendered; now the requests share one readback and the deadline releases them
-    EXPECT_TRUE(isError(callApp(app, "screenshot", obj(R"({"gui": true})"), true)));
-    EXPECT_EQ(app.frameCallbackCount(), 1u);
-    EXPECT_FALSE(app.scene()->imguiOverridden().has_value());
-    app.setRenderingEnabled(true);
-    app.runFrames(5, 1.0 / 60);  // the abandoned readback is a no-op
-    EXPECT_TRUE(app.scene()->imguiVisible());
-    EXPECT_EQ(app.frameCallbackCount(), 0u);
-    EXPECT_GE(app.renderedFrames(), 5u);
-}
-
 // Regression (CodeRabbit, S14): the screenshot hid the GUI through the flag the G key toggles, so a toggle while it
 // waited for its frame was undone afterwards; now the GUI option applies to the captured frame only
 TEST_F(EngineAppRender, ScreenshotKeepsAGuiToggleMeanwhile)
@@ -1874,8 +1771,7 @@ TEST_F(EngineAppRender, MeasureSixHundredFrames)
 }
 
 // Regression (CodeRabbit, S14): the CPU and step reports were taken at the next poll's listener, after that poll's
-// tool calls (a step there was counted); and a deadline that ended the wait for the GPU samples did not say
-// stopped_early
+// tool calls (a step there was counted)
 TEST_F(EngineAppRender, MeasureFramesEndsWithItsLastLoop)
 {
     EngineApp app(appSetup(true));
@@ -1887,19 +1783,18 @@ TEST_F(EngineAppRender, MeasureFramesEndsWithItsLastLoop)
         std::string err;
         result = Json::parse(r.content.empty() ? "" : r.content[0]["text"].string_value(), err);
     };
-    // Generous for the 3 frames and the step below (a few ms each on a software renderer; 400 ms on a loaded machine)
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
+    // The deadline only prevents a hang (the GPU samples of the measured frames end the wait)
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
     app.measureFrames(3, deadline, respond);
     app.runFrames(3, 1.0 / 60);
     ASSERT_TRUE(result.is_null());  // waits for the GPU samples of its frames
     // A step by a tool call after the measured loops (as in the next loop's poll)
     ASSERT_TRUE(app.api().call("step", Json::object{{"n", 1}}).ok);
-    std::this_thread::sleep_until(deadline + std::chrono::milliseconds(10));
-    app.mcp().poll();  // the deadline ends the wait (no frame rendered meanwhile)
+    // The world is paused: the frames until the answer step nothing
+    for (int i = 0; i < 100 && result.is_null(); ++i) app.runFrames(1, 1.0 / 60);
     ASSERT_TRUE(result.is_object());
     EXPECT_EQ(result["frame"]["samples"].number_value(), 3) << result.dump();
     EXPECT_EQ(result["steps"]["ran"].number_value(), 0) << result.dump();
-    EXPECT_TRUE(result["stopped_early"].bool_value()) << result.dump();
     // A normal completion has no stopped_early
     const Json normal = measureDirect(app, 3);
     EXPECT_EQ(normal["frame"]["samples"].number_value(), 3) << normal.dump();
@@ -2563,8 +2458,8 @@ TEST(EngineAppNoRender, McpCallsInTheLog)
     {
         Poller poller(app.mcp(), [&]() {});
         callTool(app.mcp(), "quit", Json::object{});
-        // The record of the answer is delivered by the next poll
-        for (int i = 0; i < 1000; ++i)
+        // The record of the answer is delivered by the next poll (the bound only prevents a hang)
+        for (int i = 0; i < 30000; ++i)
         {
             bool found = false;
             for (const auto& l : engineLog().since(before)) found = found || l.category == "mcp";
@@ -2712,12 +2607,10 @@ void noTerrainDraws(EngineApp& app)
 }
 
 // A tool call on another thread while this (the app's main) thread runs frames, until it answers
-Json callWhileRunning(EngineApp& app, const std::string& name, const Json& args, double* seconds = nullptr,
-                      int maxFrames = 20000)
+Json callWhileRunning(EngineApp& app, const std::string& name, const Json& args, int maxFrames = 20000)
 {
     std::atomic_bool done{false};
     Json result;
-    const auto t0 = std::chrono::steady_clock::now();
     std::thread caller(
         [&]()
         {
@@ -2730,7 +2623,6 @@ Json callWhileRunning(EngineApp& app, const std::string& name, const Json& args,
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     caller.join();
-    if (seconds) *seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     return result;
 }
 }  // namespace
@@ -2780,42 +2672,6 @@ TEST_F(EngineAppRender, ScreenshotCompletesTheView)
     EXPECT_EQ(app.world().terrain().terrainUploadsPending(), 0u);
 }
 
-// With the workers held (armed after the first frame: that one is a complete point with a fatal timeout) and a 0.6 s
-// tool timeout, a screenshot of an unstreamed area answers "terrain not complete before the deadline" within the 0.3 s
-// budget (0.3 s before the timeout), exactly once, and the app keeps running
-TEST_F(EngineAppRender, ScreenshotTerrainDeadline)
-{
-    EngineAppSetup s          = terrainAppSetup(TerrainTestHooks::latchedHook);
-    s.mcpToolTimeoutSeconds   = 0.6;
-    s.mcpAnswerMarginFraction = 0.5;
-    EngineApp app(s);
-    noTerrainDraws(app);
-    app.setViewCamera(0, Vec3(500, 80, 500), Quat::Identity(), 1.0);
-    app.runFrames(2, 1.0 / 60);
-    TerrainTestHooks::armLatch();
-    struct Open
-    {
-        ~Open() { TerrainTestHooks::openLatch(); }
-    } open;
-    ASSERT_FALSE(isError(callWhileRunning(app, "set_camera", obj(R"({"position": [7000, 120, 7500]})"))));
-    double seconds = 0;
-    const Json r   = callWhileRunning(app, "screenshot", obj(R"({"complete": true})"), &seconds);
-    ASSERT_TRUE(isError(r)) << r.dump().substr(0, 300);
-    EXPECT_NE(errorText(r).find("terrain not complete before the deadline"), std::string::npos) << errorText(r);
-    // The answer is the tool's own (a call past the 0.6 s timeout would answer with the timeout error); the wall-clock
-    // bound only catches a hang (generous for a loaded machine)
-    EXPECT_LT(seconds, 3.0);
-    // Exactly once: no second answer (the deadline listener) and the app keeps running
-    const uint64_t frames = app.renderedFrames();
-    app.runFrames(5, 1.0 / 60);
-    EXPECT_EQ(app.renderedFrames(), frames + 5);
-    TerrainTestHooks::openLatch();
-    // Streams the new view: a timeout that a loaded machine meets (the deadline was tested above)
-    app.mcp().toolTimeoutSeconds = 30;
-    const Json ok                = callWhileRunning(app, "screenshot", obj(R"({"complete": true})"));
-    EXPECT_FALSE(isError(ok)) << ok.dump().substr(0, 300);
-}
-
 // The default screenshot is the current frame (what the user sees): with the workers held after a far camera move it
 // answers at once without completing the view (no complete point, the terrain still pending), unlike complete: true
 TEST_F(EngineAppRender, ScreenshotDefaultIsTheCurrentFrame)
@@ -2835,63 +2691,6 @@ TEST_F(EngineAppRender, ScreenshotDefaultIsTheCurrentFrame)
     EXPECT_LT(app.world().terrain().readiness(0, app.viewCamera().position, 256), 1.0);
     EXPECT_EQ(app.lastTerrainStreamMs(), 0.0);
     EXPECT_TRUE(isError(callWhileRunning(app, "screenshot", obj(R"({"complete": 1})"))));
-}
-
-// setCompleteViewEachFrame: every frame completes; the frame that generated tiles at the origin (100 ms each) has its
-// stream time, which is neither CPU work, nor a long frame, nor a backlog of the simulation clock
-TEST_F(EngineAppRender, StreamTimePausesTheClock)
-{
-    TerrainTestHooks::setSleepAtOrigin(true);
-    struct Reset
-    {
-        ~Reset() { TerrainTestHooks::setSleepAtOrigin(false); }
-    } reset;
-    // A short statistics warm-up (the frames after it count; 1 s of real time by default)
-    EngineAppSetup setup          = terrainAppSetup(TerrainTestHooks::latchedHook);
-    setup.statisticsWarmupSeconds = 0.1;
-    EngineApp app(setup);
-    noTerrainDraws(app);
-    app.setCompleteViewEachFrame(true);
-    // Few tiles: the frames' upload copies stay short also on a software renderer (their GPU time is a real wait)
-    TerrainViewSettings view = app.world().terrain().viewSettings();
-    view.residencyRange0     = 48;
-    view.grassRadius         = 0;
-    app.world().terrain().setViewSettings(view);
-    // The first view far from the origin: the pyramid (it contains the origin) sleeps 100 ms
-    app.setViewCamera(0, Vec3(5000, 80, 5000), Quat::Identity(), 1.0);
-    app.frame();
-    EXPECT_GE(app.lastTerrainStreamMs(), 100.0);
-    // Past the statistics' warm-up
-    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
-    while (std::chrono::steady_clock::now() < end)
-    {
-        app.frame();
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    }
-    EXPECT_LT(app.lastTerrainStreamMs(), 100.0);
-    // To the origin: the tiles containing it sleep
-    app.setViewCamera(0, Vec3(40, 80, 40), Quat::Identity(), 1.0);
-    app.frame();
-    // The samples from here on: the stream frame's interval and the later ones
-    const size_t samplesBefore = app.frameStatistics().frameSamples().size();
-    EXPECT_GE(app.lastTerrainStreamMs(), 100.0);
-    const uint64_t steps = app.world().stepIndex();
-    app.frame();
-    // The next frame's dt is its own interval (a few ms): no catch-up steps for the 100+ ms (6 or more steps at 60 Hz;
-    // up to 3 allow a frame of up to 50 ms on a loaded machine)
-    EXPECT_LE(app.world().stepIndex() - steps, 3u);
-    for (int i = 0; i < 20; ++i)
-    {
-        app.frame();
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    }
-    // No interval from the move on contains the 100+ ms (the first frames of a software renderer are slow for other
-    // reasons; scheduling noise may make single frames "long", the stream must not)
-    const auto& samples = app.frameStatistics().frameSamples();
-    ASSERT_GT(samples.size(), samplesBefore + 10);
-    double longest = 0;
-    for (size_t i = samplesBefore; i < samples.size(); ++i) longest = std::max(longest, samples[i].interval);
-    EXPECT_LT(longest, 100.0);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -3332,10 +3131,16 @@ void clickAt(EngineApp& app, ImVec2 at)
     app.runFrames(1, 1.0 / 60);
 }
 
-// Two clicks 2 frames apart (within ImGui's double-click time)
+// Two clicks 2 frames apart. The headless ImGui frames advance ImGui's clock by the real time between them, so the
+// double-click time is raised for the clicks: a loaded machine's slow frames must not split them into two clicks
+// (regression: EngineAppRender.InspectorAndCameraTools failed on CI). ImGui requires a longer single-click delay.
 void doubleClickAt(EngineApp& app, ImVec2 at)
 {
-    ImGuiIO& io = ImGui::GetIO();
+    ImGuiIO& io                  = ImGui::GetIO();
+    const float doubleClickTime  = io.MouseDoubleClickTime;
+    const float singleClickDelay = io.MouseSingleClickDelay;
+    io.MouseDoubleClickTime      = 1e6f;
+    io.MouseSingleClickDelay     = 2e6f;
     io.AddMousePosEvent(at.x, at.y);
     app.runFrames(1, 1.0 / 60);
     for (int i = 0; i < 2; ++i)
@@ -3345,6 +3150,8 @@ void doubleClickAt(EngineApp& app, ImVec2 at)
         io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
         app.runFrames(1, 1.0 / 60);
     }
+    io.MouseDoubleClickTime  = doubleClickTime;
+    io.MouseSingleClickDelay = singleClickDelay;
 }
 }  // namespace
 

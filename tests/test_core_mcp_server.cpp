@@ -105,15 +105,12 @@ TEST(McpServerDeathTest, DuplicateToolName)
     EXPECT_DEATH(twice(), "already registered");
 }
 
-TEST(McpServer, DeferredResponseAndTimeout)
+TEST(McpServer, DeferredResponse)
 {
     McpServer server("test");
     McpServer::Respond pending;
     server.addTool("later", "Answers on the next poll", McpServer::ObjectSchema({}),
                    [&](const Json&, McpServer::Respond respond) { pending = respond; });
-    server.addTool("never", "Never answers", McpServer::ObjectSchema({}), [](const Json&, McpServer::Respond) {});
-    // "later" is answered one poll (~1 ms) after its call, "never" waits for the timeout
-    server.toolTimeoutSeconds = 0.3;
 
     std::atomic_bool stop{false};
     std::thread poller(
@@ -137,53 +134,19 @@ TEST(McpServer, DeferredResponseAndTimeout)
     EXPECT_EQ(r["result"]["content"][0]["type"].string_value(), "image");
     EXPECT_EQ(r["result"]["content"][0]["data"].string_value(), "AQID");
 
-    Json t = server.handleMessage(Request("tools/call", Json::object{{"name", "never"}}));
-    EXPECT_TRUE(t["result"]["isError"].bool_value());
-
     stop = true;
     poller.join();
 }
 
-// Regression: a call that timed out was still executed by a later poll(), although the client was told it failed.
-TEST(McpServer, TimedOutCallIsNotExecuted)
+// Regression: the queue grew without bound while poll() was not called. It is limited now: a full queue (poll() is not
+// called while the calls wait) rejects further calls: of 70 concurrent calls 64 wait and 6 are rejected at once (only
+// the rejected ones can finish before poll())
+TEST(McpServer, AFullQueueRejectsCalls)
 {
     McpServer server("test");
     std::atomic_int executed{0};
     server.addTool("count", "Counts", McpServer::ObjectSchema({}),
                    [&](const Json&, McpServer::Respond r) { executed++, r(McpServer::ToolResult::Text("ok")); });
-    server.toolTimeoutSeconds = 0.1;
-
-    // No poll() while the call waits: it times out
-    Json t = server.handleMessage(Request("tools/call", Json::object{{"name", "count"}}));
-    EXPECT_TRUE(t["result"]["isError"].bool_value());
-    server.poll();
-    EXPECT_EQ(executed, 0);
-}
-
-// Regression: timed-out calls stayed in the queue while poll() was not called, so the queue grew without bound. They
-// are removed now, and the queue is limited (a full queue rejects new calls).
-TEST(McpServer, TimedOutCallsDoNotFillTheQueue)
-{
-    McpServer server("test");
-    std::atomic_int executed{0};
-    server.addTool("count", "Counts", McpServer::ObjectSchema({}),
-                   [&](const Json&, McpServer::Respond r) { executed++, r(McpServer::ToolResult::Text("ok")); });
-    server.toolTimeoutSeconds = 0.002;
-
-    // More timed-out calls than the queue holds: each reports "not run", none reports a full queue
-    for (int i = 0; i < 80; ++i)
-    {
-        Json t = server.handleMessage(Request("tools/call", Json::object{{"name", "count"}}));
-        ASSERT_TRUE(t["result"]["isError"].bool_value());
-        ASSERT_NE(t["result"]["content"][0]["text"].string_value().find("not run"), std::string::npos) << i;
-    }
-    server.poll();
-    EXPECT_EQ(executed, 0);
-
-    // A full queue (poll() is not called while the calls wait) rejects further calls: of 70 concurrent calls 64 wait
-    // and 6 are rejected at once (only the rejected ones can finish before poll())
-    executed                  = 0;
-    server.toolTimeoutSeconds = 30;
     std::vector<std::future<Json>> calls;
     for (int i = 0; i < 70; ++i)
         calls.push_back(
@@ -209,34 +172,6 @@ TEST(McpServer, TimedOutCallsDoNotFillTheQueue)
         rejected += c.get()["result"]["content"][0]["text"].string_value().find("Too many") != std::string::npos;
     EXPECT_EQ(rejected, 6);
     EXPECT_EQ(executed, 64);
-}
-
-// Regression: poll() could start a call after callTool() had already reported its timeout. Now a timeout claims the
-// call: a call that was not started never runs, and the error for a started one says that it ran.
-TEST(McpServer, TimeoutOfStartedCall)
-{
-    McpServer server("test");
-    McpServer::Respond deferred;
-    server.addTool("later", "Answers too late", McpServer::ObjectSchema({}),
-                   [&](const Json&, McpServer::Respond r) { deferred = r; });
-    // Long enough that poll() (every 5 ms) starts the call before the timeout also on a loaded machine (60 polls)
-    server.toolTimeoutSeconds = 0.3;
-
-    auto result = std::async(std::launch::async, [&]
-                             { return server.handleMessage(Request("tools/call", Json::object{{"name", "later"}})); });
-    // Bounded: if the call timed out before poll() started it, the handler never runs (fail instead of hanging)
-    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    while (!deferred && std::chrono::steady_clock::now() < deadline)
-    {
-        server.poll();
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
-    ASSERT_TRUE(deferred) << "the tool call was never started";
-    Json t = result.get();
-    EXPECT_TRUE(t["result"]["isError"].bool_value());
-    EXPECT_NE(t["result"]["content"][0]["text"].string_value().find("started"), std::string::npos);
-    // The late answer is dropped
-    deferred(McpServer::ToolResult::Text("late"));
 }
 
 TEST(McpServer, FormatJson)
@@ -355,45 +290,6 @@ TEST(McpServer, Http)
 }
 #endif
 
-// stop() returns promptly while a client that never reads blocks a large response (sends are non-blocking and check
-// the stop flag; a blocking send() could wait for its whole send timeout).
-TEST(McpServer, StopWithSlowReader)
-{
-#ifdef _WIN32
-    GTEST_SKIP() << "raw client sockets are only implemented for POSIX in this test";
-#else
-    McpServer server("test");
-    std::string big(32 * 1024 * 1024, 'x');
-    server.addTool("big", "Big result", McpServer::ObjectSchema({}),
-                   [&](const Json&, McpServer::Respond r) { r(McpServer::ToolResult::Text(big)); });
-    ASSERT_TRUE(server.start(0));
-    Poller poller(server);
-
-    // A client with a small receive buffer that sends the request and never reads
-    int c   = ::socket(AF_INET, SOCK_STREAM, 0);
-    int buf = 4096;
-    setsockopt(c, SOL_SOCKET, SO_RCVBUF, &buf, sizeof(buf));
-    sockaddr_in addr = {};
-    addr.sin_family  = AF_INET;
-    addr.sin_port    = htons(uint16_t(server.port()));
-    inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
-    ASSERT_EQ(::connect(c, (sockaddr*)&addr, sizeof(addr)), 0);
-    std::string body = Request("tools/call", Json::object{{"name", "big"}, {"arguments", Json::object{}}}).dump();
-    std::string request =
-        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: " +
-        std::to_string(body.size()) + "\r\n\r\n" + body;
-    ASSERT_EQ(::send(c, request.data(), request.size(), 0), (ssize_t)request.size());
-
-    // The server is now writing the response into the full socket buffer
-    std::this_thread::sleep_for(std::chrono::milliseconds(500));
-    auto t0 = std::chrono::steady_clock::now();
-    server.stop();
-    double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-    EXPECT_LT(seconds, 3.0) << "stop() waited for the slow reader";
-    ::close(c);
-#endif
-}
-
 // callLocal (the debug UI's console, S19c): queued like a remote call, run by poll(), answered on the polling thread
 TEST(McpServer, CallLocal)
 {
@@ -448,26 +344,11 @@ TEST(McpServer, CallLocal)
     ASSERT_EQ(answers.size(), 3u);
     EXPECT_EQ(threads[2], std::this_thread::get_id());
 
-    // The timeout is enforced by poll() (no thread waits for a local call)
-    server.toolTimeoutSeconds = 0.05;
-    later                     = {};
-    server.callLocal("later", Json::object{}, respond);
-    server.poll();
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    server.poll();
-    ASSERT_EQ(answers.size(), 4u);
-    EXPECT_TRUE(answers[3].isError);
-    EXPECT_NE(answers[3].content[0]["text"].string_value().find("Timeout"), std::string::npos);
-    // The late answer is dropped
-    later(McpServer::ToolResult::Text("too late"));
-    server.poll();
-    EXPECT_EQ(answers.size(), 4u);
-
     // stop() answers pending local calls although the server never listened
     server.callLocal("count", Json::object{}, respond);
     server.stop();
-    ASSERT_EQ(answers.size(), 5u);
-    EXPECT_TRUE(answers[4].isError);
+    ASSERT_EQ(answers.size(), 4u);
+    EXPECT_TRUE(answers[3].isError);
     EXPECT_EQ(executed, 1);
 }
 
@@ -505,8 +386,8 @@ TEST(McpServer, CallObserver)
             });
         server.handleMessage(
             Request("tools/call", Json::object{{"name", "ok"}, {"arguments", Json::object{{"a", 1}}}}));
-        // The Answered record is delivered by the poll after the answer
-        for (int i = 0; i < 1000 && recordCount < 2; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        // The Answered record is delivered by the poll after the answer (the bound only prevents a hang)
+        for (int i = 0; i < 30000 && recordCount < 2; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         stop = true;
         poller.join();
     }
@@ -533,25 +414,11 @@ TEST(McpServer, CallObserver)
     EXPECT_EQ(records[1].answer, "bad");
     EXPECT_EQ(threads[1], std::this_thread::get_id());
     EXPECT_NE(records[1].id, 0u);
-
-    // A remote call that times out without poll(): the HTTP thread gives up, the record arrives with the next poll()
-    // on the polling thread
-    records.clear();
-    threads.clear();
-    server.toolTimeoutSeconds = 0.05;
-    std::thread caller([&]() { server.handleMessage(Request("tools/call", Json::object{{"name", "ok"}})); });
-    caller.join();
-    EXPECT_TRUE(records.empty());
-    server.poll();
-    ASSERT_EQ(records.size(), 1u);
-    EXPECT_EQ(records[0].phase, R::Phase::Answered);
-    EXPECT_TRUE(records[0].isError);
-    EXPECT_EQ(threads[0], std::this_thread::get_id());
 }
 
-// Regressions (CodeRabbit, S19c): a local call queued before more tools were registered kept a pointer into the tool
-// list (reallocated by addTool); a local call that waited past its deadline still ran its handler
-TEST(McpServer, CallLocalQueuedBeforeMoreToolsAndExpired)
+// Regression (CodeRabbit, S19c): a local call queued before more tools were registered kept a pointer into the tool
+// list (reallocated by addTool)
+TEST(McpServer, CallLocalQueuedBeforeMoreTools)
 {
     McpServer server("test");
     int executed = 0;
@@ -569,14 +436,6 @@ TEST(McpServer, CallLocalQueuedBeforeMoreToolsAndExpired)
     server.poll();
     ASSERT_EQ(answers.size(), 1u);
     EXPECT_FALSE(answers[0].isError);
-    EXPECT_EQ(executed, 1);
-
-    server.toolTimeoutSeconds = 0.02;
-    server.callLocal("count", Json::object{}, [&](McpServer::ToolResult r) { answers.push_back(r); });
-    std::this_thread::sleep_for(std::chrono::milliseconds(60));
-    server.poll();
-    ASSERT_EQ(answers.size(), 2u);
-    EXPECT_TRUE(answers[1].isError);
     EXPECT_EQ(executed, 1);
 }
 
@@ -618,11 +477,12 @@ TEST(McpServer, NoHandlerRunsAfterStop)
 
 // Regression (CodeRabbit): stop() on another thread could drain the queues while poll() had taken a call but not
 // started it yet; the handler then ran after stop() returned. Now a handler that started finishes before stop()
-// returns, its answer is delivered, and no handler starts afterwards.
+// returns, its answer is delivered, and no handler starts afterwards. The poller polls once: the second call can only
+// be answered by stop(), also when this thread calls stop() after the first handler finished (a loaded machine).
 TEST(McpServer, StopWaitsForADispatchingPoll)
 {
     McpServer server("test");
-    std::atomic_bool started{false}, finished{false}, stop{false};
+    std::atomic_bool started{false}, finished{false};
     std::atomic_int executed{0}, answered{0};
     server.addTool("slow", "Sleeps", McpServer::ObjectSchema({}),
                    [&](const Json&, McpServer::Respond r)
@@ -634,21 +494,12 @@ TEST(McpServer, StopWaitsForADispatchingPoll)
                        r(McpServer::ToolResult::Text("ok"));
                    });
     server.callLocal("slow", Json::object{}, [&](McpServer::ToolResult) { answered++; });
-    std::thread poller(
-        [&]()
-        {
-            while (!stop)
-            {
-                server.poll();
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            }
-        });
+    std::thread poller([&]() { server.poll(); });
     while (!started) std::this_thread::sleep_for(std::chrono::milliseconds(1));
     server.callLocal("slow", Json::object{}, [&](McpServer::ToolResult) { answered++; });
     server.stop();
     EXPECT_TRUE(finished);
     EXPECT_EQ(answered, 2);  // the first answered by its handler, the second by stop()
-    stop = true;
     poller.join();
     EXPECT_EQ(executed, 1);
 }

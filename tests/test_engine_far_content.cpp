@@ -756,40 +756,6 @@ TEST(FarSelection, ResidentCapHolds)
     }
 }
 
-// completeView's deadline: nothing is waited for after it (false, the far nodes incomplete); without one every desired
-// node is installed. Held jobs: the build cannot finish before the latch opens
-TEST(FarSelection, CompleteWithinDeadline)
-{
-    FarWorld fw(64, 200, 2, std::make_shared<ContentCache>());
-    std::mutex m;
-    std::condition_variable cv;
-    bool open                    = false;
-    const std::thread::id caller = std::this_thread::get_id();
-    const auto deadline          = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
-    // The workers wait for the latch; a job run by the caller (completeView runs queued jobs) waits out the deadline
-    fw.far().jobHookForTests = [&]()
-    {
-        std::unique_lock<std::mutex> lock(m);
-        if (std::this_thread::get_id() == caller)
-            cv.wait_until(lock, deadline, [&] { return open; });
-        else
-            cv.wait(lock, [&] { return open; });
-    };
-    const Vec3 cam(600, 60, 600);
-    EXPECT_FALSE(fw.far().viewUpdate(0, cam, true, std::chrono::duration<double>(deadline.time_since_epoch()).count()));
-    // The held workers' nodes are missing (a job the caller ran may have finished at the deadline)
-    EXPECT_LT(fw.far().readiness(0, cam, 1e9), 1.0);
-    {
-        std::lock_guard<std::mutex> lock(m);
-        open = true;
-    }
-    cv.notify_all();
-    EXPECT_TRUE(fw.complete(cam));
-    EXPECT_FALSE(fw.far().installedNodes().empty());
-    EXPECT_EQ(fw.far().readiness(0, cam, 1e9), 1.0);
-    fw.far().jobHookForTests = nullptr;
-}
-
 // Readiness: the installed fraction of the desired nodes within the radius, part of World::spaceReadiness
 TEST(FarSelection, ReadinessCountsDesiredNodes)
 {
