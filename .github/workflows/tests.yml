@@ -34,7 +34,8 @@ jobs:
             build-essential cmake ninja-build ccache \
             xorg-dev libwayland-dev libxkbcommon-dev wayland-protocols extra-cmake-modules \
             libgl-dev libegl-dev libegl-mesa0 libgl1-mesa-dri \
-            libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers locales
+            libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers locales \
+            xvfb xauth libglx-mesa0
           # A locale with a decimal comma for Ini.IndependentOfCLocale (it skips without one; nothing may skip here)
           sudo locale-gen de_DE.UTF-8
 
@@ -89,7 +90,9 @@ jobs:
         env:
           GTEST_OUTPUT: xml:${{ github.workspace }}/build/gtest_xml/
         run: |
-          ctest --output-on-failure --parallel 4
+          ctest --output-on-failure --parallel 4 --label-exclude display
+          # The tests of windows of the window system (GLFW) in a virtual X server
+          xvfb-run -a ctest --output-on-failure --label-regex display
           # grep: 0 = skipped cases found, 1 = none, 2 = a report could not be read (fails too)
           compgen -G 'gtest_xml/*.xml' > /dev/null || { echo "no gtest reports"; exit 1; }
           rc=0; grep -l 'result="skipped"' gtest_xml/*.xml || rc=$?
@@ -134,7 +137,8 @@ jobs:
             build-essential clang libomp-dev cmake ninja-build ccache \
             xorg-dev libwayland-dev libxkbcommon-dev wayland-protocols extra-cmake-modules \
             libgl-dev libegl-dev libegl-mesa0 libgl1-mesa-dri \
-            libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers locales
+            libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers locales \
+            xvfb xauth libglx-mesa0
           # A locale with a decimal comma for Ini.IndependentOfCLocale (it skips without one; nothing may skip here)
           sudo locale-gen de_DE.UTF-8
 
@@ -186,7 +190,9 @@ jobs:
         env:
           GTEST_OUTPUT: xml:${{ github.workspace }}/build/gtest_xml/
         run: |
-          ctest --output-on-failure --parallel 4
+          ctest --output-on-failure --parallel 4 --label-exclude display
+          # The tests of windows of the window system (GLFW) in a virtual X server
+          xvfb-run -a ctest --output-on-failure --label-regex display
           # grep: 0 = skipped cases found, 1 = none, 2 = a report could not be read (fails too)
           compgen -G 'gtest_xml/*.xml' > /dev/null || { echo "no gtest reports"; exit 1; }
           rc=0; grep -l 'result="skipped"' gtest_xml/*.xml || rc=$?
