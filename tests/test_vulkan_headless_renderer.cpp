@@ -153,6 +153,8 @@ struct ImageGuiApp : public Vulkan::VulkanForwardRenderingInterface, public Upda
     ImTextureID texture = ImTextureID_Invalid;
     // Called in renderGUI if set: the frame's texture (e.g. a frame texture)
     std::function<ImTextureID()> frameTexture;
+    // > 0: the text in this font size (ImGui rasterizes the glyphs of a new size into its atlas)
+    float fontSize = 0;
     void render(vk::CommandBuffer) override {}
     void update(float) override {}
     void renderGUI() override
@@ -162,7 +164,9 @@ struct ImageGuiApp : public Vulkan::VulkanForwardRenderingInterface, public Upda
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
         ImGui::Begin("image", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings);
+        if (fontSize > 0) ImGui::PushFont(nullptr, fontSize);
         ImGui::Text("text");
+        if (fontSize > 0) ImGui::PopFont();
         if (frameTexture) texture = frameTexture();
         if (texture != ImTextureID_Invalid)
         {
@@ -320,4 +324,119 @@ TEST(VulkanImGui, FrameTexturesDraw)
     renderer->waitIdle();
     redTexture.destroy();
     blueTexture.destroy();
+}
+
+// ImGui creates and updates its own textures (the font atlas, ImGuiBackendFlags_RendererHasTextures): glyphs of a new
+// size are added to the atlas, and an atlas rebuilt at run time (io.Fonts->Clear(), as for another language or UI
+// scale) is a new texture; the old one is destroyed once unused.
+TEST(VulkanImGui, FontAtlasUpdatesAndRebuilds)
+{
+    if (!Vulkan::Instance::suitableDeviceAvailable()) GTEST_SKIP() << "No Vulkan 1.3 device available";
+    WindowParameters wp;
+    wp.width  = 96;
+    wp.height = 64;
+    wp.saigaParameters.shaderDirectory.push_back(SAIGA_PROJECT_SOURCE_DIR "/shader");
+    wp.imguiParameters.enable = true;
+    Vulkan::VulkanParameters vp;
+    vp.enableImgui = true;
+    auto window    = std::make_unique<Vulkan::HeadlessWindow>(wp);
+    auto renderer  = std::make_unique<Vulkan::VulkanForwardRenderer>(*window, vp);
+    ImageGuiApp app;
+    renderer->setRenderObject(app);
+    window->setUpdateObject(app);
+    renderer->should_render_imgui      = true;
+    Vulkan::ImGuiVulkanRenderer* imgui = renderer->imguiRenderer();
+    ASSERT_NE(imgui, nullptr);
+    EXPECT_TRUE(ImGui::GetIO().BackendFlags & ImGuiBackendFlags_RendererHasTextures);
+
+    auto frame = [&]()
+    {
+        TemplatedImage<ucvec4> result;
+        renderer->requestScreenshot([&](const TemplatedImage<ucvec4>& img) { result = img; });
+        window->renderFrames(1);
+        return result;
+    };
+    // Some pixel of the text's rows differs from the background
+    auto hasText = [](const TemplatedImage<ucvec4>& img, int rows)
+    {
+        const ucvec4 background = img(img.h - 2, img.w - 2);
+        for (int y = 0; y < rows && y < img.h; ++y)
+            for (int x = 0; x < img.w; ++x)
+                if (img(y, x) != background) return true;
+        return false;
+    };
+    auto atlasOk = []()
+    {
+        for (ImTextureData* tex : ImGui::GetPlatformIO().Textures)
+            if (tex->Status != ImTextureStatus_OK && tex->Status != ImTextureStatus_Destroyed) return false;
+        return true;
+    };
+
+    frame();
+    auto img = frame();
+    EXPECT_TRUE(hasText(img, 13));
+    EXPECT_TRUE(atlasOk());
+
+    // A new size: its glyphs go into the atlas (an update, or a larger atlas)
+    app.fontSize = 40;
+    frame();
+    img = frame();
+    EXPECT_TRUE(hasText(img, 40));
+    EXPECT_TRUE(atlasOk());
+
+    // Rebuilt at run time
+    ImGui::GetIO().Fonts->Clear();
+    ImGui::GetIO().Fonts->AddFontDefault();
+    app.fontSize = 0;
+    for (int i = 0; i < 4; ++i) frame();
+    img = frame();
+    EXPECT_TRUE(hasText(img, 13));
+    EXPECT_TRUE(atlasOk());
+    // ImGui's textures are not counted as added ones
+    EXPECT_EQ(imgui->textureCount(), 0u);
+
+    renderer->waitIdle();
+}
+
+// Each renderer destroys the textures of its own ImGui context, whichever context is current (here none) when
+// several renderers are destroyed in turn.
+TEST(VulkanImGui, RenderersDestroyTheirOwnTextures)
+{
+    if (!Vulkan::Instance::suitableDeviceAvailable()) GTEST_SKIP() << "No Vulkan 1.3 device available";
+    WindowParameters wp;
+    wp.width  = 64;
+    wp.height = 48;
+    wp.saigaParameters.shaderDirectory.push_back(SAIGA_PROJECT_SOURCE_DIR "/shader");
+    wp.imguiParameters.enable = true;
+    Vulkan::VulkanParameters vp;
+    vp.enableImgui = true;
+
+    struct App
+    {
+        std::unique_ptr<Vulkan::HeadlessWindow> window;
+        std::unique_ptr<Vulkan::VulkanForwardRenderer> renderer;
+        ImageGuiApp gui;
+    };
+    std::vector<std::unique_ptr<App>> apps;
+    for (int i = 0; i < 2; ++i)
+    {
+        auto app      = std::make_unique<App>();
+        app->window   = std::make_unique<Vulkan::HeadlessWindow>(wp);
+        app->renderer = std::make_unique<Vulkan::VulkanForwardRenderer>(*app->window, vp);
+        app->renderer->setRenderObject(app->gui);
+        app->window->setUpdateObject(app->gui);
+        app->renderer->should_render_imgui = true;
+        // Each frame with its renderer's context: the font atlas of each context becomes a texture of its renderer
+        ImGui::SetCurrentContext(app->renderer->imguiRenderer()->imguiContext());
+        app->window->renderFrames(2);
+        apps.push_back(std::move(app));
+    }
+    for (auto& app : apps) app->renderer->waitIdle();
+
+    ImGui::SetCurrentContext(nullptr);
+    for (auto& app : apps)
+    {
+        app->renderer.reset();
+        app->window.reset();
+    }
 }

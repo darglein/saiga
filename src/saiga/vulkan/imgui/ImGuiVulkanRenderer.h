@@ -20,7 +20,10 @@
 #include "saiga/vulkan/buffer/IndexBuffer.h"
 #include "saiga/vulkan/buffer/VertexBuffer.h"
 #include "saiga/vulkan/pipeline/Pipeline.h"
+#include "saiga/vulkan/texture/Sampler.h"
 #include "saiga/vulkan/texture/Texture.h"
+
+#include <memory>
 
 #include <unordered_map>
 
@@ -105,9 +108,9 @@ class SAIGA_VULKAN_API ImGuiVulkanRenderer : public Pipeline, public ImGuiRender
     ImTextureID addTexture(vk::ImageView view, vk::Sampler sampler, vk::ImageLayout layout);
     // Releases the texture's descriptor set through deferDelete; its ID is not used again
     void removeTexture(ImTextureID id);
-    // The textures added and not removed (without the font)
-    size_t textureCount() const { return textures.size(); }
-    // The font atlas's ID (its set is bound for every command that draws text)
+    // The textures added and not removed (without ImGui's own, e.g. the font atlas)
+    size_t textureCount() const { return textures.size() - imguiTextureCount; }
+    // Reserved (the ID of the font atlas before ImGui created its textures itself)
     static constexpr ImTextureID kFontTexture = 1;
 
     /**
@@ -142,10 +145,27 @@ class SAIGA_VULKAN_API ImGuiVulkanRenderer : public Pipeline, public ImGuiRender
     uint32_t initialMaxIndexCount  = 64 * 1024;
 
 
-    Texture2D fontTexture;
-
-    StaticDescriptorSet descriptorSet;
-    // addTexture's descriptor sets by ID (the font's is descriptorSet)
+    /**
+     * ImGui's own textures (ImGuiBackendFlags_RendererHasTextures: the font atlas, which ImGui 1.92 grows and rebuilds
+     * at run time, e.g. for new font sizes or after io.Fonts->Clear()). updateBuffers creates, updates and destroys
+     * them as ImDrawData::Textures asks, recorded into the frame's command buffer; each is an added texture
+     * (addTexture) with a bilinear clamp-to-edge sampler.
+     */
+    struct ImGuiTexture
+    {
+        Texture2D texture;
+        ImTextureID id = ImTextureID_Invalid;
+    };
+    void updateTextures(vk::CommandBuffer cmd);
+    void createTexture(vk::CommandBuffer cmd, ImTextureData* tex);
+    // Records the copy of the rectangles of tex's pixels into the image (back in eShaderReadOnlyOptimal)
+    void uploadRects(vk::CommandBuffer cmd, Texture2D& texture, ImTextureData* tex, const ImTextureRect* rects,
+                     int count);
+    void destroyTexture(ImTextureData* tex);
+    Sampler imguiSampler;
+    // ImGui's textures among `textures`
+    size_t imguiTextureCount = 0;
+    // addTexture's descriptor sets by ID (also those of ImGui's own textures)
     std::unordered_map<ImTextureID, vk::DescriptorSet> textures;
 
     // frameTexture's images of the frame being built, by index

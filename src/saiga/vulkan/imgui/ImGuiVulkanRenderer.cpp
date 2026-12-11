@@ -9,8 +9,11 @@
 #include "ImGuiVulkanRenderer.h"
 
 #include "saiga/core/imgui/imgui.h"
+#include "saiga/core/imgui/imgui_internal.h"
 #include "saiga/core/math/imath.h"
 #include "saiga/core/util/fileChecker.h"
+
+#include <cstring>
 
 #if defined(SAIGA_OPENGL_INCLUDED)
 #    error OpenGL was included somewhere.
@@ -55,6 +58,12 @@ ImGuiVulkanRenderer::ImGuiVulkanRenderer(size_t _frameCount, const ImGuiParamete
 
 ImGuiVulkanRenderer::~ImGuiVulkanRenderer()
 {
+    // ImGui's textures first: they are added textures too. Of this renderer's context (destroyed after this, by
+    // ImGuiRenderer), which need not be the current one when several renderers are destroyed in turn.
+    for (ImTextureData* tex : ImGui::GetPlatformIO(imguiContext()).Textures)
+    {
+        if (tex->BackendUserData) destroyTexture(tex);
+    }
     for (auto& t : textures)
     {
         auto* pool = &base->descriptorPool;
@@ -75,7 +84,7 @@ ImGuiVulkanRenderer::~ImGuiVulkanRenderer()
     {
         data.destroy(*base);
     }
-    fontTexture.destroy();
+    imguiSampler.destroy();
     Pipeline::destroy();
 }
 
@@ -90,27 +99,16 @@ void ImGuiVulkanRenderer::initResources(VulkanBase& _base, const RenderingFormat
 
     ImGuiIO& io = ImGui::GetIO();
     io.BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;
+    // ImGui asks for its textures (the font atlas) in ImDrawData::Textures, see updateTextures
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
 
-
-
-    // Create font texture
-    unsigned char* fontData;
-    int texWidth, texHeight;
-    io.Fonts->GetTexDataAsRGBA32(&fontData, &texWidth, &texHeight);
-
-
-
-    ImageView<ucvec4> v(texHeight, texWidth, fontData);
-
-    TemplatedImage<ucvec4> img(texHeight, texWidth);
-    v.copyTo(img.getImageView());
-
-
-
-    fontTexture.fromImage(_base, img, vk::ImageUsageFlagBits::eSampled, false);
-    // The legacy font upload (no ImGuiBackendFlags_RendererHasTextures): the atlas keeps this ID, which selects the
-    // font's descriptor set per draw command
-    io.Fonts->SetTexID(kFontTexture);
+    {
+        // Bilinear: ImGui's baked lines and anti-aliased edges need it
+        SamplerParameters samplerParameters;
+        samplerParameters.setFilter(vk::Filter::eLinear);
+        samplerParameters.setAddressMode(vk::SamplerAddressMode::eClampToEdge);
+        imguiSampler.create(_base, samplerParameters);
+    }
 
     {
         device = this->vulkanDevice->device;
@@ -125,9 +123,6 @@ void ImGuiVulkanRenderer::initResources(VulkanBase& _base, const RenderingFormat
         info.addVertexInfo<ImDrawVert>();
         create(formats, info);
         checkBlockSize("PushConstants", sizeof(PushConstBlock));
-
-        descriptorSet = createDescriptorSet();
-        descriptorSet.assign("fontSampler", &fontTexture);
     }
 
     frameData.reserve(frameCount);
@@ -143,6 +138,9 @@ void ImGuiVulkanRenderer::updateBuffers(vk::CommandBuffer cmd, size_t index)
 {
     ImDrawData* imDrawData = ImGui::GetDrawData();
     SAIGA_ASSERT(imDrawData);
+
+    // Outside of rendering, before the draws that sample the textures
+    updateTextures(cmd);
 
     // The frame textures, into the slot's sets: the slot's previous frame is done (the renderer waited for it).
     if (frameTextureSets.size() < frameCount)
@@ -204,11 +202,8 @@ void ImGuiVulkanRenderer::render(vk::CommandBuffer commandBuffer, size_t frameIn
     vk::CommandBuffer cmd = commandBuffer;
 
     if (!Pipeline::bind(commandBuffer)) return;
-    // After a reload that changed the layout (the sets of addTexture are raw: their layout never changes)
-    descriptorSet.refresh();
-    vk::DescriptorSet fontSet = descriptorSet;
-    vk::DescriptorSet bound   = fontSet;
-    cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipelineLayout, 0, bound, nullptr);
+    // Each command binds the set of its texture (the sets of addTexture are raw: their layout never changes)
+    vk::DescriptorSet bound;
     //    cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline);
 
     //    vertexBuffer.bind(commandBuffer);
@@ -257,10 +252,10 @@ void ImGuiVulkanRenderer::render(vk::CommandBuffer commandBuffer, size_t frameIn
                     continue;
                 }
 
-                // The command's texture (S36): the font, a frame texture or an added texture; an unknown ID is not
-                // drawn
-                const ImTextureID id  = pcmd->GetTexID();
-                vk::DescriptorSet set = fontSet;
+                // The command's texture: a frame texture or an added texture (also ImGui's own, e.g. the font
+                // atlas); an unknown ID is not drawn
+                const ImTextureID id = pcmd->GetTexID();
+                vk::DescriptorSet set;
                 if (id >= kFrameTextureBase)
                 {
                     const size_t n = size_t(id - kFrameTextureBase);
@@ -271,7 +266,7 @@ void ImGuiVulkanRenderer::render(vk::CommandBuffer commandBuffer, size_t frameIn
                     }
                     set = frameTextureSets[frameIndex][n];
                 }
-                else if (id != kFontTexture)
+                else
                 {
                     auto it = textures.find(id);
                     if (it == textures.end())
@@ -359,6 +354,112 @@ ImTextureID ImGuiVulkanRenderer::frameTexture(Texture& texture, const Sampler& s
 void ImGuiVulkanRenderer::clearFrameTextures()
 {
     pendingFrameTextures.clear();
+}
+
+void ImGuiVulkanRenderer::updateTextures(vk::CommandBuffer cmd)
+{
+    ImDrawData* drawData = ImGui::GetDrawData();
+    if (!drawData || !drawData->Textures) return;
+    for (ImTextureData* tex : *drawData->Textures)
+    {
+        switch (tex->Status)
+        {
+            case ImTextureStatus_WantCreate:
+                createTexture(cmd, tex);
+                break;
+            case ImTextureStatus_WantUpdates:
+            {
+                auto* data = static_cast<ImGuiTexture*>(tex->BackendUserData);
+                SAIGA_ASSERT(data, "ImGuiVulkanRenderer: an update of a texture that was not created");
+                uploadRects(cmd, data->texture, tex, tex->Updates.Data, tex->Updates.Size);
+                tex->SetStatus(ImTextureStatus_OK);
+                break;
+            }
+            case ImTextureStatus_WantDestroy:
+                // Frames in flight may still sample it: destroyTexture defers the deletions.
+                if (tex->UnusedFrames > 0) destroyTexture(tex);
+                break;
+            default:
+                break;
+        }
+    }
+}
+
+void ImGuiVulkanRenderer::createTexture(vk::CommandBuffer cmd, ImTextureData* tex)
+{
+    SAIGA_ASSERT(tex->TexID == ImTextureID_Invalid && tex->BackendUserData == nullptr);
+    SAIGA_ASSERT(tex->Format == ImTextureFormat_RGBA32, "ImGuiVulkanRenderer: only RGBA32 textures");
+    auto* data = new ImGuiTexture();
+    data->texture.create(*base, (uint32_t)tex->Width, (uint32_t)tex->Height, vk::Format::eR8G8B8A8Unorm,
+                         vk::ImageUsageFlagBits::eSampled);
+    ImTextureRect whole;
+    whole.x = 0;
+    whole.y = 0;
+    whole.w = (unsigned short)tex->Width;
+    whole.h = (unsigned short)tex->Height;
+    uploadRects(cmd, data->texture, tex, &whole, 1);
+
+    const vk::DescriptorImageInfo info = data->texture.getDescriptorInfo(imguiSampler);
+    data->id                           = addTexture(info.imageView, info.sampler, info.imageLayout);
+    imguiTextureCount++;
+    tex->BackendUserData = data;
+    tex->SetTexID(data->id);
+    tex->SetStatus(ImTextureStatus_OK);
+}
+
+void ImGuiVulkanRenderer::uploadRects(vk::CommandBuffer cmd, Texture2D& texture, ImTextureData* tex,
+                                      const ImTextureRect* rects, int count)
+{
+    if (count <= 0) return;
+
+    // The rectangles' rows, tightly packed one after the other in one staging buffer
+    size_t bytes = 0;
+    for (int i = 0; i < count; ++i) bytes += size_t(rects[i].w) * rects[i].h * tex->BytesPerPixel;
+    auto staging = std::make_shared<StagingBuffer>();
+    staging->init(*base, bytes);
+    std::vector<unsigned char> packed(bytes);
+    std::vector<vk::BufferImageCopy> regions;
+    size_t offset = 0;
+    for (int i = 0; i < count; ++i)
+    {
+        const ImTextureRect& r     = rects[i];
+        const size_t rowBytes      = size_t(r.w) * tex->BytesPerPixel;
+        vk::BufferImageCopy region = staging->getBufferImageCopy(offset);
+        region.imageSubresource    = vk::ImageSubresourceLayers(vk::ImageAspectFlagBits::eColor, 0, 0, 1);
+        region.imageOffset         = vk::Offset3D(r.x, r.y, 0);
+        region.imageExtent         = vk::Extent3D(r.w, r.h, 1);
+        regions.push_back(region);
+        for (int y = 0; y < r.h; ++y)
+        {
+            std::memcpy(packed.data() + offset + y * rowBytes, tex->GetPixelsAt(r.x, r.y + y), rowBytes);
+        }
+        offset += rowBytes * r.h;
+    }
+    staging->upload(packed.data(), bytes);
+
+    // Earlier frames sampled the texture: the transition orders the copy after them (same queue).
+    texture.transitionImageLayout(cmd, vk::ImageLayout::eTransferDstOptimal);
+    cmd.copyBufferToImage(staging->createInfo().buffer, texture.memoryLocation->data.image,
+                          vk::ImageLayout::eTransferDstOptimal, regions);
+    texture.transitionImageLayout(cmd, vk::ImageLayout::eShaderReadOnlyOptimal);
+    // The copy runs with this frame
+    base->deferDelete([staging]() { staging->destroyImmediately(); });
+}
+
+void ImGuiVulkanRenderer::destroyTexture(ImTextureData* tex)
+{
+    auto* data = static_cast<ImGuiTexture*>(tex->BackendUserData);
+    if (data)
+    {
+        removeTexture(data->id);
+        imguiTextureCount--;
+        // Frames in flight may still sample the image
+        std::shared_ptr<ImGuiTexture> owned(data);
+        base->deferDelete([owned]() { owned->texture.destroy(); });
+    }
+    tex->BackendUserData = nullptr;
+    tex->SetTexID(ImTextureID_Invalid);
+    tex->SetStatus(ImTextureStatus_Destroyed);
 }
 
 void ImGuiVulkanRenderer::endFrame()
