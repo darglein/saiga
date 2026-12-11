@@ -71,6 +71,7 @@ enum class PlatformerRoute : int32_t
 {
     Outdoor = 0,
     Cellar  = 1,
+    Crates  = 2,  // S29b: through the first crate, then the outdoor level (the co-op client's pilot)
 };
 
 enum class PlatformerComponent : uint8_t
@@ -177,7 +178,7 @@ enum class PlatformerAction : uint32_t
 // What the demo runner sees of a hero (feet position from Transform, grounded from CharacterBody::ground)
 RunnerView runnerViewOf(const World& w, Entity e);
 // The hero's character components (S29a): the capsule of its data model, RigidBody Kinematic, CharacterBody (step
-// height from the model, stick down 0.3 m, collides with characters), CharacterIntent
+// height from the model, stick down 0.3 m, collides with characters; S29b: maxStrength 300 N), CharacterIntent
 void addHeroCharacter(World& w, Entity e);
 
 class HeroBase : public Engine::GameObject
@@ -224,12 +225,17 @@ void platformerScenarios(Engine::ScenarioList& list);
 Entity spawnHero(World& host, uint8_t peer, int slot, PlatformerRoute route = PlatformerRoute::Outdoor);
 // The demo runner (host-owned) on a route
 Entity spawnDemoRunner(World& host, PlatformerRoute route);
-// --coop's join policy: a hero for the joined peer (slot = peer), run by the demo runner on the owner with demo
+// --coop's join policy: a hero for the joined peer (slot = peer), run by the demo runner on the owner with demo (S29b:
+// the outdoor demo's pilot takes the crate route: the client's hero pushes the first crate)
 void platformerPeerJoined(World& host, uint8_t peer, bool demo, PlatformerRoute route = PlatformerRoute::Outdoor);
 // S21: the two doors (SpaceLink + RenderInstance "platformer/door"): the entrance on the start island to the cellar,
 // the exit in the cellar back next to the entrance. Host, between steps (the start state of every world)
 void spawnDoors(World& host);
 std::string doorMeshName();
+// S29b: the crates of the start island (DemoCrates: Collider box, RigidBody dynamic, RenderInstance
+// "platformer/crate", host-owned; a client pushes them with PushImpulse). Host, between steps
+std::vector<Entity> spawnCrates(World& host);
+std::string crateMeshName();
 
 }  // namespace Game
 }  // namespace Saiga

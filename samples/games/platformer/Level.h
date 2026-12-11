@@ -71,6 +71,7 @@ struct DemoWaypoint
     SpaceId space = 0;
     Vec3 position = Vec3::Zero();
     bool door     = false;
+    bool walk     = false;  // S29b: towards it at walking speed (the crate route's push)
 };
 
 // The doors of the demo (S21): the entrance on the start island (space 0) and the exit in the cellar (space 1)
@@ -84,9 +85,23 @@ struct CellarDoors
     static Vec3 exit();             // in the cellar
 };
 
-// The routes of the demo runner: 0 the outdoor level's waypoints (space 0), 1 through the cellar and to the goal
+// S29b: the pushable crates of the start island (dynamic bodies, spawnCrates): three 0.8 m crates in a row left of the
+// demo route (x = 0), the first one in the crate route's way
+struct DemoCrates
+{
+    static constexpr double kHalf = 0.4;  // m
+    static constexpr double kMass = 20;   // kg
+    // Wood on the island's grass: 0.39 combined (Jolt's geometric mean with the level's 0.5), so a client's push (one
+    // clamped impulse per step, maxStrength 100 N) overcomes the friction (76 N)
+    static constexpr double kFriction = 0.3;
+    static std::vector<Vec3> centres();
+};
+
+// The routes of the demo runner: 0 the outdoor level's waypoints (space 0), 1 through the cellar and to the goal, 2
+// (S29b) through the first crate (pushed about 1.5 m towards -z), then aside and the outdoor level
 std::vector<DemoWaypoint> outdoorRoute(const Level& outdoor);
 std::vector<DemoWaypoint> cellarRoute(const Level& outdoor);
+std::vector<DemoWaypoint> crateRoute(const Level& outdoor);
 
 }  // namespace Game
 }  // namespace Saiga
