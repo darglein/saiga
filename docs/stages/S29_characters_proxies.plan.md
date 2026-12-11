@@ -1061,13 +1061,22 @@ its test is S29b's.
 zero Jolt velocity of frozen or invalid characters before any character moves; a non-finite position is refused and
 the Transform restored; a removed ground body refreshes the contacts before the velocity is chosen; the commanded
 velocity is clamped to `kMaxCharacterSpeed` (500 m/s) and `chunksAround` clamps before the integer conversion; the
-terrain lift applies only over the edited area at the mover's position; `ownerImpulse` refuses results beyond 500 m/s
+terrain lift applies only over the edited area at the mover's position; `ownerImpulse` refuses results whose vertical speed or horizontal knockback exceeds 500 m/s (each part separately)
 and checks presence before the declared access (as `PhysicsWorld::velocity` does); a valid `Collider` after a rejected
 one recreates the character; clients count their active characters; the platformer adds the character components of
 an old save's hero in its first tick (`onLoad` may not change saved components) and renders only heroes with a
 `CharacterBody`; the Engine tab's physics line is two lines; docs (the held jump, S29a's client pass-through, the
 samples build in Verification). Tests: `TransferWaitsForValidSettings`, `NonFinitePositionRestored`,
 `RemovedPlatformCarriesNothing`, `HugeIntentClamped`, `OwnerImpulseRefusesOverflow`, `ClientCountsActiveCharacters`.
+
+### CodeRabbit round 2 (S29a, #133)
+
+7 findings, all fixed: the speed clamp scales by the largest component first (the norm of 1e200 overflowed);
+a transfer waits for a finite position too; the pre-pass zeroes the Jolt velocity of characters held at their position
+(a hold only at the step's endpoint is known in the character's own turn); pending terrain edits are kept as separate
+rectangles; the platformer adds an old save's character components once per tick (`restart()` adds them itself);
+docs (pass-through is for character movers; the impulse limit per part). Tests: `HugeIntentClamped` with 1e200,
+`TransferWaitsForFinitePosition`.
 
 ## Results (S29b)
 

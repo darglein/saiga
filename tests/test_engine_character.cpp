@@ -751,6 +751,22 @@ TEST(CharacterBody, TransferWaitsForValidSettings)
     EXPECT_TRUE(w.physics().hasCharacter(e));
 }
 
+// Regression (CodeRabbit): a space transfer to a non-finite position removed the character and never created it again;
+// it waits until the position is finite
+TEST(CharacterBody, TransferWaitsForFinitePosition)
+{
+    World w(characterSetup(2));
+    const Entity e = spawnCharacter(w, Vec3(100, 0, 100));
+    w.step(5);
+    w.moveToSpace(e, 1, Vec3(std::nan(""), 2, 20), Quat::Identity());
+    w.step(2);
+    EXPECT_TRUE(w.physics().hasCharacter(e));
+    w.get<Transform>(e).setPosition(Vec3(20, 2, 20));
+    w.step();
+    EXPECT_TRUE(w.physics().hasCharacter(e));
+    EXPECT_TRUE(w.physics().spaceCreated(1));
+}
+
 // Regression (CodeRabbit): a NaN written into the Transform was kept as the last written pose (the holds then checked
 // no chunks and the Transform stayed NaN); the last accepted pose is restored
 TEST(CharacterBody, NonFinitePositionRestored)
@@ -792,11 +808,19 @@ TEST(CharacterBody, HugeIntentClamped)
     World w(characterSetup());
     const Entity e = spawnCharacter(w, Vec3(100, 0, 100));
     w.step(5);
-    walk(w, e, Vec3(1e24, 0, 0));
-    const Vec3 p = pos(w, e);
-    w.step();
-    EXPECT_TRUE(pos(w, e).allFinite());
-    EXPECT_LE((pos(w, e) - p).norm(), kMaxCharacterSpeed * kDt + 1e-6);
+    for (double x : {1e24, 1e200})
+    {
+        walk(w, e, Vec3(x, 0, 0));
+        const Vec3 p = pos(w, e);
+        w.step();
+        EXPECT_TRUE(pos(w, e).allFinite()) << x;
+        EXPECT_LE((pos(w, e) - p).norm(), kMaxCharacterSpeed * kDt + 1e-6) << x;
+        // Regression (CodeRabbit): the norm of 1e200 overflowed and the clamp zeroed the velocity: it still moves
+        EXPECT_GT(pos(w, e).x() - p.x(), 0.01) << x;
+        walk(w, e, Vec3::Zero());
+        w.get<Transform>(e).setPosition(Vec3(100, 0, 100));
+        w.step(5);
+    }
 }
 
 // Regression (CodeRabbit): ownerImpulse stored an infinite velocity (DBL_MAX / 0.5 kg) and the mover refused the

@@ -31,6 +31,7 @@
 #include "saiga/engine/streaming/ChunkResidency.h"
 #include "saiga/engine/world/World.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -337,6 +338,16 @@ void PhysicsWorld::Impl::stepCharacters(double dt)
     // held characters are not moved; their Jolt velocity is zeroed, because other characters read it as the contact's
     // velocity (review: a character frozen mid-walk pushed the ones touching it). A missing CharacterIntent is a zero
     // intent (review: a character without one was created and never moved, without a log line)
+    // C9: held where the colliders under the character at q are missing
+    auto heldAt = [&](const CharacterEntry& c, const Vec3& q)
+    {
+        chunksAround(c.space, q.x(), q.z(), c.radius, scratchChunks);
+        for (const ChunkId& chunk : scratchChunks)
+            if (!chunkReady(chunk) || (streaming && !w.chunkReady(chunk.space, (double(chunk.x) + 0.5) * chunkSize,
+                                                                  (double(chunk.z) + 0.5) * chunkSize)))
+                return true;
+        return false;
+    };
     std::vector<Entity> table;
     table.reserve(characters.size());
     for (const auto& [index, entry] : characters) table.push_back(entry.entity);
@@ -353,7 +364,8 @@ void PhysicsWorld::Impl::stepCharacters(double dt)
         // C4: another space's system (velocity from the component), frozen characters too (S28 bodies do the same);
         // only with valid settings (CodeRabbit: a zero mass reached Jolt through the transfer): else it waits in the
         // old space and transfers in the step its settings are valid again
-        if (reg.read<Transform>(e).space() != it->second.space && valid)
+        if (reg.read<Transform>(e).space() != it->second.space && valid &&
+            reg.read<Transform>(e).position().allFinite())
         {
             removeCharacter(e.index);
             createCharacter(e);
@@ -365,7 +377,10 @@ void PhysicsWorld::Impl::stepCharacters(double dt)
             it->second.collideWithCharacters = cb.collideWithCharacters;
             if (SpaceSystem* sp = space(it->second.space)) sp->characterListDirty = true;
         }
-        if (!(reg.flags(e) & Registry::kSimulated) || !valid)
+        // Held at its position too (CodeRabbit: a character that became held kept its walking velocity for the
+        // characters before it in this step; a hold only at the step's endpoint is known in its own turn)
+        if (!(reg.flags(e) & Registry::kSimulated) || !valid ||
+            heldAt(it->second, fromR(it->second.character->GetPosition())))
             it->second.character->SetLinearVelocity(JPH::Vec3::sZero());
     }
     for (auto& s : spaces)
@@ -442,8 +457,11 @@ void PhysicsWorld::Impl::stepCharacters(double dt)
                 const Vec3 feet = fromR(v.GetPosition());
                 // Only where the edits were (CodeRabbit: a character teleported after an edit was lifted at its new,
                 // unedited position)
-                const bool edited = feet.x() + c.radius >= c.editMin.x() && feet.x() - c.radius <= c.editMax.x() &&
-                                    feet.z() + c.radius >= c.editMin.y() && feet.z() - c.radius <= c.editMax.y();
+                bool edited = false;
+                for (const Vec4& r : c.edits)
+                    edited = edited || (feet.x() + c.radius >= r(0) && feet.x() - c.radius <= r(2) &&
+                                        feet.z() + c.radius >= r(1) && feet.z() - c.radius <= r(3));
+                c.edits.clear();
                 if (edited && w.spaceHasTerrain(c.space))
                 {
                     const double h = w.terrainHeight(c.space, feet.x(), feet.z());
@@ -485,27 +503,18 @@ void PhysicsWorld::Impl::stepCharacters(double dt)
             vel += g * dt + Vec3(desired.x(), 0, desired.z()) + external;
             // At most kMaxCharacterSpeed (CodeRabbit: a finite desired velocity of 1e24 gave an endpoint whose chunk
             // index overflowed)
-            const double speed = vel.norm();
-            if (speed > kMaxCharacterSpeed) vel *= kMaxCharacterSpeed / speed;
-            // C9: held where the colliders under the character (now and after the step) are missing
-            bool held       = false;
-            const Vec3 from = fromR(v.GetPosition());
-            const Vec3 to   = from + vel * dt;
-            for (const Vec3* q : {&from, &to})
+            // Scaled by the largest component first (CodeRabbit: the norm of 1e200 overflowed to infinity and the clamp
+            // zeroed the velocity)
+            const double largest = std::max({std::abs(vel.x()), std::abs(vel.y()), std::abs(vel.z())});
+            if (largest > 0)
             {
-                chunksAround(c.space, q->x(), q->z(), c.radius, scratchChunks);
-                for (const ChunkId& chunk : scratchChunks)
-                {
-                    if (!chunkReady(chunk) ||
-                        (streaming && !w.chunkReady(chunk.space, (double(chunk.x) + 0.5) * chunkSize,
-                                                    (double(chunk.z) + 0.5) * chunkSize)))
-                    {
-                        held = true;
-                        break;
-                    }
-                }
-                if (held) break;
+                const Vec3 unit    = vel / largest;
+                const double speed = unit.norm() * largest;
+                if (!(speed <= kMaxCharacterSpeed)) vel = unit * (kMaxCharacterSpeed / unit.norm());
             }
+            // C9: held where the colliders under the character (now and after the step) are missing
+            const Vec3 from = fromR(v.GetPosition());
+            const bool held = heldAt(c, from) || heldAt(c, from + vel * dt);
             if (held)
             {
                 holds++;

@@ -16,6 +16,7 @@
 #include "saiga/engine/physics/internal/JoltIncludes.h"
 
 #include <string>
+#include <vector>
 
 namespace Saiga
 {
@@ -45,8 +46,9 @@ struct CharacterEntry
     // The terrain of its space changed: feet below the new surface are lifted onto it before the next update (a raise
     // under a standing character would otherwise leave it inside the height field, which it falls out of)
     bool terrainCheck = false;
-    // The xz bounds (metres) of the edits since the last check (a lift happens only over them)
-    Vec2 editMin = Vec2::Zero(), editMax = Vec2::Zero();
+    // The xz rectangles (metres: min x, min z, max x, max z) of the edits since the last check (a lift happens only
+    // over one of them; CodeRabbit: their union also covered unedited terrain)
+    std::vector<Vec4> edits;
 };
 
 // The settings of a CharacterBody are usable (finite, mass > 0 also as float, maxStrength >= 0, maxSlope in (0, pi/2],

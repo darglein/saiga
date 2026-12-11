@@ -414,9 +414,7 @@ void PhysicsWorld::terrainChanged(SpaceId space, const SampleRect& box)
             if (x + c.radius >= double(box.i0) * m && x - c.radius <= double(box.i1) * m &&
                 z + c.radius >= double(box.k0) * m && z - c.radius <= double(box.k1) * m)
             {
-                const Vec2 lo(double(box.i0) * m, double(box.k0) * m), hi(double(box.i1) * m, double(box.k1) * m);
-                c.editMin      = c.terrainCheck ? Vec2(c.editMin.cwiseMin(lo)) : lo;
-                c.editMax      = c.terrainCheck ? Vec2(c.editMax.cwiseMax(hi)) : hi;
+                c.edits.push_back(Vec4(double(box.i0) * m, double(box.k0) * m, double(box.i1) * m, double(box.k1) * m));
                 c.terrainCheck = true;
             }
         }

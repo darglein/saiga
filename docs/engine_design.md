@@ -2643,7 +2643,7 @@ inline Collider characterCapsule(double radius, double height);   // upright cap
     only with `Moving` and `Trigger`, so a mover never hits them twice. A remote character is the `Character` body
     (on the host the forced body moved with `MoveKinematic`; on a client S29b's proxy: in S29a a client has no body of a
     remote character, so its own character passes through it there while the host blocks and pushes), which blocks and
-    pushes a local character the same way; `CharacterPassThrough` bodies are passed by everyone.
+    pushes a local character the same way; `CharacterPassThrough` bodies are passed by every character mover (dynamic `Moving` bodies still collide with them).
   - Characters are centres of the collision sets; a space with a character updates every step (inner bodies never
     sleep: sensors and contacts of characters); `statistics.active` counts inner bodies. Save/load and unloading as
     bodies (C11): the `CharacterVirtual` is created in the first phase 5 after a load or reload (a save right after a

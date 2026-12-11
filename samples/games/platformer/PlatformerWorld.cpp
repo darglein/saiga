@@ -375,18 +375,19 @@ void HeroBase::restart()
 // counted before this step's move, so the goal time equals the time of the step that reached it
 void HeroBase::update(double dt)
 {
-    // A hero from a save of before S29a has no character components: added in its first tick (onLoad may not change
-    // saved components, CodeRabbit; a structural change in update is an ordinary command)
-    if (!has<CharacterBody>()) addHeroCharacter(world(), entity());
     const Level& level = world().context<PlatformerContext>().levelOf(transform().space());
     bool restartNow    = false;
     for (const ActionEvent& a : world().events.read<ActionEvent>())
         if (a.player == entity() && a.action == uint32_t(PlatformerAction::Restart)) restartNow = true;
     if (restartNow || transform().position().y() < level.killHeight)
     {
+        // restart() adds the character components itself (CodeRabbit: both adding them queued duplicates)
         restart();
         return;
     }
+    // A hero from a save of before S29a has no character components: added in its first tick (onLoad may not change
+    // saved components, CodeRabbit; a structural change in update is an ordinary command)
+    if (!has<CharacterBody>()) addHeroCharacter(world(), entity());
     RunState& run = write<RunState>();
     if (run.goalTime < 0 && transform().space() == 0)
     {
