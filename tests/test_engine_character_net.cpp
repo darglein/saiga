@@ -506,3 +506,49 @@ TEST(Push, ClientPushOff)
     EXPECT_EQ(host.physics().stats().pushesRejected, rejected + 1);
     EXPECT_EQ(host.physics().stats().pushesApplied, 0u);
 }
+
+// ---- ownerImpulse (C15)
+
+// World::ownerImpulse on a client-owned character after an ownerTeleport (command counter 1): OwnerCommand kImpulse,
+// applied by the owner (the vertical part into velocity, the horizontal part into externalVelocity); the counter is
+// unchanged and the host keeps accepting the owner's states
+TEST(OwnerImpulse, ClientCharacter)
+{
+    Pair p;
+    const Entity c  = clientCharacter(p.host(), Vec3(100, 0, 100));
+    const Entity cc = p.arrive(c);
+    p.peers.step(10);
+    p.host().ownerTeleport(c, Vec3(120, 0, 100), Quat::Identity());
+    p.peers.step(10);
+    ASSERT_EQ(p.client().replication().commandCounter(cc), 1);
+    ASSERT_NEAR(pos(p.client(), cc).x(), 120, 1e-9);
+    const uint64_t dropped = p.host().replication().stats().ownerStatesDropped;
+    // 70 kg: 4 m/s sideways, 5 m/s up
+    p.host().ownerImpulse(c, Vec3(70 * 4, 70 * 5, 0));
+    p.peers.step(2);
+    const CharacterBody& b = p.client().read<CharacterBody>(cc);
+    EXPECT_GT(b.externalVelocity.x(), 3);
+    EXPECT_GT(pos(p.client(), cc).y(), 0.05);
+    EXPECT_EQ(p.client().replication().commandCounter(cc), 1);
+    // About 1 s in the air
+    p.peers.step(70);
+    EXPECT_GT(pos(p.client(), cc).x(), 120.5);
+    EXPECT_EQ(p.client().read<CharacterBody>(cc).ground, GroundState::OnGround);
+    // The host follows the owner (its states carry the unchanged counter)
+    EXPECT_EQ(p.host().replication().stats().ownerStatesDropped, dropped);
+    EXPECT_NEAR(pos(p.host(), c).x(), pos(p.client(), cc).x(), 0.2);
+}
+
+// A client-owned root without CharacterBody is refused (owners simulate no other bodies; replaces S28's death test)
+TEST(OwnerImpulse, RefusesOtherClientRoots)
+{
+#ifdef SAIGA_ASSERTS
+    World w(netSetup());
+    const Entity e = spawnBox(w, Vec3(10, 3, 10));
+    w.setOwner(e, 1);
+    w.step(2);
+    EXPECT_DEATH(w.ownerImpulse(e, Vec3(1, 0, 0)), "client-owned root without CharacterBody");
+#else
+    GTEST_SKIP() << "needs SAIGA_ASSERTS";
+#endif
+}

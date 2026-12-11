@@ -9,6 +9,7 @@
 
 #include "saiga/engine/net/Replication.h"
 
+#include "saiga/engine/components/CharacterBody.h"
 #include "saiga/engine/components/Collider.h"
 #include "saiga/engine/components/LocalTransform.h"
 #include "saiga/engine/components/NetLocal.h"
@@ -1516,6 +1517,25 @@ void Replication::ownerMove(Entity root, SpaceId space, const Vec3& position, co
     noteWritten(root, Transform::id);
 }
 
+void Replication::ownerImpulse(Entity root, const Vec3& impulse)
+{
+    const HostSlot* s   = hostSlot(root);
+    const uint8_t owner = w.ownerOf(root);
+    if (!s || !s->spawned || owner == 0 || !w.net)
+    {
+        SAIGA_LOG("physics", "ownerImpulse on the client-owned entity %u before its spawn: dropped",
+                  unsigned(root.index));
+        return;
+    }
+    OwnerCommandMessage m;
+    m.netId   = s->netId;
+    m.kind    = OwnerCommandMessage::kImpulse;
+    m.counter = s->command;
+    m.space   = w.reg.read<Transform>(root).space();
+    m.impulse = impulse;
+    w.send(owner, m);
+}
+
 void Replication::sendPlayerAction(const PlayerAction& action)
 {
     const NetId id = netIdOf(action.player);
@@ -2370,13 +2390,27 @@ void Replication::onOwnerCommand(uint8_t from, const OwnerCommandMessage& m)
         return;
     }
     if (w.ownerOf(e) != w.selfPeer) return;
+    // S29b (C15): an impulse on the owned character, applied as the host applies it to its own (no pose, the counter
+    // is not taken: a kImpulse after a teleport must not reset it)
+    if (m.kind == OwnerCommandMessage::kImpulse)
+    {
+        CharacterBody* c = w.reg.tryGet<CharacterBody>(e);
+        if (!c || w.reg.hasId(e, Parent::id) || !addCharacterImpulse(*c, m.impulse))
+            w.rejectInput(from, "OwnerCommand: an impulse on a root without a valid CharacterBody or a non-finite one");
+        return;
+    }
+    if (m.kind != OwnerCommandMessage::kTeleport)
+    {
+        w.rejectInput(from, "OwnerCommand: the unknown kind " + std::to_string(m.kind));
+        return;
+    }
     if (m.space >= w.spaceCount())
     {
         // Network input never asserts: the pose is not applied, but the counter is taken (otherwise every later owner
         // state would carry the old counter and the host would drop them all as stale)
         w.rejectInput(from, "OwnerCommand: the unknown space " + std::to_string(m.space));
     }
-    else if (m.kind == OwnerCommandMessage::kTeleport)
+    else
     {
         if (w.reg.hasId(e, Parent::id))
         {

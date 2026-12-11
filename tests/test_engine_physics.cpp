@@ -445,10 +445,8 @@ TEST(PhysicsBodies, ClientOwnedRootIsKinematic)
     RayHit hit;
     ASSERT_TRUE(w.physics().raycast(0, Vec3(11.3, 6, 10), Vec3(11.3, 0, 10), hit));
     EXPECT_EQ(hit.entity, e);
-    // ownerImpulse refuses a client-owned root (S29)
-#ifdef SAIGA_ASSERTS
-    EXPECT_DEATH(w.ownerImpulse(e, Vec3(1, 0, 0)), "client-owned root");
-#endif
+    // ownerImpulse on a client-owned root without CharacterBody: test_engine_character_net
+    // (OwnerImpulse.RefusesOtherClientRoots, S29b)
 }
 
 // World::ownerImpulse on a host-owned root: the velocity change J / m, applied in the next phase 5

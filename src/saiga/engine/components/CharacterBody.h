@@ -13,6 +13,7 @@
 #include "saiga/engine/ecs/Ids.h"
 #include "saiga/engine/ecs/Visit.h"
 
+#include <cmath>
 #include <cstdint>
 
 namespace Saiga
@@ -89,6 +90,24 @@ struct CharacterBody
         v("groundEntity", groundEntity);
     }
 };
+
+// An impulse J on a character (World::ownerImpulse, applied by the owner; S29a/S29b C15): J / mass at once, the
+// vertical part into velocity, the horizontal part into the decaying externalVelocity. false: a mass that is not
+// finite and positive, a non-finite impulse, or a result beyond kMaxCharacterSpeed (nothing changes; CodeRabbit:
+// DBL_MAX on 0.5 kg stored an infinite velocity and the mover refused the character until the game repaired it)
+inline bool addCharacterImpulse(CharacterBody& c, const Vec3& impulse)
+{
+    if (!(c.mass > 0) || !std::isfinite(c.mass) || !impulse.allFinite()) return false;
+    const Vec3 dv       = impulse / c.mass;
+    const double vy     = c.velocity.y() + dv.y();
+    const Vec3 external = c.externalVelocity + Vec3(dv.x(), 0, dv.z());
+    if (!std::isfinite(vy) || !external.allFinite() || !(std::abs(vy) <= kMaxCharacterSpeed) ||
+        !(external.norm() <= kMaxCharacterSpeed))
+        return false;
+    c.velocity.y()     = vy;
+    c.externalVelocity = external;
+    return true;
+}
 
 // The Collider of an upright capsule of the given radius and total height whose bottom is at the entity (Transform is
 // the character's feet)

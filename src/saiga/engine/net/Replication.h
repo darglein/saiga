@@ -123,6 +123,9 @@ class SAIGA_ENGINE_API Replication final : public NetIdResolver
     void abort(Phase aborted);
     // A committed host load: a new epoch, every entity is spawned again (Resync to the connected clients)
     void onHostLoad();
+    // S29b (C15), World::ownerImpulse on a spawned client-owned character: OwnerCommand kImpulse to its owner (the
+    // command counter is unchanged); before the spawn: dropped with a log line
+    void ownerImpulse(Entity root, const Vec3& impulse);
     // A client queues an action for an owned player: sent to the host
     void sendPlayerAction(const PlayerAction& action);
     // World::moveToSpace on the host (and ownerTeleport): the move, and for a spawned client-owned root the

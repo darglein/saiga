@@ -75,19 +75,23 @@ struct HierarchyMessage
 };
 
 // Host -> owner: an effect on an owned root, applied in phase 1 (kind 0: teleport to the pose in the space; version 2,
-// S21: the space); counter: the root's new command counter, which the owner stamps its owner states with
+// S21: the space); counter: the root's new command counter, which the owner stamps its owner states with. Version 3
+// (S29b, C15): kind 1, an impulse on a character (World::ownerImpulse; the pose fields are unused and the counter is
+// not taken: an impulse is no teleport)
 struct OwnerCommandMessage
 {
     static constexpr MessageId id      = MessageId(EngineMessage::OwnerCommand);
     static constexpr const char* name  = "OwnerCommand";
-    static constexpr uint32_t version  = 2;
+    static constexpr uint32_t version  = 3;
     static constexpr uint8_t kTeleport = 0;
+    static constexpr uint8_t kImpulse  = 1;
     NetId netId                        = 0;
     uint8_t kind                       = kTeleport;
     Vec3 position                      = Vec3::Zero();
     Quat rotation                      = Quat::Identity();
     uint8_t counter                    = 0;
     SpaceId space                      = 0;
+    Vec3 impulse                       = Vec3::Zero();
     template <class V>
     void visit(V& v)
     {
@@ -97,6 +101,7 @@ struct OwnerCommandMessage
         v("rotation", rotation);
         v("counter", counter);
         v("space", space);
+        v("impulse", impulse);
     }
 };
 
