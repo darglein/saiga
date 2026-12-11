@@ -895,10 +895,17 @@ static void ImGui_ImplGlfw_UpdateMonitors()
 #if GLFW_HAS_MONITOR_WORK_AREA
         int w, h;
         glfwGetMonitorWorkarea(glfw_monitors[n], &x, &y, &w, &h);
-        if (w > 0 && h > 0) // Workaround a small GLFW issue reporting zero on monitor changes: https://github.com/glfw/glfw/pull/1761
+        // While the monitor configuration changes (resolution or scale changes, docking, waking from sleep), the work
+        // area can still describe the old mode and reach outside the monitor's bounds, which NewFrame() asserts
+        // against. Keep the part inside the bounds; if none is left, the bounds stand in for the work area.
+        int main_x0 = (int)monitor.MainPos.x, main_y0 = (int)monitor.MainPos.y;
+        int main_x1 = main_x0 + vid_mode->width, main_y1 = main_y0 + vid_mode->height;
+        int work_x0 = x > main_x0 ? x : main_x0, work_y0 = y > main_y0 ? y : main_y0;
+        int work_x1 = x + w < main_x1 ? x + w : main_x1, work_y1 = y + h < main_y1 ? y + h : main_y1;
+        if (w > 0 && h > 0 && work_x1 > work_x0 && work_y1 > work_y0) // GLFW can also report zero on monitor changes: https://github.com/glfw/glfw/pull/1761
         {
-            monitor.WorkPos = ImVec2((float)x, (float)y);
-            monitor.WorkSize = ImVec2((float)w, (float)h);
+            monitor.WorkPos = ImVec2((float)work_x0, (float)work_y0);
+            monitor.WorkSize = ImVec2((float)(work_x1 - work_x0), (float)(work_y1 - work_y0));
         }
 #endif
 #if GLFW_HAS_PER_MONITOR_DPI
