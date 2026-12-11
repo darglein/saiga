@@ -42,6 +42,9 @@ using namespace PhysicsDetail;
 
 namespace
 {
+// A knockback (externalVelocity) below this is over (m/s)
+constexpr double kExternalRest = 1e-3;
+
 // What a mover collides with (C6): world colliders and static bodies, moving bodies, and the bodies of characters it
 // does not simulate when it collides with characters; never sensors, pass-through characters or inner bodies (the
 // characters this peer simulates meet through the space's character list)
@@ -382,7 +385,6 @@ void PhysicsWorld::Impl::stepCharacters(double dt)
                 return;
             }
             const OwnSubtreeFilter bodies(*this, e);
-            v.SetListener(&listener);
             // Settings changed by the game, in place
             if (body.mass != c.mass)
             {
@@ -456,6 +458,9 @@ void PhysicsWorld::Impl::stepCharacters(double dt)
                 desired = Vec3::Zero();
             }
             Vec3 external = Vec3(body.externalVelocity.x(), 0, body.externalVelocity.z());
+            // A knockback below 1 mm/s is over (review: the exponential decay never reached zero, so an idle character
+            // that had been knocked back slid down slopes and wrote its CharacterBody every step for minutes)
+            if (external.squaredNorm() < kExternalRest * kExternalRest) external = Vec3::Zero();
             vel += g * dt + Vec3(desired.x(), 0, desired.z()) + external;
             // C9: held where the colliders under the character (now and after the step) are missing
             bool held        = false;
@@ -485,6 +490,8 @@ void PhysicsWorld::Impl::stepCharacters(double dt)
             listener.allowSliding =
                 !(desired.x() == 0 && desired.z() == 0 && external.squaredNorm() == 0 && !(jump > 0));
             v.SetLinearVelocity(toF(vel));
+            // The listener only around the update (review: a held step returned with it still set)
+            v.SetListener(&listener);
             JPH::CharacterVirtual::ExtendedUpdateSettings settings;
             settings.mStickToFloorStepDown = JPH::Vec3(0, -float(body.stickDown), 0);
             settings.mWalkStairsStepUp     = JPH::Vec3(0, float(body.stepHeight), 0);
@@ -530,6 +537,7 @@ void PhysicsWorld::Impl::stepCharacters(double dt)
             }
             const Vec3 velocity = out - external;
             external *= std::exp(-body.externalDamping * dt);
+            if (external.squaredNorm() < kExternalRest * kExternalRest) external = Vec3::Zero();
             if (velocity != body.velocity) body.velocity = velocity;
             if (external != body.externalVelocity) body.externalVelocity = external;
             const GroundState ground = groundStateOf(v.GetGroundState());

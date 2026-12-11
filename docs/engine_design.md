@@ -2622,10 +2622,12 @@ inline Collider characterCapsule(double radius, double height);   // upright cap
     in-place `Collider` change (no structural record) recreates its own character. An inner body that does not fit
     (`maxBodies`) creates no character (`overflows`) and is retried once capacity is freed.
   - **The mover** `character_physics` (phase 5 after `physics`, both roles, exclusive), per owned, simulated character
-    with `CharacterIntent` in entity order: a `Transform` position that differs from the last written one is a game
+    in entity order (a missing `CharacterIntent` is a zero intent; frozen, held and invalid characters keep a zero Jolt
+    velocity, which other characters read as the contact's): a `Transform` position that differs from the last written one is a game
     move (`SetPosition`, contacts refreshed; the velocity stays unless the game clears it), the rotation is set from
-    `Transform`, changed settings apply in place; after a terrain change of its space feet below the new surface are
-    lifted onto it; the velocity rule of §9.3; the **hold** (C9: no update, no gravity, `moverHolds` and
+    `Transform`, changed settings apply in place; after a terrain change under it feet below the new surface are
+    lifted onto it; an idle character does not slide down walkable ground (Jolt's sample listener); a knockback below
+    1 mm/s is over; the velocity rule of §9.3; the **hold** (C9: no update, no gravity, `moverHolds` and
     `PhysicsStats::characterHolds`) when a chunk its bounds touch now or after the step has no built colliders (in a
     streaming world also `chunkReady`); `ExtendedUpdate` (stairs up to `stepHeight`, stick to floor `stickDown`) against
     `NonMoving`, `Moving` and, with `collideWithCharacters`, `Character`; the write-back only of what changed (C8: the

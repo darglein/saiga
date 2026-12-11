@@ -397,9 +397,21 @@ void PhysicsWorld::Impl::attachResidency()
 
 void PhysicsWorld::terrainChanged(SpaceId space, const SampleRect& box)
 {
-    // S29a: the characters of the space check their feet against the new surface before their next update
-    for (auto& [index, c] : impl->characters)
-        if (c.space == space) c.terrainCheck = true;
+    // S29a: the characters over the edited samples check their feet against the new surface before their next update
+    // (review: every character of the space was lifted onto the surface by any edit, e.g. out of a site asset below it)
+    const TerrainEditStore& edits = impl->w.terrainEdits();
+    if (!box.empty() && space < edits.spaceCount() && edits.chunkSamples(space) > 0)
+    {
+        const double m = chunkSize / double(edits.chunkSamples(space));
+        for (auto& [index, c] : impl->characters)
+        {
+            if (c.space != space) continue;
+            const double x = c.lastPos.x(), z = c.lastPos.z();
+            if (x + c.radius >= double(box.i0) * m && x - c.radius <= double(box.i1) * m &&
+                z + c.radius >= double(box.k0) * m && z - c.radius <= double(box.k1) * m)
+                c.terrainCheck = true;
+        }
+    }
     impl->terrainChanged(space, box);
 }
 

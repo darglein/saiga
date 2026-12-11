@@ -1042,6 +1042,15 @@ its test is S29b's.
 - Platformer: `HeroBase::onLoad` adds the character components (saves from before S29a); only a new jump is written
   into `jumpSpeed` (the mover consumes it).
 
+### Local review round 2 (S29a)
+
+- `externalVelocity` decayed exponentially and never reached zero: after a knockback an idle character slid down slopes
+  and wrote its `CharacterBody` every step for minutes. Below 1 mm/s it is zero (`IdleWritesNothing`, ramp after a
+  knockback).
+- A terrain edit lifted every character of the space whose feet were below the surface: only characters over the
+  edited samples are checked (`TerrainLiftOnlyUnderTheEdit`).
+- The mover's contact listener is set only around the update.
+
 ## Results (S29b)
 
 To be filled when S29b is implemented.

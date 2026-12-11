@@ -558,6 +558,17 @@ TEST(CharacterBody, IdleWritesNothing)
         const double x = 37, z = 53;
         expectIdle(w, spawnCharacter(w, Vec3(x, w.terrainHeight(0, x, z) + 0.05, z)), "terrain");
     }
+    {
+        // Regression (review): a knockback's exponential decay never reached zero, so after one the idle character slid
+        // down the ramp (the listener allows sliding while there is external velocity) and wrote every step
+        World w(characterSetup());
+        const double x = kObstacleX + 2;
+        const Entity e = spawnCharacter(w, Vec3(x, 2 * std::tan(3.14159265358979323846 / 6) + 0.05, kRamp30Z));
+        w.step(30);
+        w.ownerImpulse(e, Vec3(0, 0, 70 * 0.5));
+        w.step(600);
+        expectIdle(w, e, "ramp30 after a knockback");
+    }
 }
 
 // Regression (review): a character collided with the solid kinematic child bodies of its own subtree (re-placed only
@@ -851,6 +862,29 @@ TEST(CharacterBody, TerrainRaisedUnderCharacter)
     }
     EXPECT_GT(lowest, -0.05);
     EXPECT_NEAR(pos(w, e).y(), w.terrainHeight(0, pos(w, e).x(), pos(w, e).z()), 0.05);
+}
+
+// Regression (review): any edit of the space lifted every character whose feet were below the height field onto it;
+// only characters over the edited samples are checked. A character 1 m below the surface (held there by a static box,
+// as inside a site asset) stays when an edit far away is applied
+TEST(CharacterBody, TerrainLiftOnlyUnderTheEdit)
+{
+    World w(hookSetup(periodic4096Hook));
+    w.setStreamingSynchronous(true);
+    const double x = 1000, z = 1000, h = w.terrainHeight(0, x, z);
+    spawnBox(w, Vec3(x, h - 1.5, z), Vec3(2, 0.5, 2), MotionType::Static);
+    const Entity e = spawnCharacter(w, Vec3(x, h - 1, z));
+    w.step(30);
+    const double y = pos(w, e).y();
+    EXPECT_LT(y, h - 0.9);
+    TerrainBrush b;
+    b.op       = TerrainBrush::Add;
+    b.center   = Vec3(x + 100, 0, z);
+    b.radius   = 6;
+    b.strength = 1.5;
+    w.editTerrain(0, b);
+    w.step(30);
+    EXPECT_NEAR(pos(w, e).y(), y, 0.01);
 }
 
 // C4b: a world whose only physics entities are characters still runs Jolt's update (sensors and contacts of characters)
