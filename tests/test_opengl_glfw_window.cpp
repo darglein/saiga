@@ -55,7 +55,10 @@ class OpenGLGLFWWindow : public ::testing::Test
     // As OpenGLTest: a test must not leave a GL error behind (the window's context is current until it is destroyed).
     void TearDown() override
     {
-        if (window && window->isCreated()) EXPECT_EQ(glGetError(), GL_NO_ERROR);
+        if (window && window->isCreated())
+        {
+            EXPECT_EQ(glGetError(), GL_NO_ERROR);
+        }
         window.reset();
     }
 
