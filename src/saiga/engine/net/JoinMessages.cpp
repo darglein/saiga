@@ -140,7 +140,7 @@ bool decodeJoinReject(const uint8_t* data, size_t size, JoinReject& out, std::st
 void encodeJoinAccept(const JoinAccept& m, std::vector<uint8_t>& out)
 {
     putU32(out, m.epoch);
-    putU8(out, m.hasGeneration ? kJoinAcceptHasGeneration : 0);
+    putU8(out, uint8_t((m.hasGeneration ? kJoinAcceptHasGeneration : 0) | (m.clientPush ? kJoinAcceptClientPush : 0)));
     if (m.hasGeneration) encodeGenerationInfo(m.generation, out);
 }
 
@@ -151,8 +151,10 @@ bool decodeJoinAccept(const uint8_t* data, size_t size, JoinAccept& out, std::st
     out.epoch           = r.u32();
     const uint8_t flags = r.u8();
     if (!r.ok) return (error = std::string(what) + ": truncated", false);
-    if (flags & ~kJoinAcceptHasGeneration) return (error = std::string(what) + ": unknown flags", false);
+    if (flags & ~uint8_t(kJoinAcceptHasGeneration | kJoinAcceptClientPush))
+        return (error = std::string(what) + ": unknown flags", false);
     out.hasGeneration = (flags & kJoinAcceptHasGeneration) != 0;
+    out.clientPush    = (flags & kJoinAcceptClientPush) != 0;
     if (out.hasGeneration && !decodeGenerationInfo(r, out.generation, error))
         return (error = std::string(what) + ": " + error, false);
     if (!r.atEnd()) return (error = std::string(what) + ": bytes left over", false);

@@ -11,6 +11,7 @@
 
 #include "saiga/engine/net/MessageList.h"
 #include "saiga/engine/net/Replication.h"
+#include "saiga/engine/physics/PhysicsWorld.h"
 #include "saiga/engine/world/World.h"
 
 namespace Saiga
@@ -75,6 +76,9 @@ void registerEngineMessages(MessageList& list)
     list.addRaw(MessageId(EngineMessage::RegionSnapshot), "RegionSnapshot", 1, Reliability::Reliable,
                 Channel::ChunkData, [](World& w, uint8_t from, const uint8_t* d, size_t n)
                 { w.replication().regionSync().onSnapshot(from, d, n); });
+    // S29b: a client's character pushes a host body (C14)
+    list.add<PushImpulseMessage>(Reliability::Unreliable, [](World& w, uint8_t from, const PushImpulseMessage& m)
+                                 { w.physicsForUpdate().queuePush(from, m); });
 }
 
 }  // namespace Engine

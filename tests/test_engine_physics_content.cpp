@@ -299,11 +299,11 @@ TEST(PhysicsContent, SetupStaticsInEveryWorld)
     }
 }
 
-// P14: a client with another collision asset list is refused (JoinReject CollisionMismatch, protocol 4)
+// P14: a client with another collision asset list is refused (JoinReject CollisionMismatch, since protocol 4)
 TEST(PhysicsContent, CollisionHashMismatchRejected)
 {
     using namespace WorldNetTest;
-    EXPECT_EQ(kProtocolVersion, 4u);
+    EXPECT_GE(kProtocolVersion, 4u);
     NetPeers n(contentPhysicsSetup(), 1, {},
                [](WorldSetup& s, int peer)
                {

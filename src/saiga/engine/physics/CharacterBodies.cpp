@@ -24,6 +24,7 @@
 #include "saiga/engine/components/RigidBody.h"
 #include "saiga/engine/components/Transform.h"
 #include "saiga/engine/core/Profiler.h"
+#include "saiga/engine/net/Replication.h"
 #include "saiga/engine/physics/CollisionAssets.h"
 #include "saiga/engine/physics/Systems.h"
 #include "saiga/engine/physics/internal/Convert.h"
@@ -311,6 +312,8 @@ void PhysicsWorld::Impl::stepCharacters(double dt)
     const bool host      = w.isHost();
     const bool streaming = w.streaming();
     const Vec3 gravity   = cfg.gravity;
+    // S29b (C14): a client sends the pushes of its characters on host bodies when the host accepts them
+    const bool pushes = !host && w.replication().clientPush();
     // A character does not collide with the bodies of its own subtree (review: a solid kinematic child overlapping the
     // capsule propelled its character; children are re-placed only after the mover)
     class OwnSubtreeFilter final : public JPH::BodyFilter
@@ -531,6 +534,7 @@ void PhysicsWorld::Impl::stepCharacters(double dt)
             settings.mWalkStairsStepUp     = JPH::Vec3(0, float(body.stepHeight), 0);
             v.ExtendedUpdate(float(dt), toF(g), settings, broadPhase, layers, bodies, shapes, tempAllocator());
             v.SetListener(nullptr);
+            if (pushes) sendPushes(e, v, vel);
             if (intent.jumpSpeed != 0) intent.jumpSpeed = 0;
 
             // C8: the write-back, only what changed

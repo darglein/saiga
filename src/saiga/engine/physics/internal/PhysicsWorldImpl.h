@@ -271,6 +271,14 @@ struct PhysicsWorld::Impl
     const PhysicsDetail::ProxyEntry* proxyOf(Entity e) const;
     std::vector<Entity> proxyCandidates;
 
+    // ---- pushes (CharacterPush.cpp, S29b C14)
+    // Client, after the mover: per (character, proxy of a host-owned non-character) the deepest contact, sent as
+    // PushImpulse
+    void sendPushes(Entity character, const JPH::CharacterVirtual& v, const Vec3& velocity);
+    // Host: the validated pushes of the current host step, applied before the update in key order
+    std::map<PhysicsDetail::PushKey, PhysicsDetail::QueuedPush> pushQueue;
+    void applyPushes(double dt);
+
     // ---- wheeled vehicles (VehicleBodies.cpp, S28b P19)
     std::map<uint32_t, PhysicsDetail::VehicleEntry> vehicles;  // by entity index
     // The entity's WheeledVehicle can be created on a body of this type (host, dynamic root); null: none (logged)

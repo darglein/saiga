@@ -34,6 +34,7 @@ namespace Engine
 {
 class World;
 struct SampleRect;
+struct PushImpulseMessage;
 
 // What the physics code was built with (tests cannot include Jolt, S28 P4)
 struct PhysicsBuildInfo
@@ -103,6 +104,10 @@ class SAIGA_ENGINE_API PhysicsWorld
     void step(double dt);
     // S29a: the character mover (characterPhysicsSystem, phase 5 after step, exclusive, both roles)
     void stepCharacters(double dt);
+    // S29b (C14), the PushImpulse handler (host, phase 1): validated (rejected and counted: not the sender's character,
+    // not a host-owned non-character body in its space, non-finite values, not a unit normal, a velocity or a point
+    // beyond the bounds), then queued (the newest per peer, character and body); applied before the next update
+    void queuePush(uint8_t peer, const PushImpulseMessage& m);
     // S29a (C4): a client received an in-place Collider change of e (no structural record): its character is recreated
     void colliderChanged(Entity e);
     // World::setWorkerThreads (between steps): Jolt's job system follows the world's worker count (P5)

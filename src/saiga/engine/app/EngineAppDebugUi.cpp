@@ -1233,9 +1233,11 @@ void EngineApp::engineTab()
     {
         const PhysicsStats& ps = gameWorld->physics().stats();
         // Two lines, so the panel's default width shows every count (CodeRabbit)
-        ImGui::Text("physics: %u bodies (%u active, %u frozen, %u held), %u characters (%llu holds), %u proxies",
-                    ps.bodies, ps.active, ps.frozen, ps.held, ps.characters, (unsigned long long)ps.characterHolds,
-                    ps.proxies);
+        ImGui::Text(
+            "physics: %u bodies (%u active, %u frozen, %u held), %u characters (%llu holds), %u proxies, %llu "
+            "pushes",
+            ps.bodies, ps.active, ps.frozen, ps.held, ps.characters, (unsigned long long)ps.characterHolds, ps.proxies,
+            (unsigned long long)(ps.pushesSent + ps.pushesApplied));
         ImGui::Text("  %u spaces, %u terrain colliders, %u cells, %llu contacts, %.2f ms", ps.spaces,
                     ps.terrainColliders, ps.cells, (unsigned long long)ps.contacts, ps.stepMs);
         if (ps.overflows > 0)

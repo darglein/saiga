@@ -902,19 +902,30 @@ ApiResult WorldApi::worldStatus(const Json&)
                                                {"islands", w->streaming() && w->isHost() ? w->islandCount() : 0},
                                                {"simulated", s.simulated}};
     }
-    // S28a: the physics (bodies, Jolt systems, colliders, contacts, S29a characters, S29b proxies; the last step's time
-    // is not state)
+    // S28a: the physics (bodies, Jolt systems, colliders, contacts, S29a characters, S29b proxies and pushes; the last
+    // step's time is not state)
     {
         const PhysicsStats& ps = w->physics().stats();
-        o["physics"] =
-            Json::object{{"bodies", double(ps.bodies)},         {"active", double(ps.active)},
-                         {"frozen", double(ps.frozen)},         {"held", double(ps.held)},
-                         {"spaces", double(ps.spaces)},         {"terrain_colliders", double(ps.terrainColliders)},
-                         {"cells", double(ps.cells)},           {"patches", double(ps.patches)},
-                         {"rebuilds", double(ps.rebuilds)},     {"cell_rebuilds", double(ps.cellRebuilds)},
-                         {"contacts", double(ps.contacts)},     {"overflows", double(ps.overflows)},
-                         {"characters", double(ps.characters)}, {"character_holds", double(ps.characterHolds)},
-                         {"proxies", double(ps.proxies)},       {"step_ms", ps.stepMs}};
+        o["physics"]           = Json::object{{"bodies", double(ps.bodies)},
+                                              {"active", double(ps.active)},
+                                              {"frozen", double(ps.frozen)},
+                                              {"held", double(ps.held)},
+                                              {"spaces", double(ps.spaces)},
+                                              {"terrain_colliders", double(ps.terrainColliders)},
+                                              {"cells", double(ps.cells)},
+                                              {"patches", double(ps.patches)},
+                                              {"rebuilds", double(ps.rebuilds)},
+                                              {"cell_rebuilds", double(ps.cellRebuilds)},
+                                              {"contacts", double(ps.contacts)},
+                                              {"overflows", double(ps.overflows)},
+                                              {"characters", double(ps.characters)},
+                                              {"character_holds", double(ps.characterHolds)},
+                                              {"proxies", double(ps.proxies)},
+                                              {"pushes_sent", double(ps.pushesSent)},
+                                              {"pushes_applied", double(ps.pushesApplied)},
+                                              {"pushes_ignored", double(ps.pushesIgnored)},
+                                              {"pushes_rejected", double(ps.pushesRejected)},
+                                              {"step_ms", ps.stepMs}};
     }
     // Co-op (S16b): the hidden host world runs the simulation (the client runs no vehicle, lap or behaviour systems)
     if (inCoop()) o["host"] = hostStatus(*coopHooks.host);

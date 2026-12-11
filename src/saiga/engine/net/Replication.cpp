@@ -269,6 +269,11 @@ std::vector<NetId> Replication::netIds() const
     return ids;
 }
 
+bool Replication::clientPush() const
+{
+    return w.isHost() ? w.worldConfig().clientPush : hostClientPush;
+}
+
 InterpolationBuffer* Replication::buffer(Entity e)
 {
     auto it = buffers.find(e.index);
@@ -524,6 +529,7 @@ void Replication::onHostLoad()
         JoinAccept resync;
         resync.epoch         = currentEpoch;
         resync.hasGeneration = w.writesGenerationState();
+        resync.clientPush    = w.worldConfig().clientPush;
         if (resync.hasGeneration) resync.generation = generationInfoOf(w);
         record.clear();
         encodeJoinAccept(resync, record);
@@ -790,6 +796,7 @@ void Replication::onJoinAccept(uint8_t from, const uint8_t* data, size_t size)
         return;
     }
     currentEpoch            = m.epoch;
+    hostClientPush          = m.clientPush;
     w.generationCheckedFlag = m.hasGeneration;
     w.joinStateValue        = JoinState::Joined;
     w.peers.push_back(0);
@@ -1312,6 +1319,7 @@ void Replication::hostReplicate(bool networkOnly)
         JoinAccept accept;
         accept.epoch         = currentEpoch;
         accept.hasGeneration = w.writesGenerationState();
+        accept.clientPush    = w.worldConfig().clientPush;
         if (accept.hasGeneration) accept.generation = generationInfoOf(w);
         record.clear();
         encodeJoinAccept(accept, record);
@@ -2455,7 +2463,8 @@ void Replication::onResync(uint8_t from, const uint8_t* data, size_t size)
         return;
     }
     Immediate scope(w.flushing);
-    currentEpoch = m.epoch;
+    currentEpoch   = m.epoch;
+    hostClientPush = m.clientPush;
     // S26 (D6): the loaded generation info is adopted (a failure as at the join: Rejected, local)
     if (m.hasGeneration && !adoptGeneration(m.generation, error))
     {

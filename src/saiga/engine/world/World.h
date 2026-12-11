@@ -114,6 +114,10 @@ struct WorldConfig
     NetworkConfig network;
     // S28a: the physics (capacities, gravity, the collider parameters; §11)
     PhysicsConfig physics;
+    // S29b (§11 "Pushing", C14): clients push host-owned dynamic bodies with their characters (PushImpulse, validated
+    // and finished on the host); false: the host drops every push and clients send none (the host's value reaches them
+    // in JoinAccept / Resync)
+    bool clientPush = true;
 };
 
 struct WorldSetup
@@ -1215,6 +1219,8 @@ class SAIGA_ENGINE_API World
     // S27b: the region-level sync (rejected input)
     friend class HostRegionSubscriptions;
     friend class ClientRegionSync;
+    // S29b: the PushImpulse handler rejects malformed input (PhysicsWorld::queuePush)
+    friend class PhysicsWorld;
     NetRole role     = NetRole::Host;
     uint8_t selfPeer = 0;
     std::unique_ptr<Replication> repl;

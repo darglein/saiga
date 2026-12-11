@@ -43,6 +43,10 @@ struct PhysicsConfig
     double requiredMargin = 32, prefetchRadius = 192;
     // Streaming worlds: the residency part PartColliders (false: a world that never uses physics builds no colliders)
     bool terrainColliders = true;
+    // S29b (C14): a PushImpulse's characterVelocity (the velocity the owner's mover commanded before the update) must
+    // be within 2x the host's copy of the character's velocity + 1 m/s or within this speed (m/s): a character blocked
+    // by the box it pushes writes back no velocity into it (S29a C5b)
+    double maxPushSpeed = 10;
 };
 
 // The checks of WorldConfig::physics (the World constructor; SAIGA_EXIT_ERROR in every build, naming the field)
@@ -67,6 +71,8 @@ inline void validatePhysicsConfig(const PhysicsConfig& c)
         c.prefetchRadius < c.requiredMargin)
         SAIGA_EXIT_ERROR(what +
                          "requiredMargin must be finite and not negative, prefetchRadius at least requiredMargin");
+    if (!std::isfinite(c.maxPushSpeed) || c.maxPushSpeed < 0)
+        SAIGA_EXIT_ERROR(what + "maxPushSpeed must be finite and not negative");
 }
 
 }  // namespace Engine

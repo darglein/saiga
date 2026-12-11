@@ -94,6 +94,9 @@ class SAIGA_ENGINE_API Replication final : public NetIdResolver
     uint64_t snapshotSequence() const { return snapshotSeq; }
     // Host: the last owner-state sequence received from a peer; client: the last one sent
     uint64_t ownerStateSequence(uint8_t peer) const { return ownerSeq[peer]; }
+    // S29b (C14): pushes of the own characters on host bodies are accepted (host: WorldConfig::clientPush; client: the
+    // host's value of JoinAccept / Resync, false before the join)
+    bool clientPush() const;
     // Owner side and host: the command counter of a root (§13.3)
     uint8_t commandCounter(Entity root) const;
     // Host: the snap counter of a root
@@ -385,6 +388,7 @@ class SAIGA_ENGINE_API Replication final : public NetIdResolver
 
     World& w;
     uint32_t currentEpoch = 0;
+    bool hostClientPush   = false;
     uint64_t snapshotSeq  = 0;
     std::array<uint64_t, 256> ownerSeq{};
     HostClock hostClock;

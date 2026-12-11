@@ -100,6 +100,32 @@ struct OwnerCommandMessage
     }
 };
 
+// Owner -> host (S29b, §11 "Pushing", C14): the owner's character touched a host-owned body (its proxy) in the client's
+// step: the contact point in the body's frame (relative to its Transform), the contact normal (unit, towards the
+// character) and the character's velocity before its update. The host validates it and finishes Jolt's push impulse
+// against the present body with its mass (PhysicsWorld::queuePush); at most one per character and body per client step
+struct PushImpulseMessage
+{
+    static constexpr MessageId id     = MessageId(EngineMessage::PushImpulse);
+    static constexpr const char* name = "PushImpulse";
+    static constexpr uint32_t version = 1;
+    static constexpr Channel channel  = Channel::State;
+    NetId character                   = 0;
+    NetId body                        = 0;
+    Vec3 localPoint                   = Vec3::Zero();
+    Vec3 normal                       = Vec3::Zero();
+    Vec3 characterVelocity            = Vec3::Zero();
+    template <class V>
+    void visit(V& v)
+    {
+        v("character", character);
+        v("body", body);
+        v("localPoint", localPoint);
+        v("normal", normal);
+        v("characterVelocity", characterVelocity);
+    }
+};
+
 // Owner -> host: a one-shot action of an owned player (§9.3), queued on the host with (sender, sequence)
 struct PlayerActionMessage
 {

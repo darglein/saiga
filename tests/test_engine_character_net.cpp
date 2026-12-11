@@ -85,6 +85,12 @@ Entity clientCharacter(World& host, const Vec3& p, const CharacterBody& b = Char
     makeCharacter(host, e, b);
     return e;
 }
+
+// On the owning client: the player's input (player_control writes the intent: move * Player::moveSpeed, 5 m/s)
+void steer(World& client, Entity e, const Vec3& move)
+{
+    client.get<PlayerInput>(e).move = move;
+}
 }  // namespace
 
 // ---- proxies (C13)
@@ -336,4 +342,167 @@ TEST(Proxy, ClientCentresNarrowed)
     EXPECT_TRUE(p.client().physics().colliderBuilt(p.client().chunkAt(0, 1000, 1000)));
     EXPECT_FALSE(p.client().physics().colliderBuilt(p.client().chunkAt(0, 3000, 3000)));
     EXPECT_FALSE(p.client().physics().hasProxy(cf));
+}
+
+// ---- pushes (C14)
+
+namespace
+{
+// A crafted PushImpulse from the client, received by the host in the next step
+void sendPush(Pair& p, Entity character, Entity body, const Vec3& localPoint, const Vec3& normal, const Vec3& velocity)
+{
+    PushImpulseMessage m;
+    m.character         = p.host().replication().netIdOf(character);
+    m.body              = p.host().replication().netIdOf(body);
+    m.localPoint        = localPoint;
+    m.normal            = normal;
+    m.characterVelocity = velocity;
+    p.client().send(0, m);
+}
+struct PushCounts
+{
+    uint64_t applied = 0, ignored = 0, rejected = 0;
+    explicit PushCounts(const World& host)
+    {
+        const PhysicsStats& s = host.physics().stats();
+        applied               = s.pushesApplied;
+        ignored               = s.pushesIgnored;
+        rejected              = s.pushesRejected;
+    }
+};
+}  // namespace
+
+// The host validates every PushImpulse: a push from a non-owner, for a character body, a point outside the body, a
+// point far from the character, a long normal, a velocity far above the character's, an owner CharacterBody with a NaN
+// maxStrength, NaN values: rejected and counted; a static or kinematic target: ignored; a valid one is applied with
+// Jolt's clamp against the present body; repeated pushes of one host step collapse to one
+TEST(Push, Validated)
+{
+    Pair p;
+    const Entity c   = clientCharacter(p.host(), Vec3(100, 0, 100));
+    const Entity npc = spawnCharacter(p.host(), Vec3(100, 0, 110));
+    // Without friction: the box keeps the push's velocity change
+    const Entity box = spawnBox(p.host(), Vec3(102.5, 0.5, 100), Vec3(0.5, 0.5, 0.5), MotionType::Dynamic, 20);
+    p.host().get<Collider>(box).friction = 0;
+    const Entity faraway = spawnBox(p.host(), Vec3(110, 0.5, 100), Vec3(0.5, 0.5, 0.5), MotionType::Dynamic, 20);
+    const Entity wall    = spawnBox(p.host(), Vec3(100, 0.5, 97.5), Vec3(0.5, 0.5, 0.5), MotionType::Static);
+    const Entity lift    = spawnBox(p.host(), Vec3(97.5, 0.5, 100), Vec3(0.5, 0.5, 0.5), MotionType::Kinematic);
+    const Entity cc      = p.arrive(c);
+    p.arrive(faraway);
+    p.arrive(wall);
+    p.arrive(lift);
+    p.peers.step(30);
+    ASSERT_TRUE(p.client().replication().clientPush());
+    const Vec3 face(-0.5, 0, 0), towards(-1, 0, 0), slow(1, 0, 0);
+    auto expectRejected = [&](const char* what, Entity character, Entity body, const Vec3& point, const Vec3& normal,
+                              const Vec3& velocity)
+    {
+        const PushCounts before(p.host());
+        sendPush(p, character, body, point, normal, velocity);
+        p.peers.step();
+        const PushCounts after(p.host());
+        EXPECT_EQ(after.rejected, before.rejected + 1) << what;
+        EXPECT_EQ(after.applied, before.applied) << what;
+    };
+    const double nan = std::nan("");
+    expectRejected("non-owner", npc, box, face, towards, slow);
+    expectRejected("character body", c, npc, Vec3(0, 0.9, -0.35), Vec3(0, 0, 1), slow);
+    expectRejected("point outside the body", c, box, Vec3(-5, 0, 0), towards, slow);
+    expectRejected("point far from the character", c, faraway, face, towards, slow);
+    expectRejected("long normal", c, box, face, towards * 1000, slow);
+    expectRejected("fast velocity", c, box, face, towards, Vec3(50, 0, 0));
+    expectRejected("NaN", c, box, Vec3(nan, 0, 0), towards, slow);
+    // The owner's CharacterBody with a NaN maxStrength reaches the host's copy (owner state)
+    p.client().get<CharacterBody>(cc).maxStrength = nan;
+    p.peers.step(3);
+    expectRejected("NaN maxStrength", c, box, face, towards, slow);
+    p.client().get<CharacterBody>(cc).maxStrength = 100;
+    p.peers.step(3);
+    // Static and kinematic targets: valid, ignored
+    for (Entity target : {wall, lift})
+    {
+        const PushCounts before(p.host());
+        const Vec3 n = (pos(p.host(), c) - pos(p.host(), target)).normalized();
+        sendPush(p, c, target, Vec3(n.x() * 0.5, 0, n.z() * 0.5), Vec3(n.x(), 0, n.z()).normalized(), slow);
+        p.peers.step();
+        EXPECT_EQ(PushCounts(p.host()).ignored, before.ignored + 1);
+        EXPECT_EQ(PushCounts(p.host()).rejected, before.rejected);
+    }
+    // A valid push, three times in one client step: one impulse, clamped to maxStrength * dt
+    EXPECT_EQ(p.host().read<RigidBody>(box).linearVelocity, Vec3::Zero());
+    const PushCounts before(p.host());
+    for (int i = 0; i < 3; ++i) sendPush(p, c, box, face, towards, slow);
+    p.peers.step();
+    EXPECT_EQ(PushCounts(p.host()).applied, before.applied + 1);
+    EXPECT_EQ(PushCounts(p.host()).rejected, before.rejected);
+    const double vx = p.host().read<RigidBody>(box).linearVelocity.x();
+    EXPECT_NEAR(vx, 100.0 / 60 / 20, 1e-4);
+    // A box that moves away faster than the character gets none (the relative speed)
+    p.host().get<RigidBody>(box).linearVelocity = Vec3(3, 0, 0);
+    p.peers.step();
+    const PushCounts fast(p.host());
+    sendPush(p, c, box, face, towards, slow);
+    p.peers.step();
+    EXPECT_EQ(PushCounts(p.host()).applied, fast.applied);
+}
+
+// A client's character walks into a 1 kg box for 60 steps: the box moves, never faster than the character + 1 m/s (the
+// impulse is computed against the present body's velocity at the contact point, so the push limits itself). Measured:
+// 3.94 m/s at 3 m/s (the box tips: its centre of mass outruns the contact point); a host-owned character's own Jolt
+// pushes 2.90 m/s. The host's kinematic body of the client's character never touches the box here (the client's
+// character is blocked by the box's proxy): without PushImpulse the box does not move
+TEST(Push, OnLightBody)
+{
+    Pair p;
+    const Entity c   = clientCharacter(p.host(), Vec3(100, 0, 100));
+    const Entity box = spawnBox(p.host(), Vec3(101.5, 0.5, 100), Vec3(0.4, 0.4, 0.4), MotionType::Dynamic, 1);
+    const Entity cc  = p.arrive(c);
+    p.arrive(box);
+    p.peers.step(20);
+    const double speed = 3;
+    steer(p.client(), cc, Vec3(speed / 5, 0, 0));
+    double fastest = 0;
+    for (int i = 0; i < 60; ++i)
+    {
+        p.peers.step();
+        fastest = std::max(fastest, p.host().read<RigidBody>(box).linearVelocity.norm());
+    }
+    EXPECT_GT(p.client().physics().stats().pushesSent, 0u);
+    EXPECT_GT(p.host().physics().stats().pushesApplied, 0u);
+    EXPECT_EQ(p.host().physics().stats().pushesRejected, 0u);
+    EXPECT_GT(pos(p.host(), box).x(), 102.5);
+    EXPECT_LT(fastest, speed + 1);
+}
+
+// clientPush off on the host: the client learns it in JoinAccept and sends none; a crafted one is rejected
+TEST(Push, ClientPushOff)
+{
+    WorldNetTest::NetPeers peers(netSetup(), 1, {},
+                                 [](WorldSetup& s, int peer)
+                                 {
+                                     if (peer == 0) s.config.clientPush = false;
+                                 });
+    peers.stepUntil([&]() { return peers.allJoined(); }, 200);
+    World& host   = *peers.host;
+    World& client = peers.client(1);
+    EXPECT_FALSE(client.replication().clientPush());
+    const Entity c   = clientCharacter(host, Vec3(100, 0, 100));
+    const Entity box = spawnBox(host, Vec3(101.5, 0.5, 100), Vec3(0.5, 0.5, 0.5), MotionType::Dynamic, 20);
+    peers.stepUntil([&]() { return client.replication().entityOfNetId(host.replication().netIdOf(c)).valid(); });
+    const Entity cc = client.replication().entityOfNetId(host.replication().netIdOf(c));
+    peers.step(10);
+    steer(client, cc, Vec3(0.4, 0, 0));
+    peers.step(40);
+    EXPECT_EQ(client.physics().stats().pushesSent, 0u);
+    PushImpulseMessage m;
+    m.character             = host.replication().netIdOf(c);
+    m.body                  = host.replication().netIdOf(box);
+    m.localPoint            = Vec3(-0.5, 0, 0);
+    m.normal                = Vec3(-1, 0, 0);
+    m.characterVelocity     = Vec3(1, 0, 0);
+    const uint64_t rejected = host.physics().stats().pushesRejected;
+    client.send(0, m);
+    peers.step();
+    EXPECT_EQ(host.physics().stats().pushesRejected, rejected + 1);
+    EXPECT_EQ(host.physics().stats().pushesApplied, 0u);
 }

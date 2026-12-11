@@ -43,6 +43,7 @@ enum class EngineMessage : MessageId
     ChunkIndex,             // raw, host -> clients, ChunkData, reliable (S26: worlds without streaming)
     RegionInterest,         // raw, client -> host, Control, reliable (S27b)
     RegionSnapshot,         // raw, host -> clients, ChunkData, reliable (S27b)
+    PushImpulse,            // owner -> host, State, unreliable (S29b: a client's character pushes a host body)
     Count,
     FirstGame = 64,
 };

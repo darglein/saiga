@@ -76,6 +76,8 @@ void PhysicsWorld::step(double dt)
         {
             m.syncBodies(dt);
             m.syncVehicles();
+            // S29b (C14): the clients' pushes of this step against the present bodies, in (peer, character, body) order
+            m.applyPushes(dt);
         }
     }
     // S29a (C4b): the inner bodies of characters are active in every step (Jolt disables their sleeping), so a space
