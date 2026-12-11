@@ -2113,6 +2113,8 @@ void World::stepNetworkOnly()
             repl->afterReceive(true);
         }
         flushCommands();
+        // S29b: no physics step consumes the pushes of this pass
+        physicsPtr->dropQueuedPushes();
         if (isHost())
         {
             phase = Phase::Physics;

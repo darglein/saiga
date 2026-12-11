@@ -111,6 +111,7 @@ bool PhysicsWorld::Impl::createProxy(Entity e, SpaceId spaceId, const Vec3& posi
     p.lastPos          = position;
     p.lastRot          = rotation;
     p.radius           = colliderRadius(col, w.collisionAssets());
+    p.com              = fromF(body->GetShape()->GetCenterOfMass());
     proxies[e.index]   = p;
     statistics.proxies = uint32_t(proxies.size());
     return true;
@@ -188,12 +189,34 @@ void PhysicsWorld::Impl::updateProxies()
         if (!position.allFinite()) continue;
         // The distance to the body's bounds, not its origin (review: a large deck whose origin lay beyond the radius
         // got no proxy while a client's character stood on its near end, and the character fell through it)
-        const double bodyRadius = colliderRadius(reg.read<Collider>(e), w.collisionAssets());
-        double nearest          = 1e300;
+        // Bodies in a space without a centre are skipped before their bounds are computed (CodeRabbit: the bounds of a
+        // mesh asset scan its vertices); a mesh asset's bound is cached (assets are immutable)
+        bool anyCentre = false;
+        for (const Centre& c : centres) anyCentre = anyCentre || c.space == sp;
+        if (!anyCentre && proxies.find(e.index) == proxies.end()) continue;
+        const Collider& col = reg.read<Collider>(e);
+        double bodyRadius   = 0;
+        if (col.shape == ShapeType::Mesh)
+        {
+            auto cached = assetRadius.find(col.mesh);
+            if (cached == assetRadius.end())
+            {
+                Collider atOrigin = col;
+                atOrigin.offset   = Vec3::Zero();
+                cached            = assetRadius.emplace(col.mesh, colliderRadius(atOrigin, w.collisionAssets())).first;
+            }
+            bodyRadius = cached->second + col.offset.norm();
+        }
+        else
+            bodyRadius = colliderRadius(col, w.collisionAssets());
+        double nearest = 1e300;
         for (const Centre& c : centres)
             if (c.space == sp) nearest = std::min(nearest, (c.position - position).norm() - bodyRadius);
         const double radius = sp < w.spaceCount() ? w.spaceTemplate(sp).clientPhysicsRadius : 0.0;
         auto it             = proxies.find(e.index);
+        // A proxy recreated in another space keeps the snap of the transfer (CodeRabbit: the new proxy took the last
+        // command and lay one step ahead on the transfer frame)
+        const bool transferred = it != proxies.end() && it->second.entity == e && it->second.space != sp;
         if (it != proxies.end() &&
             (it->second.entity != e || it->second.space != sp || nearest > radius + kProxyHysteresis))
         {
@@ -225,11 +248,11 @@ void PhysicsWorld::Impl::updateProxies()
         // displacement from the last placed pose; a snap (another counter or space between the samples) or a new proxy:
         // none
         Vec3 lin = Vec3::Zero(), ang = Vec3::Zero();
-        // The linear velocity of the shape's centre (the collider's offset), as Jolt reads contact velocities relative
-        // to the centre of mass (CodeRabbit: an offset box turning about the entity had a moving centre and no
-        // velocity)
-        const Vec3 offset  = reg.read<Collider>(e).offset;
-        const bool snapped = !created && counter != p.counter;
+        // The linear velocity of the shape's centre of mass, as Jolt reads contact velocities relative to it
+        // (CodeRabbit: an offset box or a mesh whose parts are off its origin, turning about the entity, had a moving
+        // centre and no velocity)
+        const Vec3 offset  = p.com;
+        const bool snapped = transferred || (!created && counter != p.counter);
         if (buffer && !snapped && t + 1 <= buffer->newestStep())
         {
             SpaceId sp1 = 0;

@@ -161,12 +161,24 @@ void PhysicsWorld::queuePush(uint8_t peer, const PushImpulseMessage& m)
     // The character's top from the collider's own vertical extent (CodeRabbit: the bounding radius already holds the
     // offset, which the centre counted again, so a capsule's top lay 0.6 m too high)
     const Collider& col = reg.read<Collider>(c);
-    const double halfUp = col.shape == ShapeType::Box || col.shape == ShapeType::Cylinder ? col.halfExtents.y()
-                          : col.shape == ShapeType::Sphere                                ? col.halfExtents.x()
-                          : col.shape == ShapeType::Capsule
-                              ? col.halfExtents.y() + col.halfExtents.x()
-                              : colliderRadius(col, w.collisionAssets()) - col.offset.norm();
-    const bool fromTop  = point.y() >= centre.y() + halfUp - kTopSlack;
+    // The posed shape's extent along world up (CodeRabbit: a box lying on its side reaches higher than its local y)
+    const Vec3 ex = ct.rotation() * Vec3(1, 0, 0), ey = ct.rotation() * Vec3(0, 1, 0),
+               ez         = ct.rotation() * Vec3(0, 0, 1);
+    const double upCos    = std::min(1.0, std::abs(ey.y()));
+    const double sideways = std::sqrt(std::max(0.0, 1 - upCos * upCos));
+    double halfUp         = 0;
+    if (col.shape == ShapeType::Box)
+        halfUp = std::abs(ex.y()) * col.halfExtents.x() + upCos * col.halfExtents.y() +
+                 std::abs(ez.y()) * col.halfExtents.z();
+    else if (col.shape == ShapeType::Sphere)
+        halfUp = col.halfExtents.x();
+    else if (col.shape == ShapeType::Capsule)
+        halfUp = upCos * col.halfExtents.y() + col.halfExtents.x();
+    else if (col.shape == ShapeType::Cylinder)
+        halfUp = upCos * col.halfExtents.y() + sideways * col.halfExtents.x();
+    else
+        halfUp = colliderRadius(col, w.collisionAssets()) - col.offset.norm();
+    const bool fromTop = point.y() >= centre.y() + halfUp - kTopSlack;
     if (m.normal.y() < -kUpwardNormal * len && !fromTop) return reject("an upward push from beside the body", false);
     // Valid; a body that is not dynamic on the host (static, kinematic, frozen, held: the client cannot tell) is
     // ignored
@@ -186,6 +198,11 @@ void PhysicsWorld::queuePush(uint8_t peer, const PushImpulseMessage& m)
     d.pushQueue[PushKey(peer, c.index, b.index)] = q;
 }
 
+void PhysicsWorld::dropQueuedPushes()
+{
+    impl->pushQueue.clear();
+}
+
 void PhysicsWorld::Impl::applyPushes(double dt)
 {
     if (pushQueue.empty()) return;
@@ -193,8 +210,11 @@ void PhysicsWorld::Impl::applyPushes(double dt)
     for (const auto& [key, q] : pushQueue)
     {
         auto be = bodies.find(q.body.index);
+        // Both still in one space (CodeRabbit: a character moved to another space before physics pushed the body in the
+        // old one)
         if (!reg.alive(q.character) || !reg.alive(q.body) || be == bodies.end() || be->second.entity != q.body ||
-            be->second.effectiveType() != MotionType::Dynamic)
+            be->second.effectiveType() != MotionType::Dynamic ||
+            reg.read<Transform>(q.character).space() != reg.read<Transform>(q.body).space())
         {
             statistics.pushesIgnored++;
             continue;
@@ -237,6 +257,8 @@ void PhysicsWorld::Impl::applyPushes(double dt)
             // part)
             if (!q.fromTop && impulse.GetY() > 0) impulse.SetY(0);
         }
+        // Only a push that moves something counts (CodeRabbit: maxStrength 0 counted zero impulses as applied)
+        if (impulse.IsNearZero(0)) continue;
         s->system->GetBodyInterfaceNoLock().AddImpulse(id, impulse, point);
         statistics.pushesApplied++;
     }

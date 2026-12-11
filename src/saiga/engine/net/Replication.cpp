@@ -1738,6 +1738,19 @@ void Replication::onOwnerState(uint8_t from, const uint8_t* data, size_t size)
 void Replication::ownerPose(bool extrapolate)
 {
     Registry& reg = w.reg;
+    // S29b: a character whose owner left commands no velocity, also without an owner record (CodeRabbit: a teleport
+    // erased the record before the owner left, and observers' proxies kept pushing with the last moveVelocity)
+    {
+        const std::vector<uint8_t>& connected = w.connectedPeers();
+        reg.view<CharacterBody>().each(
+            [&](Entity e, CharacterBody& cb)
+            {
+                if (cb.moveVelocity == Vec3::Zero()) return;
+                const uint8_t owner = w.ownerOf(e);
+                if (owner != 0 && std::find(connected.begin(), connected.end(), owner) == connected.end())
+                    cb.moveVelocity = Vec3::Zero();
+            });
+    }
     for (auto it = ownerRecords.begin(); it != ownerRecords.end();)
     {
         const Entity e = reg.aliveAt(it->first);
@@ -2387,6 +2400,13 @@ void Replication::onOwnerCommand(uint8_t from, const OwnerCommandMessage& m)
         return;
     }
     const Entity e = entityOfNetId(m.netId);
+    // A teleport of a spawned root does not wait behind impulses that wait for a CharacterBody (CodeRabbit: a component
+    // removed again before it replicated blocked the teleport for 600 steps); those impulses are superseded and dropped
+    if (e.valid() && m.kind == OwnerCommandMessage::kTeleport)
+        pendingOwnerCommands.erase(
+            std::remove_if(pendingOwnerCommands.begin(), pendingOwnerCommands.end(), [&](const auto& q)
+                           { return q.second->netId == m.netId && q.second->kind == OwnerCommandMessage::kImpulse; }),
+            pendingOwnerCommands.end());
     // An earlier command of the entity still waits (its Spawn and this command arrived in one pass): this one waits
     // behind it, so the retry applies them in order (else the older pose and counter would overwrite the newer)
     bool earlierWaits = false;

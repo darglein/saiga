@@ -40,7 +40,9 @@ struct ProxyEntry
     Vec3 lastLin = Vec3::Zero(), lastAng = Vec3::Zero();
     uint8_t counter = 0;
     double radius   = 1;  // a bounding radius of the collider around the entity
-    bool visited    = false;
+    // The shape's centre of mass in the entity's frame (Jolt's reference point of the linear velocity; CodeRabbit)
+    Vec3 com     = Vec3::Zero();
+    bool visited = false;
 };
 
 // A push of a client's character on a host body (C14), validated by the handler, applied before the next update

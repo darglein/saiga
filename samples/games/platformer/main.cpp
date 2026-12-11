@@ -25,6 +25,8 @@
 #include "games/common/Environment.h"
 #include "games/platformer/PlatformerRender.h"
 
+#include <stdexcept>
+
 using namespace Saiga;
 using namespace Saiga::Engine;
 using namespace Saiga::Game;
@@ -77,6 +79,11 @@ int main(int argc, char** argv)
             // from the join policy): the doors of the cellar (S21), then the heroes
             World& start      = app.startWorld();
             const bool cellar = options.has("--cellar");
+            // The crate push is on the outdoor route (CodeRabbit: with --cellar the client's pilot took the cellar
+            // route and the pre-simulation showed no push)
+            if (cellar && options.has("--crates"))
+                throw std::runtime_error(
+                    "--crates and --cellar exclude each other (the crates are on the outdoor route)");
             spawnDoors(start);
             // S29b: the crates of the start island (with --coop the client's demo pilot pushes the first one)
             spawnCrates(start);

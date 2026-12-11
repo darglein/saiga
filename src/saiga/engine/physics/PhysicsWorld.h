@@ -108,6 +108,9 @@ class SAIGA_ENGINE_API PhysicsWorld
     // not a host-owned non-character body in its space, non-finite values, not a unit normal, a velocity or a point
     // beyond the bounds), then queued (the newest per peer, character and body); applied before the next update
     void queuePush(uint8_t peer, const PushImpulseMessage& m);
+    // The pushes received in a World::stepNetworkOnly pass are dropped (no physics consumes them; CodeRabbit: they were
+    // applied at a much later step, after the character had moved away)
+    void dropQueuedPushes();
     // S29a (C4): a client received an in-place Collider change of e (no structural record): its character is recreated
     void colliderChanged(Entity e);
     // World::setWorkerThreads (between steps): Jolt's job system follows the world's worker count (P5)

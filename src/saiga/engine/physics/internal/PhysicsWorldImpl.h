@@ -270,6 +270,7 @@ struct PhysicsWorld::Impl
 
     // ---- client proxies (Proxies.cpp, S29b C13)
     std::map<uint32_t, PhysicsDetail::ProxyEntry> proxies;  // by entity index
+    std::map<std::string, double> assetRadius;  // the bounding radius of a mesh asset at the origin (S29b, proxies)
     // Clients: create, remove and place the proxies around the own players and characters (in entity order)
     void updateProxies();
     bool createProxy(Entity e, SpaceId space, const Vec3& position, const Quat& rotation);

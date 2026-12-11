@@ -370,7 +370,10 @@ TEST(Proxy, ProxiesAreNotCentres)
 // physics radius got no proxy while the client's character stood on its near end (it fell through on the client)
 TEST(Proxy, RangeToTheBodysBounds)
 {
-    Pair p(netSetup(20));
+    // Without the floor plane: only the deck's proxy can hold the character up (CodeRabbit: the plane at y = 0 did too)
+    WorldSetup s = netSetup(20);
+    for (SpaceTemplate& t : s.config.spaceTemplates) t.floorPlane = false;
+    Pair p(s);
     const Entity deck = spawnBox(p.host(), Vec3(128, -0.5, 100), Vec3(30, 0.5, 2), MotionType::Kinematic);
     const Entity c    = clientCharacter(p.host(), Vec3(100, 0, 100));
     const Entity cd   = p.arrive(deck);
@@ -635,6 +638,49 @@ TEST(OwnerImpulse, WaitsForCharacterBody)
     p.peers.step(10);
     ASSERT_TRUE(p.client().has<CharacterBody>(cc));
     EXPECT_GT(pos(p.client(), cc).y(), 0.05);
+}
+
+// Regression (CodeRabbit): an impulse waiting for a CharacterBody that never came (removed before it replicated) held a
+// later teleport of the root back for 600 steps; the teleport applies at once and drops the impulse
+TEST(OwnerImpulse, DoesNotBlockATeleport)
+{
+    Pair p;
+    const Entity c = p.host().createIn(0);
+    p.host().get<Transform>(c).teleport(Vec3(100, 0, 100), Quat::Identity());
+    Player player;
+    player.peer = 1;
+    p.host().add<Player>(c, player);
+    p.host().add<PlayerInput>(c);
+    p.host().setOwner(c, 1);
+    const Entity cc = p.arrive(c);
+    p.peers.step(5);
+    OwnerCommandMessage m;
+    m.netId   = p.host().replication().netIdOf(c);
+    m.kind    = OwnerCommandMessage::kImpulse;
+    m.impulse = Vec3(0, 100, 0);
+    p.host().send(1, m);
+    p.peers.step(2);
+    p.host().ownerTeleport(c, Vec3(120, 0, 100), Quat::Identity());
+    p.peers.step(3);
+    EXPECT_EQ(p.client().replication().commandCounter(cc), 1);
+    EXPECT_NEAR(pos(p.client(), cc).x(), 120, 1e-9);
+}
+
+// Regression (CodeRabbit): a push with maxStrength 0 computed no impulse but was counted as applied
+TEST(Push, ZeroStrengthIsNotApplied)
+{
+    Pair p;
+    CharacterBody b;
+    b.maxStrength    = 0;
+    const Entity c   = clientCharacter(p.host(), Vec3(100, 0, 100), b);
+    const Entity box = spawnBox(p.host(), Vec3(102.5, 0.5, 100), Vec3(0.5, 0.5, 0.5), MotionType::Dynamic, 20);
+    p.arrive(c);
+    p.peers.step(30);
+    const uint64_t applied = p.host().physics().stats().pushesApplied;
+    sendPush(p, c, box, Vec3(-0.5, 0, 0), Vec3(-1, 0, 0), Vec3(1, 0, 0));
+    p.peers.step();
+    EXPECT_EQ(p.host().physics().stats().pushesApplied, applied);
+    EXPECT_EQ(p.host().read<RigidBody>(box).linearVelocity, Vec3::Zero());
 }
 
 // Regression (review): a client's CharacterBody::moveVelocity of 1e300 (finite as double, inf as float) reached Jolt's

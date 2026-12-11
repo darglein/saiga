@@ -1153,12 +1153,12 @@ the hero walking): 1.59 m in one world (Jolt's pushes), 1.59-1.70 m with a clien
    owner yet).
 10. **Platformer**: the crates are off the demo route; the crate route (route 2, `DemoWaypoint::walk`) takes the
     co-op client's demo pilot through the first crate at walking speed, then aside and over the level (a running hero
-    shoved the crate off the island); `--crates` skips the co-op demo's pre-simulation for the screenshot.
+    shoved the crate off the island); `--crates` pre-simulates the co-op demo for 100 steps, to the push, instead of the usual pre-simulation.
 11. `kProtocolVersion` 5 landed with `PushImpulse` (step 9), `OwnerCommand` 3 in step 10.
 
 **Screenshots** (headless): `--coop --demo`: the client's hero in the air between the first platforms, the host's
-runner beside it; `--coop --demo --crates --screenshot-frame 115` (CodeRabbit round 1: now pre-simulated to the push, frame 3): the client's hero walking behind the first crate,
-pushed ahead of the other two.
+runner beside it; `--coop --demo --crates --screenshot-frame 3` (pre-simulated to the push): the client's hero walking behind the first
+crate, pushed ahead of the other two.
 
 **Not verified**: MSVC (CI checks it); windowed runs.
 
@@ -1215,3 +1215,18 @@ bounding radius counted the offset twice) and only a top contact may lift (an ob
 part); proxy velocities are those of the collider's centre (an offset box turning about the entity had none);
 `ScenarioWorld` clamps the implicit default space too; `--crates` pre-simulates to the push (frame-rate independent
 screenshot). Tests: see `Push.Validated` (oblique lift), `OwnerImpulse.WaitsForCharacterBody`, `ImpulseBeyondTheLimit`.
+
+### CodeRabbit round 2 (S29b, #134)
+
+16 findings; 13 fixed: proxies skip spaces without a centre before computing bounds and cache a mesh asset's bound;
+proxy velocities at the shape's centre of mass (from Jolt's shape, also for meshes); a proxy moved to another space
+snaps (no carried command); a teleport is not held back by an impulse waiting for a `CharacterBody` (the impulse is
+dropped); characters of a departed owner command no velocity also without an owner record; the push's top contact uses
+the posed shape's extent along world up; queued pushes recheck the spaces and drop zero impulses (not counted); pushes
+of a `stepNetworkOnly` pass are dropped; `--cellar --crates` is refused; docs; `Proxy.RangeToTheBodysBounds` without
+the floor plane. Tests: `OwnerImpulse.DoesNotBlockATeleport`, `Push.ZeroStrengthIsNotApplied`.
+Not changed (replied on the PR): an impulse racing a replaced (not added) `CharacterBody` (a component revision in the
+command, out of proportion for a corner case: the impulse is overwritten once); a push validated against the owner state
+of a later step (accepted: a lost push in the first step of a contact, counted as rejected; the contact usually lasts
+longer); the proxy range by the bounding sphere (a conservative coarse test: a long thin body may get a proxy a bit
+early, never too late).
