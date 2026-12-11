@@ -64,7 +64,8 @@ src/
                         Renderer (VulkanRenderer): the base of VulkanForwardRenderer and RenderScene's frame (swap chain
                         or offscreen images in VulkanParameters::offscreenFormat, command buffers and submit, ImGui
                         frame, screenshots, selectSampleCount, the GPU sections).
-                        Resources: buffer/ (vertex, index, uniform, staging, indirect), texture/ (Texture2D, 2DArray,
+                        Resources: buffer/ (vertex, index, uniform, staging, indirect; ReadbackQueue, VulkanBase::
+                        readbacks(): reads of textures and buffers whose callbacks run once their frame completed), texture/ (Texture2D, 2DArray,
                         Cube, 3D with mipmaps and download; fromImage flips by default, fromData/upload/uploadRegion
                         take tightly packed texels unflipped; setSwizzle for the view's component mapping; Sampler;
                         RenderTarget for offscreen passes incl. MSAA and multiple color attachments)

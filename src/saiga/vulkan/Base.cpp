@@ -11,6 +11,7 @@
 #include "saiga/vulkan/Instance.h"
 #include "saiga/vulkan/Shader/GLSL.h"
 #include "saiga/vulkan/buffer/FrameUniformAllocator.h"
+#include "saiga/vulkan/buffer/ReadbackQueue.h"
 #include "saiga/vulkan/pipeline/DefaultDescriptors.h"
 
 #include "Debug.h"
@@ -159,6 +160,23 @@ DefaultDescriptors& VulkanBase::defaultDescriptors()
     return *defaultDescriptorObjects;
 }
 
+ReadbackQueue& VulkanBase::readbacks()
+{
+    std::scoped_lock lock(sharedObjectsMutex);
+    if (!readbackQueue) readbackQueue = std::make_unique<ReadbackQueue>(*this);
+    return *readbackQueue;
+}
+
+void VulkanBase::pollReadbacks()
+{
+    ReadbackQueue* queue = nullptr;
+    {
+        std::scoped_lock lock(sharedObjectsMutex);
+        queue = readbackQueue.get();
+    }
+    if (queue) queue->poll();
+}
+
 FrameUniformAllocator& VulkanBase::frameUniforms()
 {
     std::scoped_lock lock(sharedObjectsMutex);
@@ -178,6 +196,7 @@ void VulkanBase::destroyDeviceObjects()
         std::scoped_lock lock(sharedObjectsMutex);
         defaultDescriptorObjects.reset();
         frameUniformAllocator.reset();
+        readbackQueue.reset();
     }
     flushDeferredDeletes();
 
