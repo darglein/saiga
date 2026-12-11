@@ -40,6 +40,7 @@ enum class EngineComponent : uint8_t
     Collider,           // S28a
     RigidBody,          // S28a
     WheeledVehicle,     // S28b
+    CharacterBody,      // S29a
     Count
 };
 
