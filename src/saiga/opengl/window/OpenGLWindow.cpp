@@ -26,7 +26,7 @@
 namespace Saiga
 {
 OpenGLWindow::OpenGLWindow(WindowParameters _windowParameters, OpenGLParameters openglParameters)
-    : WindowBase(_windowParameters), openglParameters(openglParameters), window_title(_windowParameters.name)
+    : WindowBase(_windowParameters), openglParameters(openglParameters)
 {
     initSaigaGL(openglParameters);
 }

@@ -14,7 +14,10 @@
 #include <iostream>
 namespace Saiga
 {
-WindowBase::WindowBase(WindowParameters _windowParameters) : mainLoop(*this), windowParameters(_windowParameters) {}
+WindowBase::WindowBase(WindowParameters _windowParameters)
+    : mainLoop(*this), windowParameters(_windowParameters), window_title(_windowParameters.name)
+{
+}
 
 WindowBase::~WindowBase() {}
 

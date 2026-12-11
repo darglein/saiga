@@ -140,7 +140,11 @@ src/
                         setHeadlessDeviceReuse: the tests' pool of headless devices)
                         window/StandaloneWindow: the base of Vulkan apps (VulkanExampleBase); the window backend is
                         chosen at runtime as in opengl/: GLFWWindow or HeadlessWindow (offscreen images, ImGui through
-                        ImGuiHeadlessRenderer; core/imgui/imgui_headless_platform.h is shared with OpenGL)
+                        ImGuiHeadlessRenderer; core/imgui/imgui_headless_platform.h is shared with OpenGL).
+                        The window operations (title, icon, attention, bringToFront, maximize, content scale, isShown,
+                        setSize) are WindowBase's, so OpenGL and Vulkan windows offer the same; the GLFW windows of both
+                        share core/glfw/glfw_window_util.h (GLFWWindowUtil: creation in the parameters' mode, the
+                        glfw_EventHandler callbacks incl. resize, drops, close and content scale, icons, cursors)
     engine/             saiga_engine (namespace Saiga::Engine, needs the vulkan module): the game engine of
                         docs/engine_design.md; core/: EngineVersion, JobPool (parallelFor, the caller
                         participates), Rng (PCG32), Hash (FNV-1a 64), LogRing and SAIGA_LOG (Log.h), Profiler, StreamingPool (S20:
