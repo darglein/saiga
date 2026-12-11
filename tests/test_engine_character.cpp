@@ -850,3 +850,47 @@ TEST(CharacterDeterminism, ThreadCountIndependent)
 {
     EXPECT_EQ(crowdHash(1), crowdHash(3));
 }
+
+// C12: a template with floorPlane false has no collision plane: a character falls below 0 (its terrainHeight stays 0)
+TEST(CharacterBody, FloorPlaneOff)
+{
+    WorldSetup s                          = characterSetup(2);
+    s.config.spaceTemplates[1].floorPlane = false;
+    World w(s);
+    const Entity on  = spawnCharacter(w, Vec3(100, 1, 100));
+    const Entity off = spawnCharacter(w, Vec3(100, 1, 100), CharacterBody{}, testCapsule(), 1);
+    w.step(60);
+    EXPECT_NEAR(pos(w, on).y(), 0, 0.03);
+    EXPECT_LT(pos(w, off).y(), -2);
+    EXPECT_EQ(body(w, off).ground, GroundState::InAir);
+    EXPECT_EQ(w.terrainHeight(1, 100, 100), 0);
+    RayHit hit;
+    EXPECT_FALSE(w.physics().raycast(1, Vec3(50, 1, 50), Vec3(50, -1, 50), hit));
+    // Host and clients agree through the collision hash
+    WorldSetup plain = characterSetup(2);
+    World other(plain);
+    EXPECT_NE(collisionHash(w), collisionHash(other));
+}
+
+// C15 (host half): ownerImpulse on a host-owned character: the vertical part lifts it, the horizontal part moves it
+// sideways over several steps through externalVelocity
+TEST(CharacterBody, OwnerImpulseHostCharacter)
+{
+    World w(characterSetup());
+    const Entity e = spawnCharacter(w, Vec3(100, 0, 100));
+    w.step(10);
+    w.ownerImpulse(e, Vec3(70 * 3, 70 * 4, 0));  // 70 kg: 3 m/s sideways, 4 m/s up
+    EXPECT_NEAR(body(w, e).velocity.y(), 4, 1e-9);
+    EXPECT_NEAR(body(w, e).externalVelocity.x(), 3, 1e-9);
+    double apex = 0;
+    for (int i = 0; i < 20; ++i)
+    {
+        w.step();
+        apex = std::max(apex, pos(w, e).y());
+    }
+    EXPECT_GT(apex, 0.6);
+    w.step(100);
+    EXPECT_GT(pos(w, e).x(), 100.5);
+    EXPECT_NEAR(pos(w, e).y(), 0, 0.03);
+    EXPECT_EQ(body(w, e).ground, GroundState::OnGround);
+}

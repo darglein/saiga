@@ -84,8 +84,8 @@ PhysicsWorld::Impl::SpaceSystem& PhysicsWorld::Impl::ensureSpace(SpaceId s)
     SpaceSystem& sys = *spaces[s];
     statistics.spaces++;
     // Terrain-less spaces (flat and enclosed): the floor plane at y = 0 over the space (P12), so the collision floor
-    // equals terrainHeight everywhere
-    if (!w.spaceHasTerrain(s))
+    // equals terrainHeight everywhere; S29a (C12): not with SpaceTemplate::floorPlane false
+    if (!w.spaceHasTerrain(s) && w.spaceTemplate(s).floorPlane)
     {
         const double half = 0.5 * w.spaceTemplate(s).sizeMeters();
         JPH::RefConst<JPH::Shape> plane =

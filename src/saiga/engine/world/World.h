@@ -1002,8 +1002,10 @@ class SAIGA_ENGINE_API World
         exclusiveOnly("physicsForUpdate");
         return *physicsPtr;
     }
-    // Host (P18): an impulse on a root's body: for a host-owned root physics().addImpulse; a client-owned root is
-    // refused (asserts, a log line in release) until S29, where owners simulate their bodies
+    // Host (P18): an impulse on a root's body: for a host-owned root physics().addImpulse; S29a: a host-owned
+    // character (CharacterBody) gets J / mass at once, the vertical part in CharacterBody::velocity, the horizontal
+    // part in its decaying externalVelocity. A client-owned root is refused (asserts, a log line in release) until S29b
+    // (characters through OwnerCommand kImpulse)
     void ownerImpulse(Entity e, const Vec3& impulse);
     // Engine-internal: the resource check of the validation mode for World services outside World (the physics
     // queries)
