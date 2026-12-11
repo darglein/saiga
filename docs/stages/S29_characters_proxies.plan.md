@@ -1,6 +1,6 @@
 # S29: Characters and proxies
 
-Status: plan, written 2026-12-11 on branch `stage-s29`, based on `master` at 5f2f28607 (S28a and S28b merged; Jolt
+Status: S29a implemented (Results (S29a)); S29b planned. Plan written 2026-12-11 on branch `stage-s29`, based on `master` at 5f2f28607 (S28a and S28b merged; Jolt
 v5.7.0 plus the height-field fixes, commit 46d7ecd3ae, double precision). Reviewed in two rounds (findings applied); open questions for the user at the end.
 
 Sections follow the S28 plan (`docs/stages/S28_physics_core.plan.md`), the template of S05 extended by "Current
@@ -942,7 +942,88 @@ Questions 1-6, 8 and 9: the recommendations are accepted. Question 7: co-op hero
 
 ## Results (S29a)
 
-To be filled when S29a is implemented.
+S29a (plan steps 1-7) is implemented on `stage-s29`. Measurements on the 24-thread desktop (Intel Core Ultra 9 275HX;
+GCC RelWithDebInfo with asserts for the tests, the CI recipe with `SAIGA_WARNINGS_AS_ERRORS`; the games and a second
+build from Clang 19 with samples; the benchmarks from a release build without asserts, `build-bench`).
+
+**Commits**: the component and the schema (step 1); the characters in the physics world and the mover in one commit
+(steps 2 and 3 share `CharacterBodies.cpp`); floor plane and `ownerImpulse` (step 4); scenarios and benchmarks (step
+5); the platformer (step 6); docs (step 7).
+
+**Tests** (alone, wall clock incl. process start, best of three): `test_engine_character` 0.09 s (29 tests),
+`test_engine_character_scenarios` 0.43 s (10 scenarios x 6 variants), `test_engine_host_step_benchmark` 0.13 s (quick
+form). Before / after S29a (the base `5f2f28607` built with the same recipe): `test_engine_physics` 0.32 / 0.32 s,
+`test_engine_physics_scenarios` 0.44 / 0.44 s, `test_engine_physics_terrain` 0.38 / 0.38 s,
+`test_engine_physics_content` 0.28 / 0.28 s, `test_engine_physics_benchmark` 0.20 / 0.32 s (+ `CharacterStep`),
+`test_engine_streaming` 1.68 / 1.69 s, `test_engine_streaming_scenarios` 0.74 / 0.75 s, `test_engine_world_net` 1.09 /
+1.09 s, `test_engine_replication` 0.09 / 0.10 s, `test_engine_net` 0.04 / 0.04 s, `test_engine_app` 10.97 / 11.00 s
+(above its 8.5 s budget on this machine already at the base: not changed by S29a). Full `ctest --parallel 4` (GCC):
+128 of 128 pass. Game scenarios (Clang build): `game_platformer` 66 passed (11 scenarios x 6 variants),
+`game_racing` 24, `game_flight` 39.
+
+**Benchmarks**: `host_step` full (release): 3300 measured steps paced at 60 Hz, step median 2.05 ms, p95 2.40 ms, max
+3.51 ms (§17.10's 4 ms: within, reported), **0 streaming stalls**, 28 characters, 30 bodies, 366 resident chunks, 4
+islands; parts (median / p95): `physics/characters` 0.88 / 1.12 ms (about 31 us per character on 1 m terrain: more
+than the plan's "well below 1 ms" estimate at p95), `physics/update` 0.09 / 0.14 ms, `physics/sync` 0.02 ms,
+`streaming` 0.89 / 1.00 ms, `simulation` 0.006 / 0.11 ms. `mover_holds` 0 (the plan expected holds of island 3's
+characters at 30 m/s; the collider deliveries kept up). `CharacterStep` (release, 4 threads, 2 m height field, 100
+boxes; mover median per step): 10 walking 0.035 ms (3.5 us each), idle 0.027 ms; 100 walking 0.68 ms (6.8 us), idle
+0.53 ms (5.2 us); 1000 walking 37.9 ms (37.9 us), idle 29.1 ms: the O(n^2) of `CharacterVsCharacterCollisionSimple`
+dominates at 1000 (the follow-up, a per-character list from the spatial grid, is not part of S29). The net benchmark
+(quick form) is unchanged (no characters in it); a moving character adds its `CharacterBody` (about 190 bytes raw) to
+the owner state per step (not measured separately). The ECS benchmark was not re-run in full (the new system returns at
+once without characters).
+
+**Platformer (re-recorded)**: the demo runner's goal 7.25 s (unchanged; the runner needed no retuning), the cellar
+entry 33 / stay 270 steps (solo) and entry 67 / stay 270 (HostClientDelay): `kSoloCellarSteps` 108 and
+`kCoopCellarSteps` 142 unchanged. `heroes_push_each_other`: 1.75 m in the single-world variants, 6.6 m in the network
+variants (the host's forced body of the client's hero shoves the idle hero). Screenshots (headless): `--demo` the hero
+running on the thin platform ("speed 6.2 m/s, on the ground"), `--demo --cellar` the hero jumping between the cellar's
+platforms, `--coop --demo` both heroes on the same platform: on the client they overlap (no proxies before S29b; on the
+host they block and push).
+
+**Deviations from the plan:**
+
+1. **C5b's write-back is split by the contact's kind** instead of the full projection `v -= min(0, v . n) n`: a
+   walkable floor stops the fall (`v.y >= contact v.y`), a surface facing down stops the rise, and walls, steep slopes
+   and ceilings remove the horizontal speed into them (relative to the contact's velocity; also from
+   `externalVelocity`). With the full projection the horizontal intent into the 60-degree ramp became rising speed that
+   the next update started with, and the character climbed the ramp (`StairsAndSlopes`).
+2. **Supporting plane**: the bottom is Jolt's local bounds plus the shape's centre of mass (Jolt's local bounds are
+   relative to the centre of mass; without it every capsule was `NotSupported`).
+3. **Terrain raised under a character** (`TerrainRaisedUnderCharacter`): after a terrain change of its space a
+   character whose feet are below the new surface is lifted onto it before its next update (a 1.5 m raise left the
+   capsule inside the height field and it fell out below by 6.7 m). The test's second part (a dropped and rebuilt
+   collider chunk) is not tested; holds cover it (C9).
+4. **`Collider::layer` `Character` without `CharacterBody`** counts as `Auto` (a static body stays `NonMoving`) instead
+   of always `Moving`.
+5. **Character IDs** by entity index (`CharacterID(index + 1)`, deterministic) instead of Jolt's global counter.
+6. **`IntentToVelocity`**: the apex is compared with the discrete `v^2 / 2g - v dt / 2` within 2 % (the semi-implicit
+   step lies 3 % below `v^2 / 2g`).
+7. **`PushesDynamicBox`**: Jolt applies the clamped impulse per contact solve, several times per update: the bound is
+   `4 maxStrength dt` per step (measured 3.1x); with `maxStrength` 0 the box does not move (the inner body never
+   penetrates).
+8. **`BoxHitsCharacter`** drops a 50 kg box onto the character's head: a light thrown box is stopped by the character's
+   own impulses, and the character is pushed ahead of a fast one (Jolt's moving-contact rule), so neither touched the
+   inner body.
+9. **`IdleWritesNothing`** checks the changed list and the `CharacterBody` values (`Registry::blockMarked` is private).
+   The kinematic mover now iterates a const `Transform` and takes the writable one only when it writes (a writable
+   view marks every block it visits).
+10. **Scenario checks read the owner's world**: the host's copy of a client-owned pose is extrapolated up to 6 steps
+    (§13.4), so a falling client character dipped below the terrain there. `character_crosses_chunk_border` measured
+    no snag (the slowest velocity over the border 5.0 m/s, highest y 8.8 mm); its tolerance is 4.5 m/s and 2 cm.
+11. **`PhysicsStats`** gains only `characters` and `characterHolds` (S29b adds the proxy and push counters); a held
+    character keeps an unconsumed `jumpSpeed`; `ownerImpulse` on a host character writes `CharacterBody` at once.
+12. **Platformer**: the new scenario `coop_runners_reach_the_goal` (Risk 7: `--coop --demo` runs the host's runner and
+    the client's pilot hero on the route at once; both reach the goal, the runner never falls, in every variant);
+    `climbs_the_stairs` walks (2.5 m/s) onto the landing; `heroes_push_each_other` walks 3.3 s. `CharacterParameters`
+    moved to its own `CharacterParameters.h` (with `CharacterInput` and the animation's `CharacterState`); the demo's
+    stairs rise along +x right of the start (x 1.5-3.1, z -4.5..-2.5), the ramp (`LevelRamp`, drawn as a wedge, a
+    convex hull part) at x 1.5-4.5, z -1..0.6.
+
+**Not verified**: MSVC (no Windows machine; CI checks it); the windowed games (headless screenshots only); the
+`ColliderChangeReachesClient` path of C4 is implemented (the client's `Collider` change recreates its character) but
+its test is S29b's.
 
 ## Results (S29b)
 
