@@ -21,6 +21,10 @@ namespace Engine
 {
 // The ground state of a character (Jolt's CharacterBase::EGroundState): standing on walkable ground, on ground steeper
 // than maxSlope, touching something that does not support it, in the air. Count: visit's EnumNames convention
+// The largest velocity a character may carry or command (m/s; Jolt's default maximum linear velocity): the mover clamps
+// its commanded velocity to it, ownerImpulse refuses results beyond it
+constexpr double kMaxCharacterSpeed = 500;
+
 enum class GroundState : uint8_t
 {
     OnGround,

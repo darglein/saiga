@@ -734,6 +734,98 @@ TEST(CharacterBody, MovesBetweenSpaces)
     EXPECT_EQ(hit.entity, e);
 }
 
+// Regression (CodeRabbit): a space transfer recreated the character before its settings were checked, so a zero mass
+// reached Jolt; it waits in the old space and transfers in the step the settings are valid again
+TEST(CharacterBody, TransferWaitsForValidSettings)
+{
+    World w(characterSetup(2));
+    const Entity e = spawnCharacter(w, Vec3(100, 0, 100));
+    w.step(5);
+    w.get<CharacterBody>(e).mass = 0;
+    w.moveToSpace(e, 1, Vec3(20, 2, 20), Quat::Identity());
+    w.step(3);
+    EXPECT_FALSE(w.physics().spaceCreated(1));
+    w.get<CharacterBody>(e).mass = 70;
+    w.step();
+    EXPECT_TRUE(w.physics().spaceCreated(1));
+    EXPECT_TRUE(w.physics().hasCharacter(e));
+}
+
+// Regression (CodeRabbit): a NaN written into the Transform was kept as the last written pose (the holds then checked
+// no chunks and the Transform stayed NaN); the last accepted pose is restored
+TEST(CharacterBody, NonFinitePositionRestored)
+{
+    World w(characterSetup());
+    const Entity e = spawnCharacter(w, Vec3(100, 0, 100));
+    w.step(10);
+    const Vec3 p = pos(w, e);
+    w.get<Transform>(e).setPosition(Vec3(std::nan(""), 0, 100));
+    w.step(2);
+    EXPECT_TRUE(pos(w, e).allFinite());
+    EXPECT_NEAR((pos(w, e) - p).norm(), 0, 1e-6);
+}
+
+// Regression (CodeRabbit): Jolt keeps the cached ground velocity when the ground body is gone, so an idle character was
+// carried one more step by a destroyed moving platform
+TEST(CharacterBody, RemovedPlatformCarriesNothing)
+{
+    World w(characterSetup());
+    const Entity platform = staticBox(w, Vec3(100, 0.5, 100), Vec3(2, 0.5, 2), MotionType::Kinematic);
+    const Entity e        = spawnCharacter(w, Vec3(100, 1.0, 100));
+    w.step(10);
+    for (int i = 1; i <= 30; ++i)
+    {
+        w.get<Transform>(platform).setPosition(Vec3(100 + i * 5 * kDt, 0.5, 100));
+        w.step();
+    }
+    ASSERT_NEAR(body(w, e).groundVelocity.x(), 5, 0.05);
+    const double x = pos(w, e).x();
+    w.destroy(platform);
+    w.step();
+    EXPECT_NEAR(pos(w, e).x(), x, 1e-6);
+}
+
+// Regression (CodeRabbit): a finite desired velocity of 1e24 gave an endpoint whose chunk index overflowed; the
+// commanded velocity is clamped to kMaxCharacterSpeed
+TEST(CharacterBody, HugeIntentClamped)
+{
+    World w(characterSetup());
+    const Entity e = spawnCharacter(w, Vec3(100, 0, 100));
+    w.step(5);
+    walk(w, e, Vec3(1e24, 0, 0));
+    const Vec3 p = pos(w, e);
+    w.step();
+    EXPECT_TRUE(pos(w, e).allFinite());
+    EXPECT_LE((pos(w, e) - p).norm(), kMaxCharacterSpeed * kDt + 1e-6);
+}
+
+// Regression (CodeRabbit): ownerImpulse stored an infinite velocity (DBL_MAX / 0.5 kg) and the mover refused the
+// character from then on; an impulse whose result exceeds kMaxCharacterSpeed changes nothing
+TEST(CharacterBody, OwnerImpulseRefusesOverflow)
+{
+    World w(characterSetup());
+    CharacterBody b;
+    b.mass         = 0.5;
+    const Entity e = spawnCharacter(w, Vec3(100, 0, 100), b);
+    w.step(5);
+    const CharacterBody before = body(w, e);
+    w.ownerImpulse(e, Vec3(0, std::numeric_limits<double>::max(), 0));
+    EXPECT_EQ(body(w, e).velocity, before.velocity);
+    EXPECT_EQ(body(w, e).externalVelocity, before.externalVelocity);
+    w.step();
+    EXPECT_TRUE(w.physics().hasCharacter(e));
+}
+
+// Regression (CodeRabbit): a client reported no active characters (the inner bodies were counted on the host only)
+TEST(CharacterBody, ClientCountsActiveCharacters)
+{
+    Pair p;
+    const Entity e = clientCharacter(p.host(), Vec3(100, 0, 100));
+    ASSERT_TRUE(p.peers.stepUntil([&]() { return p.onClient(e).valid(); }));
+    p.peers.step(3);
+    EXPECT_EQ(p.client().physics().stats().active, 1u);
+}
+
 // C6: two NPCs walking into each other stop (or push) and stay apart; with collideWithCharacters false they pass
 TEST(CharacterBody, CharacterVsCharacter)
 {

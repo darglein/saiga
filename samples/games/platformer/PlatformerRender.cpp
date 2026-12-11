@@ -135,8 +135,10 @@ void PlatformerRender::beforeRender(double alpha)
     Vec3 focusPosition    = Vec3::Zero();
     bool hasFocus         = false;
     parts.begin();
-    w.view<const CharacterMotion>().each(
-        [&](Entity ent, const CharacterMotion&)
+    // Only heroes with their character (CodeRabbit: a CharacterMotion added without CharacterBody created a cache entry
+    // whose reader asserted)
+    w.view<const CharacterMotion, const CharacterBody>().each(
+        [&](Entity ent, const CharacterMotion&, const CharacterBody&)
         {
             auto* c = caches.entry(ent);
             Engine::WorldPose p;

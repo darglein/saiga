@@ -238,7 +238,12 @@ void PhysicsWorld::setVelocity(Entity e, const Vec3& v)
 Vec3 PhysicsWorld::velocity(Entity e) const
 {
     // S29a (C5): a character's velocity counts its external part once
-    if (const CharacterBody* c = impl->w.tryRead<CharacterBody>(e)) return c->velocity + c->externalVelocity;
+    // Presence first: a declared system that only reads RigidBody may query plain bodies (CodeRabbit)
+    if (impl->w.has<CharacterBody>(e))
+    {
+        const CharacterBody* c = impl->w.tryRead<CharacterBody>(e);
+        return c->velocity + c->externalVelocity;
+    }
     const RigidBody* rb = impl->w.tryRead<RigidBody>(e);
     return rb ? rb->linearVelocity : Vec3::Zero();
 }
@@ -251,7 +256,12 @@ bool PhysicsWorld::hasCharacter(Entity e) const
 
 void PhysicsWorld::colliderChanged(Entity e)
 {
-    if (hasCharacter(e)) impl->markForCreation(e);
+    // By the current components and ownership, not by whether the last creation succeeded (CodeRabbit: a valid Collider
+    // that replaced a rejected one was dropped, so the character never came back)
+    const World& w = impl->w;
+    if (hasCharacter(e) || (w.registry().alive(e) && w.has<CharacterBody>(e) && w.has<Collider>(e) &&
+                            w.has<RigidBody>(e) && w.ownerOf(w.rootOf(e)) == w.localPeer()))
+        impl->markForCreation(e);
 }
 
 Entity PhysicsWorld::Impl::entityAt(uint32_t index) const

@@ -340,22 +340,41 @@ void PhysicsWorld::Impl::stepCharacters(double dt)
     std::vector<Entity> table;
     table.reserve(characters.size());
     for (const auto& [index, entry] : characters) table.push_back(entry.entity);
+    // Before any character moves (CodeRabbit: what a character's own turn applied reached the characters after it in
+    // this step but not those before it): space transfers, the pass-through flags and the zero Jolt velocity of frozen
+    // and invalid characters, which other characters read as the contact's velocity
+    for (Entity e : table)
+    {
+        auto it = characters.find(e.index);
+        if (it == characters.end() || it->second.entity != e || !reg.alive(e)) continue;
+        const CharacterBody& cb = reg.read<CharacterBody>(e);
+        std::string error;
+        const bool valid = validCharacterBody(cb, error);
+        // C4: another space's system (velocity from the component), frozen characters too (S28 bodies do the same);
+        // only with valid settings (CodeRabbit: a zero mass reached Jolt through the transfer): else it waits in the
+        // old space and transfers in the step its settings are valid again
+        if (reg.read<Transform>(e).space() != it->second.space && valid)
+        {
+            removeCharacter(e.index);
+            createCharacter(e);
+            it = characters.find(e.index);
+            if (it == characters.end()) continue;
+        }
+        if (cb.collideWithCharacters != it->second.collideWithCharacters)
+        {
+            it->second.collideWithCharacters = cb.collideWithCharacters;
+            if (SpaceSystem* sp = space(it->second.space)) sp->characterListDirty = true;
+        }
+        if (!(reg.flags(e) & Registry::kSimulated) || !valid)
+            it->second.character->SetLinearVelocity(JPH::Vec3::sZero());
+    }
+    for (auto& s : spaces)
+        if (s && s->characterListDirty) rebuildCharacterList(*s);
     for (Entity e : table)
     {
         auto it0 = characters.find(e.index);
         if (it0 == characters.end() || it0->second.entity != e || !reg.alive(e)) continue;
-        const bool moved = (reg.flags(e) & Registry::kSimulated) != 0;
-        if (!moved)
-        {
-            it0->second.character->SetLinearVelocity(JPH::Vec3::sZero());
-            // C4: a frozen character moved to another space leaves the old one at once (S28 bodies do the same)
-            if (reg.read<Transform>(e).space() != it0->second.space)
-            {
-                removeCharacter(e.index);
-                createCharacter(e);
-            }
-            continue;
-        }
+        if (!(reg.flags(e) & Registry::kSimulated)) continue;
         CharacterIntent noIntent;
         CharacterIntent* intentPtr = reg.tryGet<CharacterIntent>(e);
         CharacterIntent& intent    = intentPtr ? *intentPtr : noIntent;
@@ -365,15 +384,8 @@ void PhysicsWorld::Impl::stepCharacters(double dt)
         {
             auto it = characters.find(e.index);
             if (it == characters.end() || it->second.entity != e) return;
-            // C4: another space's system (velocity from the component)
-            if (t.space() != it->second.space)
-            {
-                removeCharacter(e.index);
-                createCharacter(e);
-                it = characters.find(e.index);
-                if (it == characters.end()) return;
-                if (SpaceSystem* s = space(it->second.space)) rebuildCharacterList(*s);
-            }
+            // A transfer waiting for valid settings (above)
+            if (t.space() != it->second.space) return;
             CharacterEntry& c        = it->second;
             JPH::CharacterVirtual& v = *c.character;
             SpaceSystem& sp          = *space(c.space);
@@ -401,11 +413,6 @@ void PhysicsWorld::Impl::stepCharacters(double dt)
                 v.SetMaxSlopeAngle(float(body.maxSlope));
                 c.maxSlope = body.maxSlope;
             }
-            if (body.collideWithCharacters != c.collideWithCharacters)
-            {
-                c.collideWithCharacters = body.collideWithCharacters;
-                rebuildCharacterList(sp);
-            }
             const MoverLayers layers(c.collideWithCharacters);
             // C10: a game move (a position that differs from the last written one) and the game's rotation
             if (!sameBits(t.position(), c.lastPos))
@@ -414,10 +421,15 @@ void PhysicsWorld::Impl::stepCharacters(double dt)
                 {
                     v.SetPosition(toR(t.position()));
                     c.refresh = true;
+                    c.lastPos = t.position();
                 }
                 else
+                {
+                    // The last accepted pose stays, and the Transform gets it back (CodeRabbit: the NaN was kept as the
+                    // last written pose, so the holds checked no chunks and the Transform stayed NaN)
                     logOnce(e, "a non-finite position (the move is ignored)");
-                c.lastPos = t.position();
+                    reg.get<Transform>(e).setPosition(c.lastPos);
+                }
             }
             if (!sameBits(t.rotation(), c.lastRot))
             {
@@ -428,7 +440,11 @@ void PhysicsWorld::Impl::stepCharacters(double dt)
             {
                 c.terrainCheck  = false;
                 const Vec3 feet = fromR(v.GetPosition());
-                if (w.spaceHasTerrain(c.space))
+                // Only where the edits were (CodeRabbit: a character teleported after an edit was lifted at its new,
+                // unedited position)
+                const bool edited = feet.x() + c.radius >= c.editMin.x() && feet.x() - c.radius <= c.editMax.x() &&
+                                    feet.z() + c.radius >= c.editMin.y() && feet.z() - c.radius <= c.editMax.y();
+                if (edited && w.spaceHasTerrain(c.space))
                 {
                     const double h = w.terrainHeight(c.space, feet.x(), feet.z());
                     if (feet.y() < h)
@@ -443,6 +459,11 @@ void PhysicsWorld::Impl::stepCharacters(double dt)
                 v.RefreshContacts(broadPhase, layers, bodies, shapes, tempAllocator());
                 c.refresh = false;
             }
+            // A ground body that was removed: the contacts are refreshed first (CodeRabbit: Jolt keeps the cached
+            // ground velocity, so an idle character was carried a step by a destroyed platform)
+            const JPH::BodyID groundBody = v.GetGroundBodyID();
+            if (!groundBody.IsInvalid() && !sp.system->GetBodyInterfaceNoLock().IsAdded(groundBody))
+                v.RefreshContacts(broadPhase, layers, bodies, shapes, tempAllocator());
             // C5: the velocity from the component's vertical speed, the ground and the intent
             v.UpdateGroundVelocity();
             const Vec3 g        = gravity * body.gravityFactor;
@@ -462,10 +483,14 @@ void PhysicsWorld::Impl::stepCharacters(double dt)
             // that had been knocked back slid down slopes and wrote its CharacterBody every step for minutes)
             if (external.squaredNorm() < kExternalRest * kExternalRest) external = Vec3::Zero();
             vel += g * dt + Vec3(desired.x(), 0, desired.z()) + external;
+            // At most kMaxCharacterSpeed (CodeRabbit: a finite desired velocity of 1e24 gave an endpoint whose chunk
+            // index overflowed)
+            const double speed = vel.norm();
+            if (speed > kMaxCharacterSpeed) vel *= kMaxCharacterSpeed / speed;
             // C9: held where the colliders under the character (now and after the step) are missing
-            bool held        = false;
-            const Vec3& from = t.position();
-            const Vec3 to    = from + vel * dt;
+            bool held       = false;
+            const Vec3 from = fromR(v.GetPosition());
+            const Vec3 to   = from + vel * dt;
             for (const Vec3* q : {&from, &to})
             {
                 chunksAround(c.space, q->x(), q->z(), c.radius, scratchChunks);

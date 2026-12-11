@@ -752,13 +752,17 @@ cmake --build build --parallel -- -k 0
 ./build/tests/test_engine_character --gtest_print_time=1        # and the other new binaries
 # schema (same commit as the CharacterBody registration):
 SAIGA_UPDATE_GOLDEN=1 ./build/tests/test_engine_save --gtest_filter='SaveFormat.EngineSchemaIsCommitted'
-# Clang with samples and SAIGA_CONTENT_UBSAN=ON (the games compile)
-# games (local, headless):
-./build/samples/games/game_platformer --scenarios
-SAIGA_SCREENSHOT=/tmp/platformer.png ./build/samples/games/game_platformer --demo --headless
-SAIGA_SCREENSHOT=/tmp/cellar.png ./build/samples/games/game_platformer --demo --cellar --headless
-SAIGA_SCREENSHOT=/tmp/platformer_coop.png ./build/samples/games/game_platformer --coop --demo --headless
-./build/samples/games/game_racing --scenarios; ./build/samples/games/game_flight --scenarios   # unchanged games
+# Clang with samples and SAIGA_CONTENT_UBSAN=ON (the games compile; the CI recipe above builds no samples)
+CC=clang-19 CXX=clang++-19 cmake -S . -B build-clang -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  -DSAIGA_BUILD_SAMPLES=ON -DSAIGA_ARCHNATIVE=OFF -DSAIGA_WRITE_PROJECT_DIR_TO_HEADER=ON -DSAIGA_WARNINGS_AS_ERRORS=ON \
+  -DSAIGA_CONTENT_UBSAN=ON
+cmake --build build-clang --parallel -- -k 0
+# games (local, headless), from the samples build:
+./build-clang/samples/games/game_platformer --scenarios
+SAIGA_SCREENSHOT=/tmp/platformer.png ./build-clang/samples/games/game_platformer --demo --headless
+SAIGA_SCREENSHOT=/tmp/cellar.png ./build-clang/samples/games/game_platformer --demo --cellar --headless
+SAIGA_SCREENSHOT=/tmp/platformer_coop.png ./build-clang/samples/games/game_platformer --coop --demo --headless
+./build-clang/samples/games/game_racing --scenarios; ./build-clang/samples/games/game_flight --scenarios   # unchanged games
 # benchmarks: the AGENTS.md bench recipe with -DSAIGA_BUILD_TESTS=ON, then
 SAIGA_HOST_STEP_BENCHMARK=full ./build-bench/tests/test_engine_host_step_benchmark
 SAIGA_PHYSICS_BENCHMARK=full ./build-bench/tests/test_engine_physics_benchmark
@@ -1050,6 +1054,20 @@ its test is S29b's.
 - A terrain edit lifted every character of the space whose feet were below the surface: only characters over the
   edited samples are checked (`TerrainLiftOnlyUnderTheEdit`).
 - The mover's contact listener is set only around the update.
+
+### CodeRabbit round 1 (S29a, #133)
+
+20 findings, all fixed: the mover applies space transfers (only with valid settings), the pass-through flags and the
+zero Jolt velocity of frozen or invalid characters before any character moves; a non-finite position is refused and
+the Transform restored; a removed ground body refreshes the contacts before the velocity is chosen; the commanded
+velocity is clamped to `kMaxCharacterSpeed` (500 m/s) and `chunksAround` clamps before the integer conversion; the
+terrain lift applies only over the edited area at the mover's position; `ownerImpulse` refuses results beyond 500 m/s
+and checks presence before the declared access (as `PhysicsWorld::velocity` does); a valid `Collider` after a rejected
+one recreates the character; clients count their active characters; the platformer adds the character components of
+an old save's hero in its first tick (`onLoad` may not change saved components) and renders only heroes with a
+`CharacterBody`; the Engine tab's physics line is two lines; docs (the held jump, S29a's client pass-through, the
+samples build in Verification). Tests: `TransferWaitsForValidSettings`, `NonFinitePositionRestored`,
+`RemovedPlatformCarriesNothing`, `HugeIntentClamped`, `OwnerImpulseRefusesOverflow`, `ClientCountsActiveCharacters`.
 
 ## Results (S29b)
 

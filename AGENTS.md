@@ -706,7 +706,7 @@ vehicle constraint (`Collider` + `RigidBody` + the engine's `WheeledVehicle` fro
 `VehicleParameters` v2; the track is the setup static `racing/track` built from `Track::surfaceMesh`, the mesh it
 draws). S29a: the platformer's hero is a character of the engine (`CharacterBody` on Jolt's `CharacterVirtual`, a
 capsule; the level boxes and ramps are setup statics per space, the outdoor space has no floor plane; a staircase and
-a ramp beside the start; co-op heroes block and push each other; `CharacterMotion` v2, `CharacterParameters` v2 with
+a ramp beside the start; co-op heroes block and push each other (on the client through S29b's proxies); `CharacterMotion` v2, `CharacterParameters` v2 with
 `stepHeight`). Their scenarios run with
 `./build/samples/games/game_<name> --scenarios` (headless, exit code 0 if all pass; also in the host + client
 variants); they have no tests in `tests/` (the saiga tests test the engine). `--coop [delay]` (any engine game, S16b)

@@ -333,11 +333,6 @@ void addHeroCharacter(World& w, Entity e)
     if (!w.has<CharacterIntent>(e)) w.add<CharacterIntent>(e);
 }
 
-void HeroBase::onLoad()
-{
-    addHeroCharacter(world(), entity());
-}
-
 void HeroBase::onSpawn()
 {
     if (!has<CharacterMotion>()) add<CharacterMotion>();
@@ -380,6 +375,9 @@ void HeroBase::restart()
 // counted before this step's move, so the goal time equals the time of the step that reached it
 void HeroBase::update(double dt)
 {
+    // A hero from a save of before S29a has no character components: added in its first tick (onLoad may not change
+    // saved components, CodeRabbit; a structural change in update is an ordinary command)
+    if (!has<CharacterBody>()) addHeroCharacter(world(), entity());
     const Level& level = world().context<PlatformerContext>().levelOf(transform().space());
     bool restartNow    = false;
     for (const ActionEvent& a : world().events.read<ActionEvent>())

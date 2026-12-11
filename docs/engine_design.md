@@ -1442,7 +1442,7 @@ class GameObject
 | `PlayerInput` | `Vec3 move; Quat look; uint32_t heldButtons` (latest wins) | OwnerAuthoritative |
 | `PlayerAction` (message) | `Entity player; uint32_t action; Vec3 aim`: one-shot actions, reliable, delivered in phase 1 in (peer, sequence) order as `ActionEvent` on the host, exactly once; on the host queued locally; from S16 a client's `queueAction` sends `PlayerActionMessage {NetId player; action; aim}` (only for players it owns), the host's handler drops and counts actions for players the sender does not own and queues the others with (sender, sequence): an `ActionEvent` in the next step | – |
 | `ActionEvent` | `Entity player; uint32_t action; Vec3 aim` | Never |
-| `CharacterIntent` | `Vec3 desiredVelocity; Entity target; double jumpSpeed` (computed on each peer; S29a: `jumpSpeed` > 0 jumps in this step, consumed by the physics mover) | Never |
+| `CharacterIntent` | `Vec3 desiredVelocity; Entity target; double jumpSpeed` (computed on each peer; S29a: `jumpSpeed` > 0 jumps in this step, consumed by the physics mover; a held character, C9, keeps it and jumps in the step the hold ends) | Never |
 | `CharacterBody` | §11 (S29a: the settings and the written-back state of a character on Jolt's `CharacterVirtual`) | OwnerAuthoritative |
 | `Transform` | §7.4 | OwnerAuthoritative |
 | `DamageEvent` | `Entity target, source; double amount` | Never |
@@ -2641,8 +2641,9 @@ inline Collider characterCapsule(double radius, double height);   // upright cap
     `CharacterVsCharacterCollisionSimple` per space (those with `collideWithCharacters`, entity order; rebuilt on add,
     remove or a flag change) and push each other by the contact velocity; their inner bodies (`CharacterInner`) collide
     only with `Moving` and `Trigger`, so a mover never hits them twice. A remote character is the `Character` body
-    (the host's forced body moved with `MoveKinematic`; S29b's proxies), which blocks and pushes a local character the
-    same way; `CharacterPassThrough` bodies are passed by everyone.
+    (on the host the forced body moved with `MoveKinematic`; on a client S29b's proxy: in S29a a client has no body of a
+    remote character, so its own character passes through it there while the host blocks and pushes), which blocks and
+    pushes a local character the same way; `CharacterPassThrough` bodies are passed by everyone.
   - Characters are centres of the collision sets; a space with a character updates every step (inner bodies never
     sleep: sensors and contacts of characters); `statistics.active` counts inner bodies. Save/load and unloading as
     bodies (C11): the `CharacterVirtual` is created in the first phase 5 after a load or reload (a save right after a

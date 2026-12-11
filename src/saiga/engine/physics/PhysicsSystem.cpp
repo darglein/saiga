@@ -107,11 +107,13 @@ void PhysicsWorld::step(double dt)
         s->broadPhaseChurn = 0;
         m.statistics.broadPhaseRebuilds++;
     }
+    if (!host) m.statistics.active = 0;
+    // S29a (C4b): the inner bodies of characters count as active, on clients too (CodeRabbit)
+    if (!host) m.statistics.active += uint32_t(m.characters.size());
     if (host)
     {
         Profiler::Timer timer(p, m.scopeWriteback);
         m.writeBack();
-        // S29a (C4b): the inner bodies of characters count as active
         m.statistics.active += uint32_t(m.characters.size());
         m.writeVehicles();
         m.updateChildren();
