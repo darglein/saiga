@@ -1766,8 +1766,10 @@ void Replication::ownerPose(bool extrapolate)
         {
             Vec3 p = o.position;
             // Extrapolated from the last two poses to the current host step, at most 6 steps (§13.4); not when the
-            // stamps are equal or not increasing (asynchronous stepping, clock jumps)
-            if (extrapolate && o.havePrevious && o.stamp > o.previousStamp)
+            // stamps are equal or not increasing (asynchronous stepping, clock jumps). S29b: not for a character (its
+            // body on the host would run into what blocked it on its owner, e.g. a crate, and shove it: up to 54 m/s
+            // measured; its pushes are PushImpulse)
+            if (extrapolate && o.havePrevious && o.stamp > o.previousStamp && !reg.hasId(e, CharacterBody::id))
             {
                 const double k = std::min(6.0, double(w.steps) - o.stamp);
                 if (k > 0) p += (o.position - o.previousPosition) * (k / (o.stamp - o.previousStamp));
