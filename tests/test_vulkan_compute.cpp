@@ -4,6 +4,7 @@
  * See LICENSE file for more information.
  */
 
+#include "saiga/vulkan/Barrier.h"
 #include "saiga/vulkan/buffer/Buffer.h"
 #include "saiga/vulkan/pipeline/ComputePipeline.h"
 #include "saiga/vulkan/texture/Texture.h"
@@ -172,4 +173,82 @@ TEST_F(VulkanCompute, PooledPipelineCreatesNoShaderModule)
     // A pipeline built from the shader (a reload never uses the pool) creates the module
     second.reload();
     EXPECT_TRUE(second.shaderPipeline.moduleAt(0)->module);
+}
+
+// shaderWriteBarrier: the uses of glMemoryBarrier's bits as destination stages and accesses
+TEST(VulkanBarrier, ShaderWriteUses)
+{
+    using Use    = Vulkan::ShaderWriteUse;
+    using Stage  = vk::PipelineStageFlagBits2;
+    using Access = vk::AccessFlagBits2;
+
+    auto sampled = Vulkan::shaderWriteMemoryBarrier(Use::SampledRead | Use::StorageImage);
+    EXPECT_EQ(sampled.srcAccessMask, vk::AccessFlags2(Access::eShaderStorageWrite));
+    EXPECT_TRUE(sampled.srcStageMask & Stage::eComputeShader);
+    EXPECT_TRUE(sampled.srcStageMask & Stage::eFragmentShader);
+    EXPECT_TRUE(sampled.dstStageMask & Stage::eFragmentShader);
+    EXPECT_TRUE(sampled.dstAccessMask & Access::eShaderSampledRead);
+    EXPECT_TRUE(sampled.dstAccessMask & Access::eShaderStorageWrite);
+    EXPECT_FALSE(sampled.dstAccessMask & Access::eIndirectCommandRead);
+
+    auto indirect = Vulkan::shaderWriteMemoryBarrier(Use::StorageBuffer | Use::IndirectArguments);
+    EXPECT_TRUE(indirect.dstStageMask & Stage::eDrawIndirect);
+    EXPECT_TRUE(indirect.dstAccessMask & Access::eIndirectCommandRead);
+    EXPECT_TRUE(indirect.dstAccessMask & Access::eShaderStorageRead);
+
+    auto update = Vulkan::shaderWriteMemoryBarrier(Use::Transfer);
+    EXPECT_EQ(update.dstStageMask, vk::PipelineStageFlags2(Stage::eAllTransfer));
+
+    auto framebuffer = Vulkan::shaderWriteMemoryBarrier(Use::Attachment);
+    EXPECT_TRUE(framebuffer.dstStageMask & Stage::eColorAttachmentOutput);
+    EXPECT_TRUE(framebuffer.dstAccessMask & Access::eDepthStencilAttachmentWrite);
+
+    auto none = Vulkan::shaderWriteMemoryBarrier(Use::None);
+    EXPECT_FALSE(none.dstStageMask);
+}
+
+// A compute shader's storage buffer writes, visible to the host after shaderWriteBarrier(HostRead) and the wait
+TEST_F(VulkanCompute, ShaderWriteBarrierToTheHost)
+{
+    std::vector<uint32_t> data(10, 1);
+    const size_t size = data.size() * sizeof(uint32_t);
+    Vulkan::Buffer storageBuffer;
+    storageBuffer.createBuffer(base(), size, vk::BufferUsageFlagBits::eStorageBuffer,
+                               vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
+    storageBuffer.upload(data.data(), size);
+
+    Vulkan::Texture2D texture;
+    {
+        TemplatedImage<ucvec4> img(4, 4);
+        img.getImageView().set(ucvec4(0, 0, 0, 255));
+        texture.fromImage(base(), img, vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eStorage, false);
+    }
+
+    Vulkan::ComputePipeline pipeline;
+    pipeline.init(base());
+    ASSERT_TRUE(pipeline.shaderPipeline.loadCompute(base().device, "vulkan/test.comp"));
+    pipeline.create();
+    auto set = pipeline.createDescriptorSet();
+
+    bool bound = false;
+    Submit(
+        [&](vk::CommandBuffer cmd)
+        {
+            texture.transitionImageLayout(cmd, vk::ImageLayout::eGeneral);
+            set.assign("counterBuffer", &storageBuffer);
+            auto imageInfo        = texture.getDescriptorInfo();
+            imageInfo.imageLayout = vk::ImageLayout::eGeneral;
+            base().device.updateDescriptorSets(
+                {vk::WriteDescriptorSet(set, pipeline.reflection().resource("storageTexture")->binding, 0, 1,
+                                        vk::DescriptorType::eStorageImage, &imageInfo, nullptr, nullptr)},
+                nullptr);
+            bound = pipeline.bind(cmd);
+            if (!bound) return;
+            pipeline.bindDescriptorSet(cmd, set);
+            cmd.dispatch(1, 1, 1);
+            Vulkan::shaderWriteBarrier(cmd, Vulkan::ShaderWriteUse::HostRead);
+        });
+    ASSERT_TRUE(bound);
+    storageBuffer.download(data.data(), size);
+    for (uint32_t i = 1; i < data.size(); ++i) EXPECT_EQ(data[i], i);
 }
