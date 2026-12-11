@@ -110,6 +110,24 @@ class SAIGA_VULKAN_API ImGuiVulkanRenderer : public Pipeline, public ImGuiRender
     // The font atlas's ID (its set is bound for every command that draws text)
     static constexpr ImTextureID kFontTexture = 1;
 
+    /**
+     * A texture for the ImGui frame being built only, as an OpenGL texture name is passed to ImGui::Image: valid in
+     * this frame's draw commands and released without removeTexture. The same view, sampler and layout give the same
+     * ID within a frame. The image must be in layout when the frame's commands run; the view must live until the frame
+     * is done (destroy it through VulkanBase::deferDelete). The descriptors are written in updateBuffers, into sets of
+     * the frame slot (reused once the slot's previous frame is done: no allocation per frame).
+     */
+    ImTextureID frameTexture(vk::ImageView view, vk::Sampler sampler, vk::ImageLayout layout);
+    // With the texture's sampler and its current layout (Texture::getDescriptorInfo)
+    ImTextureID frameTexture(Texture& texture);
+    ImTextureID frameTexture(Texture& texture, const Sampler& sampler);
+    // The renderers call it before each ImGui frame: the frame textures of the previous frame are no longer valid.
+    void clearFrameTextures();
+    // The frame textures of the current frame
+    size_t frameTextureCount() const { return pendingFrameTextures.size(); }
+    // The IDs of frameTexture are kFrameTextureBase + their index in the frame.
+    static constexpr ImTextureID kFrameTextureBase = ImTextureID(1) << 62;
+
    protected:
     struct PushConstBlock
     {
@@ -129,6 +147,14 @@ class SAIGA_VULKAN_API ImGuiVulkanRenderer : public Pipeline, public ImGuiRender
     StaticDescriptorSet descriptorSet;
     // addTexture's descriptor sets by ID (the font's is descriptorSet)
     std::unordered_map<ImTextureID, vk::DescriptorSet> textures;
+
+    // frameTexture's images of the frame being built, by index
+    std::vector<vk::DescriptorImageInfo> pendingFrameTextures;
+    // The raw descriptor sets of the frame textures, per frame slot; updateBuffers writes the pending images into the
+    // slot's sets and render binds them
+    std::vector<std::vector<vk::DescriptorSet>> frameTextureSets;
+    // The number of frame textures each slot's sets hold for its current frame
+    std::vector<size_t> frameTextureCounts;
     ImTextureID nextTexture = kFontTexture + 1;
     Saiga::Vulkan::VulkanBase* vulkanDevice;
 
