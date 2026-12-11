@@ -11,6 +11,8 @@
 #include "saiga/vulkan/texture/Texture.h"
 
 #include <cstring>
+#include <functional>
+#include <stdexcept>
 #include <vector>
 
 #include "vulkan_test_context.h"
@@ -133,5 +135,59 @@ TEST_F(VulkanReadback, ReadsOfLaterFramesWait)
     base().endFrame();
     queue.flush();
     EXPECT_EQ(calls, 2);
+    EXPECT_EQ(queue.pending(), 0u);
+}
+
+// A callback that requests a read and completes it (on a device without a renderer): the reads complete in request
+// order. A callback that throws leaves the reads after it queued.
+TEST_F(VulkanReadback, NestedCompletionKeepsTheOrderAndAThrowLosesNothingElse)
+{
+    auto texture = MakeTexture();
+    auto& queue  = base().readbacks();
+    std::vector<char> order;
+    auto read = [&](vk::CommandBuffer cmd, char name, std::function<void()> then = {})
+    {
+        queue.readTexture(cmd, *texture,
+                          [&order, name, then](const void*, size_t)
+                          {
+                              order.push_back(name);
+                              if (then) then();
+                          });
+    };
+    Submit(
+        [&](vk::CommandBuffer cmd)
+        {
+            read(cmd, 'A',
+                 [&]()
+                 {
+                     Submit([&](vk::CommandBuffer cmd2) { read(cmd2, 'C'); });
+                     base().endFrame();
+                     queue.flush();
+                 });
+            read(cmd, 'B');
+        });
+    base().endFrame();
+    queue.flush();
+    EXPECT_EQ(order, (std::vector<char>{'A', 'B', 'C'}));
+
+    order.clear();
+    Submit(
+        [&](vk::CommandBuffer cmd)
+        {
+            read(cmd, 'D', []() { throw std::runtime_error("callback"); });
+            read(cmd, 'E');
+        });
+    // endFrame polls after the frame (D may throw there already), then flush calls what is left.
+    try
+    {
+        base().endFrame();
+        queue.flush();
+    }
+    catch (const std::runtime_error&)
+    {
+    }
+    EXPECT_EQ(order.front(), 'D');
+    queue.flush();
+    EXPECT_EQ(order, (std::vector<char>{'D', 'E'}));
     EXPECT_EQ(queue.pending(), 0u);
 }

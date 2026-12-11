@@ -28,7 +28,9 @@ struct Texture;
  * The command buffer must be submitted to the main queue as part of the current frame (a renderer's frame, or before
  * VulkanBase::endFrame of a device without a renderer). poll() calls the callbacks of the completed reads without
  * waiting; VulkanBase::finish_frame calls it after every frame, so with a renderer nothing else is needed. flush()
- * waits for all pending reads. Callbacks run on the thread that calls poll() or flush(), in request order.
+ * waits for all pending reads. Callbacks run on the thread that calls poll() or flush(), in request order, also when a
+ * callback requests and completes new reads. An exception of a callback leaves poll() or flush(); the reads after it
+ * stay queued.
  *
  *   base.readbacks().readTexture(cmd, idBuffer, [&](const void* data, size_t) { picked = *(const int*)data; },
  *                                mouse, ivec2(1, 1));
@@ -49,7 +51,8 @@ class SAIGA_VULKAN_API ReadbackQueue
     /**
      * Reads a rectangle of a mip level and layer of a 2D texture (size (-1, -1): the whole level) as tightly packed
      * texels of its format (the depth aspect for depth formats, as Texture::download). The image is transitioned to
-     * the transfer source layout and back to its layout. Needs the transfer src usage and a single sample.
+     * the transfer source layout and back to its layout. Needs the transfer src usage, a single sample and an
+     * uncompressed format.
      */
     void readTexture(vk::CommandBuffer cmd, Texture& texture, Callback callback, ivec2 offset = ivec2(0, 0),
                      ivec2 size = ivec2(-1, -1), uint32_t mipLevel = 0, uint32_t layer = 0);

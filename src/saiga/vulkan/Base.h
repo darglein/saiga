@@ -239,8 +239,9 @@ struct SAIGA_VULKAN_API VulkanBase
     {
         current_frame++;
         processDeferredDeletes();
-        pollReadbacks();
         memory.update();
+        // Last: a callback may throw
+        pollReadbacks();
     }
     // The callbacks of the completed reads of readbacks() (if it was created)
     void pollReadbacks();

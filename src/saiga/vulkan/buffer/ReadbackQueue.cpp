@@ -10,6 +10,8 @@
 #include "saiga/vulkan/Base.h"
 #include "saiga/vulkan/texture/Texture.h"
 
+#include <vulkan/vulkan_format_traits.hpp>
+
 namespace Saiga
 {
 namespace Vulkan
@@ -53,6 +55,9 @@ void ReadbackQueue::readTexture(vk::CommandBuffer cmd, Texture& texture, Callbac
                  "ReadbackQueue::readTexture: resolve multisampled images first");
     SAIGA_ASSERT(texture.type.usageFlags & vk::ImageUsageFlagBits::eTransferSrc,
                  "ReadbackQueue::readTexture: the image was created without the transfer src usage");
+    const auto blockExtent = vk::blockExtent(texture.format);
+    SAIGA_ASSERT(blockExtent[0] == 1 && blockExtent[1] == 1 && blockExtent[2] == 1,
+                 "ReadbackQueue::readTexture: compressed formats have no texels to read");
     const vk::ImageLayout layout = texture.memoryLocation->data.layout;
     SAIGA_ASSERT(layout != vk::ImageLayout::eUndefined, "ReadbackQueue::readTexture: the image has no content");
 
@@ -96,24 +101,26 @@ void ReadbackQueue::readBuffer(vk::CommandBuffer cmd, vk::Buffer buffer, vk::Dev
 
 size_t ReadbackQueue::complete(uint64_t value)
 {
-    // The completed reads leave the list first, so that a callback may request new reads.
-    std::vector<Read> done;
-    {
-        std::scoped_lock lock(mutex);
-        size_t n = 0;
-        while (n < reads.size() && reads[n].frameValue <= value) ++n;
-        done.assign(std::make_move_iterator(reads.begin()), std::make_move_iterator(reads.begin() + n));
-        reads.erase(reads.begin(), reads.begin() + n);
-    }
+    // One read at a time leaves the list before its callback, so that a callback may request new reads and complete
+    // them (poll, flush) in request order, and an exception of a callback leaves the reads after it queued.
+    size_t count = 0;
     std::vector<unsigned char> bytes;
-    for (auto& read : done)
+    while (true)
     {
+        Read read;
+        {
+            std::scoped_lock lock(mutex);
+            if (reads.empty() || reads.front().frameValue > value) break;
+            read = std::move(reads.front());
+            reads.erase(reads.begin());
+        }
         bytes.resize(read.size);
         read.staging->download(bytes.data(), read.size);
         read.staging->destroyImmediately();
+        ++count;
         if (read.callback) read.callback(bytes.data(), read.size);
     }
-    return done.size();
+    return count;
 }
 
 size_t ReadbackQueue::poll()
