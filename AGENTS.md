@@ -67,6 +67,8 @@ src/
                         MAILBOX, else IMMEDIATE, else FIFO (VulkanSwapChain::choosePresentMode); the image acquire waits
                         at most VulkanParameters::acquireTimeoutMs (100 ms; 0: without a limit) and skips the frame
                         then (a window the compositor doesn't show must not stop the main loop).
+                        Barrier.h: shaderWriteBarrier(cmd, uses), the counterpart of glMemoryBarrier (one global
+                        barrier from shader storage writes to the uses, named after GL's bits).
                         Resources: buffer/ (vertex, index, uniform, staging, indirect; ReadbackQueue, VulkanBase::
                         readbacks(): reads of textures and buffers whose callbacks run once their frame completed), texture/ (Texture2D, 2DArray,
                         Cube, 3D with mipmaps and download; fromImage flips by default, fromData/upload/uploadRegion
