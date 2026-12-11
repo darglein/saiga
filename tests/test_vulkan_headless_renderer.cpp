@@ -151,6 +151,8 @@ namespace
 struct ImageGuiApp : public Vulkan::VulkanForwardRenderingInterface, public Updating
 {
     ImTextureID texture = ImTextureID_Invalid;
+    // Called in renderGUI if set: the frame's texture (e.g. a frame texture)
+    std::function<ImTextureID()> frameTexture;
     void render(vk::CommandBuffer) override {}
     void update(float) override {}
     void renderGUI() override
@@ -161,6 +163,7 @@ struct ImageGuiApp : public Vulkan::VulkanForwardRenderingInterface, public Upda
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
         ImGui::Begin("image", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings);
         ImGui::Text("text");
+        if (frameTexture) texture = frameTexture();
         if (texture != ImTextureID_Invalid)
         {
             ImGui::SetCursorPos(ImVec2(16, 16));
@@ -241,4 +244,80 @@ TEST(VulkanImGui, ImageDraws)
     frame();
     renderer->waitIdle();
     texture.destroy();
+}
+
+TEST(VulkanImGui, FrameTexturesDraw)
+{
+    if (!Vulkan::Instance::suitableDeviceAvailable()) GTEST_SKIP() << "No Vulkan 1.3 device available";
+    WindowParameters wp;
+    wp.width  = 64;
+    wp.height = 48;
+    wp.saigaParameters.shaderDirectory.push_back(SAIGA_PROJECT_SOURCE_DIR "/shader");
+    wp.imguiParameters.enable = true;
+    Vulkan::VulkanParameters vp;
+    vp.enableImgui = true;
+    auto window    = std::make_unique<Vulkan::HeadlessWindow>(wp);
+    auto renderer  = std::make_unique<Vulkan::VulkanForwardRenderer>(*window, vp);
+    ImageGuiApp app;
+    renderer->setRenderObject(app);
+    window->setUpdateObject(app);
+    renderer->should_render_imgui      = true;
+    Vulkan::ImGuiVulkanRenderer* imgui = renderer->imguiRenderer();
+    ASSERT_NE(imgui, nullptr);
+
+    const ucvec4 red(255, 0, 0, 255), blue(0, 0, 255, 255);
+    auto makeTexture = [&](Vulkan::Texture2D& texture, ucvec4 color)
+    {
+        TemplatedImage<ucvec4> img(4, 4);
+        img.getImageView().set(color);
+        texture.fromImage(renderer->base(), img);
+    };
+    Vulkan::Texture2D redTexture, blueTexture;
+    makeTexture(redTexture, red);
+    makeTexture(blueTexture, blue);
+
+    auto frame = [&]()
+    {
+        TemplatedImage<ucvec4> result;
+        renderer->requestScreenshot([&](const TemplatedImage<ucvec4>& img) { result = img; });
+        window->renderFrames(1);
+        return result;
+    };
+
+    // Each frame names its texture anew (no addTexture/removeTexture); the same texture twice gives the same ID.
+    bool useRed      = true;
+    app.frameTexture = [&]()
+    {
+        Vulkan::Texture2D& texture = useRed ? redTexture : blueTexture;
+        const ImTextureID id       = imgui->frameTexture(texture);
+        EXPECT_EQ(imgui->frameTexture(texture), id);
+        EXPECT_GE(id, Vulkan::ImGuiVulkanRenderer::kFrameTextureBase);
+        // Another texture that the frame doesn't draw
+        EXPECT_NE(imgui->frameTexture(useRed ? blueTexture : redTexture), id);
+        EXPECT_EQ(imgui->frameTextureCount(), 2u);
+        return id;
+    };
+    // ImGui shows a new window from its second frame on
+    frame();
+    // More frames than frames in flight, so the sets of every frame slot are written again.
+    for (int i = 0; i < 6; ++i)
+    {
+        useRed   = i % 2 == 0;
+        auto img = frame();
+        ASSERT_EQ(img.w, 64);
+        EXPECT_EQ(img(24, 24), useRed ? red : blue) << "frame " << i;
+    }
+    EXPECT_EQ(imgui->textureCount(), 0u);
+
+    // A frame without frame textures: the previous frame's IDs are gone.
+    const ImTextureID old = imgui->frameTexture(redTexture);
+    app.frameTexture      = [&]() { return old; };
+    auto img              = frame();
+    EXPECT_EQ(imgui->frameTextureCount(), 0u);
+    EXPECT_NE(img(24, 24), red);
+    EXPECT_NE(img(24, 24), blue);
+
+    renderer->waitIdle();
+    redTexture.destroy();
+    blueTexture.destroy();
 }

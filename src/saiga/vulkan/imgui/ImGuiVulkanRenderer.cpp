@@ -62,6 +62,15 @@ ImGuiVulkanRenderer::~ImGuiVulkanRenderer()
         base->deferDelete([pool, set]() { pool->freeDescriptorSet(set); });
     }
     textures.clear();
+    for (auto& sets : frameTextureSets)
+    {
+        for (auto set : sets)
+        {
+            auto* pool = &base->descriptorPool;
+            base->deferDelete([pool, set]() { pool->freeDescriptorSet(set); });
+        }
+    }
+    frameTextureSets.clear();
     for (auto& data : frameData)
     {
         data.destroy(*base);
@@ -134,6 +143,28 @@ void ImGuiVulkanRenderer::updateBuffers(vk::CommandBuffer cmd, size_t index)
 {
     ImDrawData* imDrawData = ImGui::GetDrawData();
     SAIGA_ASSERT(imDrawData);
+
+    // The frame textures, into the slot's sets: the slot's previous frame is done (the renderer waited for it).
+    if (frameTextureSets.size() < frameCount)
+    {
+        frameTextureSets.resize(frameCount);
+        frameTextureCounts.resize(frameCount, 0);
+    }
+    auto& sets = frameTextureSets[index];
+    while (sets.size() < pendingFrameTextures.size()) sets.push_back(createRawDescriptorSet());
+    if (!pendingFrameTextures.empty())
+    {
+        const uint32_t binding = reflection().resource("fontSampler")->binding;
+        std::vector<vk::WriteDescriptorSet> writes;
+        writes.reserve(pendingFrameTextures.size());
+        for (size_t i = 0; i < pendingFrameTextures.size(); ++i)
+        {
+            writes.emplace_back(sets[i], binding, 0, 1, vk::DescriptorType::eCombinedImageSampler,
+                                &pendingFrameTextures[i], nullptr, nullptr);
+        }
+        device.updateDescriptorSets(writes, nullptr);
+    }
+    frameTextureCounts[index] = pendingFrameTextures.size();
 
     vertexCount = imDrawData->TotalVtxCount;
     indexCount  = imDrawData->TotalIdxCount;
@@ -226,10 +257,21 @@ void ImGuiVulkanRenderer::render(vk::CommandBuffer commandBuffer, size_t frameIn
                     continue;
                 }
 
-                // The command's texture (S36): the font or an added texture; an unknown ID is not drawn
+                // The command's texture (S36): the font, a frame texture or an added texture; an unknown ID is not
+                // drawn
                 const ImTextureID id  = pcmd->GetTexID();
                 vk::DescriptorSet set = fontSet;
-                if (id != kFontTexture)
+                if (id >= kFrameTextureBase)
+                {
+                    const size_t n = size_t(id - kFrameTextureBase);
+                    if (frameIndex >= frameTextureCounts.size() || n >= frameTextureCounts[frameIndex])
+                    {
+                        indexOffset += pcmd->ElemCount;
+                        continue;
+                    }
+                    set = frameTextureSets[frameIndex][n];
+                }
+                else if (id != kFontTexture)
                 {
                     auto it = textures.find(id);
                     if (it == textures.end())
@@ -285,6 +327,38 @@ void ImGuiVulkanRenderer::removeTexture(ImTextureID id)
     auto set   = it->second;
     base->deferDelete([pool, set]() { pool->freeDescriptorSet(set); });
     textures.erase(it);
+}
+
+ImTextureID ImGuiVulkanRenderer::frameTexture(vk::ImageView view, vk::Sampler sampler, vk::ImageLayout layout)
+{
+    SAIGA_ASSERT(base, "ImGuiVulkanRenderer::frameTexture before initResources");
+    for (size_t i = 0; i < pendingFrameTextures.size(); ++i)
+    {
+        const auto& info = pendingFrameTextures[i];
+        if (info.imageView == view && info.sampler == sampler && info.imageLayout == layout)
+        {
+            return kFrameTextureBase + ImTextureID(i);
+        }
+    }
+    pendingFrameTextures.emplace_back(sampler, view, layout);
+    return kFrameTextureBase + ImTextureID(pendingFrameTextures.size() - 1);
+}
+
+ImTextureID ImGuiVulkanRenderer::frameTexture(Texture& texture)
+{
+    const vk::DescriptorImageInfo info = texture.getDescriptorInfo();
+    return frameTexture(info.imageView, info.sampler, info.imageLayout);
+}
+
+ImTextureID ImGuiVulkanRenderer::frameTexture(Texture& texture, const Sampler& sampler)
+{
+    const vk::DescriptorImageInfo info = texture.getDescriptorInfo(sampler);
+    return frameTexture(info.imageView, info.sampler, info.imageLayout);
+}
+
+void ImGuiVulkanRenderer::clearFrameTextures()
+{
+    pendingFrameTextures.clear();
 }
 
 void ImGuiVulkanRenderer::endFrame()

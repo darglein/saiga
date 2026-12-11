@@ -345,6 +345,7 @@ void VulkanRenderer::submitCommands(vk::CommandBuffer cmd, const FrameInfo& fram
 bool VulkanRenderer::imguiFrame(const std::function<void()>& gui)
 {
     if (!imGui) return false;
+    imGui->clearFrameTextures();
     imGui->beginFrame();
     if (gui) gui();
     imGui->endFrame();

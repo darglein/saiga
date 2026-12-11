@@ -146,6 +146,8 @@ src/
                         setSize) are WindowBase's, so OpenGL and Vulkan windows offer the same; the GLFW windows of both
                         share core/glfw/glfw_window_util.h (GLFWWindowUtil: creation in the parameters' mode, the
                         glfw_EventHandler callbacks incl. resize, drops, close and content scale, icons, cursors)
+                        imgui/ImGuiVulkanRenderer: textures for ImGui::Image with addTexture/removeTexture, or for one
+                        frame with frameTexture (released after the frame; descriptor sets per frame slot, rewritten)
     engine/             saiga_engine (namespace Saiga::Engine, needs the vulkan module): the game engine of
                         docs/engine_design.md; core/: EngineVersion, JobPool (parallelFor, the caller
                         participates), Rng (PCG32), Hash (FNV-1a 64), LogRing and SAIGA_LOG (Log.h), Profiler, StreamingPool (S20:
