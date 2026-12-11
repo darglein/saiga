@@ -7,11 +7,12 @@
 #include "saiga/config.h"
 #ifdef SAIGA_USE_GLFW
 
+#    include "saiga/core/glfw/glfw_window_util.h"
 #    include "saiga/core/glfw/saiga_glfw.h"
 #    include "saiga/core/imgui/imgui_main_menu.h"
 #    include "saiga/opengl/imgui/imgui_impl_glfw_gl3.h"
 
-#    include <cmath>
+#    include <stdexcept>
 
 #    include "glfw_window.h"
 
@@ -149,33 +150,6 @@ bool glfw_Window::initWindow()
         return false;
     }
 
-    int monitorCount;
-    GLFWmonitor** monitors  = glfwGetMonitors(&monitorCount);
-    GLFWmonitor* monitor    = nullptr;
-    const GLFWvidmode* mode = nullptr;
-    if (monitorCount > 0)
-    {
-        windowParameters.monitorId = clamp(windowParameters.monitorId, 0, monitorCount - 1);
-        monitor                    = monitors[windowParameters.monitorId];
-        mode                       = glfwGetVideoMode(monitor);
-    }
-
-    // Without a monitor (e.g. a session without a display) only windowed modes can work.
-    if (!mode && windowParameters.fullscreen())
-    {
-        std::cerr << "No monitor found, falling back to windowed mode." << std::endl;
-        windowParameters.mode = windowParameters.borderLess() ? WindowParameters::Mode::WindowedBorderless
-                                                              : WindowParameters::Mode::Windowed;
-    }
-
-
-    //    //don't allow other resolutions than the native monitor ones in Fullscreen mode
-    if (windowParameters.fullscreen())
-    {
-        windowParameters.width  = mode->width;
-        windowParameters.height = mode->height;
-    }
-
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, openglParameters.versionMajor);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, openglParameters.versionMinor);
 
@@ -192,82 +166,21 @@ bool glfw_Window::initWindow()
             break;
     }
 
-    if (windowParameters.hidden) glfwWindowHint(GLFW_VISIBLE, 0);
-
     glfwWindowHint(GLFW_OPENGL_DEBUG_CONTEXT, openglParameters.debug);
     glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, openglParameters.forwardCompatible);
 
 
 
-    if (windowParameters.mode == WindowParameters::Mode::FullscreenWindowed)
-    {
-        glfwWindowHint(GLFW_MAXIMIZED, windowParameters.resizeAble);
-    }
-
-
-    glfwWindowHint(GLFW_DECORATED, !windowParameters.borderLess());
-    glfwWindowHint(GLFW_FLOATING, windowParameters.alwaysOnTop);
-    glfwWindowHint(GLFW_RESIZABLE, windowParameters.resizeAble);
-
     glfwWindowHint(GLFW_DOUBLEBUFFER, 1);
-    // GLFW_REFRESH_RATE, GLFW_DONT_CARE = highest
-    glfwWindowHint(GLFW_REFRESH_RATE, GLFW_DONT_CARE);
 
-    std::cout << "Creating GLFW Window. " << getWidth() << "x" << getHeight() << " Mode=" << (int)windowParameters.mode
-              << " Fullscreen=" << windowParameters.fullscreen() << " Borderless=" << windowParameters.borderLess()
-              << std::endl;
-
-
-    switch (windowParameters.mode)
+    try
     {
-        case WindowParameters::Mode::Windowed:
-            window = glfwCreateWindow(getWidth(), getHeight(), getName().c_str(), NULL, NULL);
-            break;
-        case WindowParameters::Mode::FullscreenWindowed:
-            window = glfwCreateWindow(getWidth(), getHeight(), getName().c_str(), NULL, NULL);
-            break;
-        case WindowParameters::Mode::Fullscreen:
-            window = glfwCreateWindow(getWidth(), getHeight(), getName().c_str(), monitor, NULL);
-            break;
-        case WindowParameters::Mode::WindowedBorderless:
-            window = glfwCreateWindow(getWidth(), getHeight(), getName().c_str(), NULL, NULL);
-            break;
-        case WindowParameters::Mode::FullscreenBorderless:
-#    ifndef WIN32
-            std::cerr << "Windowed Fullscreen may not work on your system." << std::endl;
-#    endif
-            // works in windows 7. Does not work in ubuntu with gnome
-            glfwWindowHint(GLFW_RED_BITS, mode->redBits);
-            glfwWindowHint(GLFW_GREEN_BITS, mode->greenBits);
-            glfwWindowHint(GLFW_BLUE_BITS, mode->blueBits);
-            glfwWindowHint(GLFW_REFRESH_RATE, mode->refreshRate);
-
-            window = glfwCreateWindow(getWidth(), getHeight(), getName().c_str(), NULL, NULL);
-
-            // move to correct monitor
-            int xpos, ypos;
-            glfwGetMonitorPos(monitor, &xpos, &ypos);
-            glfwSetWindowPos(window, xpos, ypos);
-            break;
-        default:
-            SAIGA_EXIT_ERROR("Invalid Window mode");
+        window = GLFWWindowUtil::createWindow(windowParameters);
     }
-
-    if (!window)
+    catch (const std::runtime_error&)
     {
-        std::cerr << "glfwCreateWindow returned false!" << std::endl;
-
-        const char* error_desc;
-        int glfw_error = glfwGetError(&error_desc);
-        if (glfw_error == GLFW_NO_ERROR)
-        {
-            error_desc = "Unknown error";
-        }
-
         glfwTerminate();
-
-        throw std::runtime_error(error_desc);
-        //return false;
+        throw;
     }
 
     glfwMakeContextCurrent(window);
@@ -275,10 +188,6 @@ bool glfw_Window::initWindow()
 
     // vsync
     glfwSwapInterval(windowParameters.vsync ? 1 : 0);
-
-
-    // framebuffer size != window size
-    glfwGetFramebufferSize(window, &windowParameters.width, &windowParameters.height);
 
 
     // not needed but makes start cleaner
@@ -298,35 +207,7 @@ bool glfw_Window::initWindow()
 
 bool glfw_Window::initInput()
 {
-    glfwSetFramebufferSizeCallback(window, glfw_EventHandler::window_size_callback);
-
-    // mouse
-    glfwSetCursorPosCallback(window, glfw_EventHandler::cursor_position_callback);
-    glfwSetMouseButtonCallback(window, glfw_EventHandler::mouse_button_callback);
-    glfwSetScrollCallback(window, glfw_EventHandler::scroll_callback);
-    // keyboard
-    glfwSetCharCallback(window, glfw_EventHandler::character_callback);
-    glfwSetKeyCallback(window, glfw_EventHandler::key_callback);
-
-
-//    glfwSetWindowUserPointer(window, this);
-    glfwSetDropCallback(window, glfw_EventHandler::drop_callback);
-
-    auto close_callback = [](GLFWwindow* window) 
-    {
-        for (auto& cl : glfw_EventHandler::closeListener)
-        {
-            if (!cl->window_close_callback())
-            {
-                glfwSetWindowShouldClose(window, GLFW_FALSE);
-            }
-        }
-    };
-
-    glfwSetWindowCloseCallback(window, close_callback);
-
-    glfwSetWindowContentScaleCallback(window, glfw_EventHandler::content_scale_callback);
-
+    GLFWWindowUtil::installEventCallbacks(window);
     return true;
 }
 
@@ -363,20 +244,7 @@ void glfw_Window::setGLFWcursor(GLFWcursor* cursor)
 
 GLFWcursor* glfw_Window::createGLFWcursor(Image* image, int midX, int midY)
 {
-    if (image->type != UC4)
-    {
-        std::cout << "glfw_Window::createGLFWcursor(Image *image): image has the wrong format." << std::endl;
-        std::cout << "Required format: RGBA8" << std::endl;
-        SAIGA_ASSERT(0);
-    }
-
-
-    GLFWimage glfwimage;
-    glfwimage.width  = image->width;
-    glfwimage.height = image->height;
-    glfwimage.pixels = image->data8();
-
-    return glfwCreateCursor(&glfwimage, midX, midY);
+    return GLFWWindowUtil::createCursor(image, midX, midY);
 }
 
 bool glfw_Window::shouldClose()
@@ -398,22 +266,7 @@ void glfw_Window::checkEvents()
 
 void glfw_Window::setWindowIcon(Image* image)
 {
-    SAIGA_ASSERT(window);
-    if (image->type != UC4)
-    {
-        std::cout << "glfw_Window::setWindowIcon(Image *image): image has the wrong format." << std::endl;
-        std::cout << "Required format: RGBA8" << std::endl;
-        SAIGA_ASSERT(0);
-    }
-
-
-    GLFWimage glfwimage;
-    glfwimage.width  = image->width;
-    glfwimage.height = image->height;
-    glfwimage.pixels = image->data8();
-
-    // only works with glfw version 3.2 and up
-    glfwSetWindowIcon(window, 1, &glfwimage);
+    GLFWWindowUtil::setIcon(window, image);
 }
 
 void glfw_Window::setWindowTitle(const std::string& title)
@@ -429,11 +282,7 @@ void glfw_Window::requestAttention()
 
 void glfw_Window::bringToFront()
 {
-    if (glfwGetWindowAttrib(window, GLFW_ICONIFIED))
-    {
-        glfwRestoreWindow(window);
-    }
-    glfwShowWindow(window);
+    GLFWWindowUtil::bringToFront(window);
 }
 
 void glfw_Window::maximize()
@@ -443,30 +292,18 @@ void glfw_Window::maximize()
 
 float glfw_Window::getContentScale()
 {
-    float xscale, yscale;
-    glfwGetWindowContentScale(window, &xscale, &yscale);
-    return (xscale + yscale) * 0.5f;
+    return GLFWWindowUtil::contentScale(window);
 }
 
 bool glfw_Window::isShown()
 {
     // Destroyed by freeContext.
-    if (!window) return false;
-    return glfwGetWindowAttrib(window, GLFW_VISIBLE) && !glfwGetWindowAttrib(window, GLFW_ICONIFIED);
+    return GLFWWindowUtil::isShown(window);
 }
 
 void glfw_Window::setSize(int width, int height)
 {
-    // GLFW sizes windows in screen coordinates, which differ from pixels with display scaling.
-    int window_w, window_h, framebuffer_w, framebuffer_h;
-    glfwGetWindowSize(window, &window_w, &window_h);
-    glfwGetFramebufferSize(window, &framebuffer_w, &framebuffer_h);
-    if (framebuffer_w > 0 && framebuffer_h > 0)
-    {
-        width  = (int)std::lround(double(width) * window_w / framebuffer_w);
-        height = (int)std::lround(double(height) * window_h / framebuffer_h);
-    }
-    glfwSetWindowSize(window, width, height);
+    GLFWWindowUtil::setFramebufferSize(window, width, height);
 }
 
 #ifdef WIN32
