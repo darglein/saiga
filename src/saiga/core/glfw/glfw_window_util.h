@@ -10,6 +10,7 @@
 #include "saiga/core/window/windowParameters.h"
 
 #include <string>
+#include <vector>
 
 struct GLFWwindow;
 struct GLFWcursor;
@@ -39,6 +40,12 @@ SAIGA_CORE_API GLFWwindow* createWindow(WindowParameters& params);
  * chains its own callbacks to these.
  */
 SAIGA_CORE_API void installEventCallbacks(GLFWwindow* window);
+
+/**
+ * The pixels of an RGBA8 (UC4) image as GLFW reads them for icons and cursors: tightly packed rows. An image with
+ * padded rows (pitchBytes > 4 * width) is packed into `storage`, which must live while the pointer is used.
+ */
+SAIGA_CORE_API const unsigned char* packedRGBA8(const Image& image, std::vector<unsigned char>& storage);
 
 // The image must be RGBA8 (UC4).
 SAIGA_CORE_API void setIcon(GLFWwindow* window, Image* image);

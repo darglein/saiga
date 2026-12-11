@@ -90,9 +90,12 @@ jobs:
         env:
           GTEST_OUTPUT: xml:${{ github.workspace }}/build/gtest_xml/
         run: |
-          ctest --output-on-failure --parallel 4 --label-exclude display
-          # The tests of windows of the window system (GLFW) in a virtual X server
-          xvfb-run -a ctest --output-on-failure --label-regex display
+          # The tests of windows of the window system (GLFW) in a virtual X server, then the others: each ctest run
+          # replaces Testing/Temporary/LastTest.log, which the golden image metrics read from the second run
+          rc=0
+          xvfb-run -a ctest --output-on-failure --label-regex display || rc=$?
+          ctest --output-on-failure --parallel 4 --label-exclude display || rc=$?
+          if [ "$rc" -ne 0 ]; then exit "$rc"; fi
           # grep: 0 = skipped cases found, 1 = none, 2 = a report could not be read (fails too)
           compgen -G 'gtest_xml/*.xml' > /dev/null || { echo "no gtest reports"; exit 1; }
           rc=0; grep -l 'result="skipped"' gtest_xml/*.xml || rc=$?
@@ -190,9 +193,12 @@ jobs:
         env:
           GTEST_OUTPUT: xml:${{ github.workspace }}/build/gtest_xml/
         run: |
-          ctest --output-on-failure --parallel 4 --label-exclude display
-          # The tests of windows of the window system (GLFW) in a virtual X server
-          xvfb-run -a ctest --output-on-failure --label-regex display
+          # The tests of windows of the window system (GLFW) in a virtual X server, then the others: each ctest run
+          # replaces Testing/Temporary/LastTest.log, which the golden image metrics read from the second run
+          rc=0
+          xvfb-run -a ctest --output-on-failure --label-regex display || rc=$?
+          ctest --output-on-failure --parallel 4 --label-exclude display || rc=$?
+          if [ "$rc" -ne 0 ]; then exit "$rc"; fi
           # grep: 0 = skipped cases found, 1 = none, 2 = a report could not be read (fails too)
           compgen -G 'gtest_xml/*.xml' > /dev/null || { echo "no gtest reports"; exit 1; }
           rc=0; grep -l 'result="skipped"' gtest_xml/*.xml || rc=$?

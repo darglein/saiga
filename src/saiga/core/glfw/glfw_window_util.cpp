@@ -123,8 +123,20 @@ void installEventCallbacks(GLFWwindow* window)
     glfwSetWindowContentScaleCallback(window, glfw_EventHandler::content_scale_callback);
 }
 
-// GLFW reads tightly packed RGBA8 rows: an image with padded rows is packed into `packed`, which must live until GLFW
-// has read the pixels.
+const unsigned char* packedRGBA8(const Image& image, std::vector<unsigned char>& storage)
+{
+    SAIGA_ASSERT(image.type == UC4, "GLFWWindowUtil::packedRGBA8: the image must be RGBA8 (UC4)");
+    const size_t rowBytes = size_t(image.width) * 4;
+    if (size_t(image.pitchBytes) == rowBytes) return image.data8();
+    storage.resize(rowBytes * image.height);
+    for (int y = 0; y < image.height; ++y)
+    {
+        std::memcpy(storage.data() + y * rowBytes, image.data8() + size_t(y) * image.pitchBytes, rowBytes);
+    }
+    return storage.data();
+}
+
+// `packed` must live until GLFW has read the pixels.
 static GLFWimage toGLFWImage(Image* image, const char* function, std::vector<unsigned char>& packed)
 {
     if (image->type != UC4)
@@ -135,17 +147,8 @@ static GLFWimage toGLFWImage(Image* image, const char* function, std::vector<uns
     GLFWimage glfwImage;
     glfwImage.width  = image->width;
     glfwImage.height = image->height;
-    glfwImage.pixels = image->data8();
-    const size_t rowBytes = size_t(image->width) * 4;
-    if (size_t(image->pitchBytes) != rowBytes)
-    {
-        packed.resize(rowBytes * image->height);
-        for (int y = 0; y < image->height; ++y)
-        {
-            std::memcpy(packed.data() + y * rowBytes, image->data8() + size_t(y) * image->pitchBytes, rowBytes);
-        }
-        glfwImage.pixels = packed.data();
-    }
+    // GLFW doesn't write the pixels
+    glfwImage.pixels = const_cast<unsigned char*>(packedRGBA8(*image, packed));
     return glfwImage;
 }
 

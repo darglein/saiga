@@ -8,6 +8,7 @@
 // follows its size. Needs a display (X11 or Wayland) and a Vulkan 1.3 driver, else every test is skipped.
 
 #include "saiga/core/glfw/glfw_eventhandler.h"
+#include "saiga/core/glfw/glfw_window_util.h"
 #include "saiga/core/glfw/saiga_glfw.h"
 #include "saiga/core/image/templatedImage.h"
 #include "saiga/core/util/env.h"
@@ -202,4 +203,42 @@ TEST_F(VulkanGLFWWindow, SwapChainFollowsTheWindowSize)
     EXPECT_EQ(resized.height, size.y());
     EXPECT_EQ(window->getWidth(), size.x());
     EXPECT_EQ(window->getHeight(), size.y());
+}
+
+// Icons and cursors: GLFW reads packed RGBA8 rows, an image with padded rows is packed (no display needed)
+TEST(GLFWWindowUtil, PacksPaddedRows)
+{
+    Image padded;
+    padded.create(3, 2, 12, UC4);
+    ASSERT_EQ(padded.pitchBytes, 12);
+    // Row y: texels (y, x, 0, 255); the padding 0xEE
+    std::memset(padded.data8(), 0xEE, size_t(padded.pitchBytes) * padded.height);
+    for (int y = 0; y < 3; ++y)
+        for (int x = 0; x < 2; ++x)
+        {
+            unsigned char* p = padded.data8() + y * padded.pitchBytes + x * 4;
+            p[0]             = (unsigned char)y;
+            p[1]             = (unsigned char)x;
+            p[2]             = 0;
+            p[3]             = 255;
+        }
+    std::vector<unsigned char> storage;
+    const unsigned char* packed = GLFWWindowUtil::packedRGBA8(padded, storage);
+    ASSERT_EQ(packed, storage.data());
+    ASSERT_EQ(storage.size(), 3u * 2 * 4);
+    for (int y = 0; y < 3; ++y)
+        for (int x = 0; x < 2; ++x)
+        {
+            const unsigned char* p = packed + (y * 2 + x) * 4;
+            EXPECT_EQ(p[0], y);
+            EXPECT_EQ(p[1], x);
+            EXPECT_EQ(p[2], 0);
+            EXPECT_EQ(p[3], 255);
+        }
+
+    // Tightly packed: the image's own pixels
+    TemplatedImage<ucvec4> tight(3, 2);
+    std::vector<unsigned char> unused;
+    EXPECT_EQ(GLFWWindowUtil::packedRGBA8(tight, unused), tight.data8());
+    EXPECT_TRUE(unused.empty());
 }
