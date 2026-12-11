@@ -18,7 +18,7 @@ namespace Saiga
 {
 namespace Vulkan
 {
-class Texture;
+struct Texture;
 
 /**
  * Reads of GPU data without a stall, as glReadPixels into a pixel buffer object with a fence: the copy into a
