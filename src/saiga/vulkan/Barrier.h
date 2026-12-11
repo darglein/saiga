@@ -51,15 +51,22 @@ inline ShaderWriteUse operator&(ShaderWriteUse a, ShaderWriteUse b)
     return ShaderWriteUse(uint32_t(a) & uint32_t(b));
 }
 
+// The queues of VulkanBase::mainQueue (graphics and compute)
+constexpr vk::QueueFlags kGraphicsQueue = vk::QueueFlagBits::eGraphics | vk::QueueFlagBits::eCompute;
+
 /**
- * The barrier of shaderWriteBarrier: from the storage writes (images, buffers, atomics) of earlier compute, vertex
- * and fragment shaders to the uses by later commands.
+ * The barrier of shaderWriteBarrier: from the storage writes (images, buffers, atomics) of earlier shaders to the uses
+ * by later commands. The stages are those the command buffer's queue supports: compute, vertex and fragment shaders
+ * on a graphics queue, compute shaders only on a compute queue without graphics (e.g. a dedicated compute queue),
+ * where VertexInput and Attachment are not allowed.
  */
-SAIGA_VULKAN_API vk::MemoryBarrier2 shaderWriteMemoryBarrier(ShaderWriteUse uses);
+SAIGA_VULKAN_API vk::MemoryBarrier2 shaderWriteMemoryBarrier(ShaderWriteUse uses,
+                                                             vk::QueueFlags queue = kGraphicsQueue);
 
 /**
  * The counterpart of glMemoryBarrier: makes what earlier shaders wrote to storage images and storage buffers visible
- * to the uses by later commands of the command buffer, with one global memory barrier (synchronization2).
+ * to the uses by later commands of the command buffer, with one global memory barrier (synchronization2). `queue`:
+ * the capabilities of the command buffer's queue (see shaderWriteMemoryBarrier).
  *
  *   glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT)
  *   -> shaderWriteBarrier(cmd, ShaderWriteUse::SampledRead | ShaderWriteUse::StorageImage)
@@ -68,7 +75,8 @@ SAIGA_VULKAN_API vk::MemoryBarrier2 shaderWriteMemoryBarrier(ShaderWriteUse uses
  * this barrier; a change of the layout (e.g. to eShaderReadOnlyOptimal) is an image barrier
  * (Texture::transitionImageLayout) instead.
  */
-SAIGA_VULKAN_API void shaderWriteBarrier(vk::CommandBuffer cmd, ShaderWriteUse uses);
+SAIGA_VULKAN_API void shaderWriteBarrier(vk::CommandBuffer cmd, ShaderWriteUse uses,
+                                         vk::QueueFlags queue = kGraphicsQueue);
 
 }  // namespace Vulkan
 }  // namespace Saiga

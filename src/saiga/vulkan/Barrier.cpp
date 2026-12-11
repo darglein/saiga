@@ -4,7 +4,7 @@
  * See LICENSE file for more information.
  */
 
-#include "Barrier.h"
+#include "saiga/vulkan/Barrier.h"
 
 #include "saiga/core/util/assert.h"
 
@@ -12,13 +12,20 @@ namespace Saiga
 {
 namespace Vulkan
 {
-vk::MemoryBarrier2 shaderWriteMemoryBarrier(ShaderWriteUse uses)
+vk::MemoryBarrier2 shaderWriteMemoryBarrier(ShaderWriteUse uses, vk::QueueFlags queue)
 {
     SAIGA_ASSERT((uint32_t(uses) & ~uint32_t(ShaderWriteUse::AllUses)) == 0, "shaderWriteMemoryBarrier: unknown use");
     using Stage  = vk::PipelineStageFlagBits2;
     using Access = vk::AccessFlagBits2;
-    const vk::PipelineStageFlags2 shaders =
-        Stage::eComputeShader | Stage::ePreRasterizationShaders | Stage::eFragmentShader;
+    // Only the stages the queue supports (a compute-only queue has no graphics stages)
+    const bool graphics = bool(queue & vk::QueueFlagBits::eGraphics);
+    SAIGA_ASSERT(graphics || (queue & vk::QueueFlagBits::eCompute),
+                 "shaderWriteMemoryBarrier: a queue without shaders");
+    SAIGA_ASSERT(
+        graphics || (uses & (ShaderWriteUse::VertexInput | ShaderWriteUse::Attachment)) == ShaderWriteUse::None,
+        "shaderWriteMemoryBarrier: vertex input and attachments need a graphics queue");
+    vk::PipelineStageFlags2 shaders = Stage::eComputeShader;
+    if (graphics) shaders |= Stage::ePreRasterizationShaders | Stage::eFragmentShader;
 
     vk::MemoryBarrier2 barrier;
     barrier.srcStageMask  = shaders;
@@ -45,10 +52,10 @@ vk::MemoryBarrier2 shaderWriteMemoryBarrier(ShaderWriteUse uses)
     return barrier;
 }
 
-void shaderWriteBarrier(vk::CommandBuffer cmd, ShaderWriteUse uses)
+void shaderWriteBarrier(vk::CommandBuffer cmd, ShaderWriteUse uses, vk::QueueFlags queue)
 {
     if (uses == ShaderWriteUse::None) return;
-    const vk::MemoryBarrier2 barrier = shaderWriteMemoryBarrier(uses);
+    const vk::MemoryBarrier2 barrier = shaderWriteMemoryBarrier(uses, queue);
     cmd.pipelineBarrier2(vk::DependencyInfo({}, barrier, nullptr, nullptr));
 }
 

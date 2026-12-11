@@ -205,6 +205,15 @@ TEST(VulkanBarrier, ShaderWriteUses)
 
     auto none = Vulkan::shaderWriteMemoryBarrier(Use::None);
     EXPECT_FALSE(none.dstStageMask);
+
+    // A compute queue without graphics: only the compute shader stage (the queue supports no other shader stage)
+    auto compute = Vulkan::shaderWriteMemoryBarrier(Use::StorageBuffer | Use::IndirectArguments | Use::HostRead,
+                                                    vk::QueueFlagBits::eCompute);
+    EXPECT_EQ(compute.srcStageMask, vk::PipelineStageFlags2(Stage::eComputeShader));
+    EXPECT_FALSE(compute.dstStageMask & (Stage::eFragmentShader | Stage::ePreRasterizationShaders));
+    EXPECT_TRUE(compute.dstStageMask & Stage::eComputeShader);
+    EXPECT_TRUE(compute.dstStageMask & Stage::eDrawIndirect);
+    EXPECT_TRUE(compute.dstStageMask & Stage::eHost);
 }
 
 // A compute shader's storage buffer writes, visible to the host after shaderWriteBarrier(HostRead) and the wait
