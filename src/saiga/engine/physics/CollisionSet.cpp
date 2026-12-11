@@ -5,7 +5,8 @@
  */
 
 // The collision sets of worlds without streaming (S28 P12): per space the chunks around the centre bodies (host: roots
-// with a non-static RigidBody; client: replicated roots with a Collider and the own players) have their colliders:
+// with a non-static RigidBody and, S29a, its characters; client: replicated roots with a Collider (incl. its own
+// characters) and the own players) have their colliders:
 // within PhysicsConfig::requiredMargin of a centre's bounds built synchronously at the start of phase 5 (ChunkId
 // order), within prefetchRadius on the streaming pool (inline in synchronous mode), dropped beyond prefetchRadius +
 // 64 m of every centre. Reads Transform, Collider, Parent, Player.
@@ -118,6 +119,12 @@ void PhysicsWorld::Impl::updateCollisionSets()
             // step, its chunks are built first (CodeRabbit: the old space held it for its first step)
             const Transform& t = reg.read<Transform>(b.entity);
             addCentre(t.space(), t.position(), b.radius);
+        }
+        // S29a (C4b, C9): the characters this peer simulates
+        for (const auto& [index, c] : characters)
+        {
+            const Transform& t = reg.read<Transform>(c.entity);
+            addCentre(t.space(), t.position(), c.radius);
         }
     }
     else

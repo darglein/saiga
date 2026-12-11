@@ -1229,14 +1229,14 @@ void EngineApp::engineTab()
         else
             ImGui::TextDisabled("save: no save directory (--save <dir>)");
     }
-    // S28a: the physics in one line (bodies, Jolt systems, colliders, contacts, the last physics step)
+    // S28a: the physics in one line (bodies, S29a characters, Jolt systems, colliders, contacts, the last physics step)
     {
         const PhysicsStats& ps = gameWorld->physics().stats();
         ImGui::Text(
-            "physics: %u bodies (%u active, %u frozen, %u held), %u spaces, %u terrain colliders, %u cells, "
-            "%llu contacts, %.2f ms",
-            ps.bodies, ps.active, ps.frozen, ps.held, ps.spaces, ps.terrainColliders, ps.cells,
-            (unsigned long long)ps.contacts, ps.stepMs);
+            "physics: %u bodies (%u active, %u frozen, %u held), %u characters (%llu holds), %u spaces, %u terrain "
+            "colliders, %u cells, %llu contacts, %.2f ms",
+            ps.bodies, ps.active, ps.frozen, ps.held, ps.characters, (unsigned long long)ps.characterHolds, ps.spaces,
+            ps.terrainColliders, ps.cells, (unsigned long long)ps.contacts, ps.stepMs);
         if (ps.overflows > 0)
         {
             ImGui::SameLine();

@@ -396,6 +396,9 @@ void PhysicsWorld::Impl::attachResidency()
 
 void PhysicsWorld::terrainChanged(SpaceId space, const SampleRect& box)
 {
+    // S29a: the characters of the space check their feet against the new surface before their next update
+    for (auto& [index, c] : impl->characters)
+        if (c.space == space) c.terrainCheck = true;
     impl->terrainChanged(space, box);
 }
 
@@ -409,6 +412,11 @@ void PhysicsWorld::dropAllBodies()
     std::vector<uint32_t> indices;
     for (const auto& kv : impl->bodies) indices.push_back(kv.first);
     for (uint32_t i : indices) impl->removeBody(i);
+    // S29a (C11): the characters too (recreated from the loaded components in the next phase 5)
+    indices.clear();
+    for (const auto& kv : impl->characters) indices.push_back(kv.first);
+    for (uint32_t i : indices) impl->removeCharacter(i);
+    impl->characterOverflow.clear();
     impl->marked.clear();
     impl->markedSet.clear();
 }

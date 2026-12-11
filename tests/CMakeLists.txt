@@ -287,6 +287,8 @@ if (MODULE_ENGINE)
     saiga_test(test_engine_physics_benchmark.cpp "saiga_engine")
     # S28b: wheeled vehicles (WheeledVehicle on Jolt's VehicleConstraint)
     saiga_test(test_engine_vehicle.cpp "saiga_engine")
+    # S29a: characters (CharacterBody on Jolt's CharacterVirtual, the character_physics mover)
+    saiga_test(test_engine_character.cpp "saiga_engine")
 
     # Compile-fail tests of the visit field rules (docs/engine_design.md §7.2): case 0 must compile, the others must
     # fail with their static_assert message. The targets are not built by default; ctest builds them one at a time.

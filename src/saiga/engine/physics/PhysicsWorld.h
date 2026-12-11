@@ -68,17 +68,20 @@ class SAIGA_ENGINE_API PhysicsWorld
     // ---- motion through RigidBody (P8): a declared system needs writes<RigidBody>() (no physics resource)
 
     // Dynamic bodies: RigidBody::linearVelocity += impulse / mass (Jolt's centre-of-mass impulse); applied to the body
-    // in the next phase 5
+    // in the next phase 5. Characters (CharacterBody) are refused by both (they move by intent and ownerImpulse)
     void addImpulse(Entity e, const Vec3& impulse);
     void setVelocity(Entity e, const Vec3& v);
+    // RigidBody::linearVelocity; a character's CharacterBody::velocity + externalVelocity
     Vec3 velocity(Entity e) const;
 
     const PhysicsStats& stats() const;
 
     // ---- tests and tools
 
-    // The entity has a Jolt body now (created in phase 5)
+    // The entity has a Jolt body now (created in phase 5; false for a character this peer simulates)
     bool hasBody(Entity e) const;
+    // S29a: a CharacterVirtual exists for e on this peer (a character it owns; created in phase 5)
+    bool hasCharacter(Entity e) const;
     // The body's motion type in Jolt (a frozen or held body is Static); Count: no body
     MotionType bodyMotionType(Entity e) const;
     // The body is active (not sleeping) in Jolt
@@ -93,6 +96,10 @@ class SAIGA_ENGINE_API PhysicsWorld
 
     // The physics system (phase 5, exclusive; both roles: a client consumes the log only)
     void step(double dt);
+    // S29a: the character mover (characterPhysicsSystem, phase 5 after step, exclusive, both roles)
+    void stepCharacters(double dt);
+    // S29a (C4): a client received an in-place Collider change of e (no structural record): its character is recreated
+    void colliderChanged(Entity e);
     // World::setWorkerThreads (between steps): Jolt's job system follows the world's worker count (P5)
     void setWorkerThreads(int n);
     // World::onTerrainChanged (every applied change, both roles): the built chunk colliders the box touches are patched

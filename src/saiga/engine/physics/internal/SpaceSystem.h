@@ -12,6 +12,7 @@
 
 #include "saiga/core/math/ChunkId.h"
 #include "saiga/engine/physics/PhysicsConfig.h"
+#include "saiga/engine/physics/PhysicsTypes.h"
 #include "saiga/engine/physics/internal/JoltIncludes.h"
 
 #include <cstdint>
@@ -24,18 +25,33 @@ namespace Saiga
 {
 namespace Engine
 {
+struct CharacterBody;
+
 namespace PhysicsDetail
 {
-// Object layers (P6): static and frozen bodies and every world collider; dynamic and kinematic bodies; S29's
-// characters; sensors (contacts only)
+// Object layers (P6): static and frozen bodies and every world collider; dynamic and kinematic bodies; the bodies of
+// characters this peer does not simulate (S29a C6: the host's forced-kinematic body of a client-owned character,
+// S29b's proxies); sensors (contacts only); the inner bodies of the characters this peer simulates (they meet each
+// other through the space's character list, so a mover never sees them: collides with Moving and Trigger only); the
+// same as Character for characters with collideWithCharacters false (no mover collides with them)
 namespace Layer
 {
-constexpr JPH::ObjectLayer NonMoving = 0;
-constexpr JPH::ObjectLayer Moving    = 1;
-constexpr JPH::ObjectLayer Character = 2;
-constexpr JPH::ObjectLayer Trigger   = 3;
-constexpr JPH::ObjectLayer Count     = 4;
+constexpr JPH::ObjectLayer NonMoving            = 0;
+constexpr JPH::ObjectLayer Moving               = 1;
+constexpr JPH::ObjectLayer Character            = 2;
+constexpr JPH::ObjectLayer Trigger              = 3;
+constexpr JPH::ObjectLayer CharacterInner       = 4;
+constexpr JPH::ObjectLayer CharacterPassThrough = 5;
+constexpr JPH::ObjectLayer Count                = 6;
 }  // namespace Layer
+
+// The object layer of a body (S29a C6b, one function for every peer): a Trigger collider is a sensor; a body of a
+// character (CharacterBody: the host's forced body of a client-owned character, S29b's proxies) is Character or
+// CharacterPassThrough by its collideWithCharacters; otherwise by the requested type (NonMoving for a static body that
+// is not forced kinematic, else Moving; Collider::layer Character without CharacterBody counts as Auto). The inner
+// bodies of simulated characters are CharacterInner (set at their creation)
+JPH::ObjectLayer objectLayerOf(CollisionLayer layer, MotionType type, bool forcedKinematic,
+                               const CharacterBody* character);
 
 const JPH::BroadPhaseLayerInterface& broadPhaseLayers();
 const JPH::ObjectVsBroadPhaseLayerFilter& objectVsBroadPhaseFilter();
@@ -119,6 +135,11 @@ struct SpaceSystem
     // tree frees nodes only there, so a space whose Update does not run (clients, no active bodies) rebuilds it
     // after kBroadPhaseChurn changes (review round 3: collider churn exhausted the tree's nodes and aborted)
     uint32_t broadPhaseChurn = 0;
+    // S29a (C6): the characters of this space that this peer simulates and that collide with characters, in entity
+    // order (CharacterVsCharacterCollisionSimple: they push each other); rebuilt when one is added, removed or changes
+    // collideWithCharacters
+    JPH::CharacterVsCharacterCollisionSimple characterList;
+    bool characterListDirty = false;
 };
 
 // Body adds / removes of a space after which the physics system rebuilds a broad phase that Update did not rebuild

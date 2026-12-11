@@ -21,5 +21,11 @@ class World;
 // and RigidBody of active dynamic bodies; emits ContactEvent
 SAIGA_ENGINE_API void physicsSystem(World& world, double dt);
 
+// S29a: phase 5, both roles, exclusive (it mutates Jolt), after physics: the characters this peer owns (Collider +
+// RigidBody + CharacterBody), in entity order, move with Jolt's CharacterVirtual from their CharacterIntent (C5; held
+// where the colliders are missing, C9). Reads Transform, CharacterIntent, CharacterBody settings; writes Transform
+// position, CharacterBody state, CharacterIntent::jumpSpeed (consumed)
+SAIGA_ENGINE_API void characterPhysicsSystem(World& world, double dt);
+
 }  // namespace Engine
 }  // namespace Saiga

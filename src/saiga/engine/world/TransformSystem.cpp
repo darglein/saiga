@@ -8,6 +8,7 @@
 
 #include "saiga/engine/world/TransformSystem.h"
 
+#include "saiga/engine/components/CharacterBody.h"
 #include "saiga/engine/components/CharacterIntent.h"
 #include "saiga/engine/components/LocalTransform.h"
 #include "saiga/engine/components/Parent.h"
@@ -160,9 +161,11 @@ void registerEngineSystems(SystemList& systems)
     systems.add(Phase::Gameplay, "player_control", playerControlSystem, RunOn::Both,
                 SystemAccess().view<const Player, const PlayerInput, CharacterIntent>());
     // chunkReady / spaceHasTerrain (Residency read), residency().statsForUpdate().moverHolds (Residency write)
+    // S29a: it skips entities with CharacterBody (character_physics moves them)
     systems.add(Phase::Gameplay, "character_move", characterMoveSystem, RunOn::Both,
                 SystemAccess()
                     .view<Transform, const CharacterIntent>()
+                    .reads<CharacterBody>()
                     .reads(SystemResource::Terrain)
                     .reads(SystemResource::Residency)
                     .writes(SystemResource::Residency));
@@ -170,6 +173,8 @@ void registerEngineSystems(SystemList& systems)
     systems.add(Phase::Physics, "owner_pose", ownerPoseSystem, RunOn::Host);
     // S28a (§11): the bodies, Jolt's update, the write-back and the contacts (both roles: a client consumes the log)
     systems.add(Phase::Physics, "physics", physicsSystem, RunOn::Both);
+    // S29a (C3): the characters this peer owns, after Jolt's update (exclusive: it mutates Jolt)
+    systems.add(Phase::Physics, "character_physics", characterPhysicsSystem, RunOn::Both);
     systems.add(Phase::Transform, "spatial_grid", spatialGridSystem, RunOn::Both);
     // After the hierarchy and the grid: the tick intervals use the positions of this step
     systems.add(Phase::Transform, "tick", tickSystem, RunOn::Both);
