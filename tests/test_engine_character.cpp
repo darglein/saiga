@@ -8,6 +8,7 @@
 // by character_physics in phase 5 from CharacterIntent; the layers, holds, save/load, unloading, space moves, character
 // vs character, pushing, contacts and the floor-plane opt-out.
 
+#include "saiga/engine/components/LocalTransform.h"
 #include "saiga/engine/components/Parent.h"
 #include "saiga/engine/components/SpaceLink.h"
 #include "saiga/engine/core/Profiler.h"
@@ -24,6 +25,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -163,6 +165,35 @@ TEST(CharacterBody, CreatedOnTheOwner)
     }
 }
 
+// C2, both roles (review): a client-owned character whose RigidBody is not Kinematic gets no forced body on the host
+// (a data error the host logs; its owning client cannot tell and still moves its CharacterVirtual)
+TEST(CharacterBody, RefusedClientOwnedType)
+{
+    Pair p;
+    const Entity e                  = clientCharacter(p.host(), Vec3(100, 0, 100));
+    p.host().get<RigidBody>(e).type = MotionType::Dynamic;
+    ASSERT_TRUE(p.peers.stepUntil([&]() { return p.onClient(e).valid(); }));
+    p.peers.step(2);
+    EXPECT_FALSE(p.host().physics().hasBody(e));
+    EXPECT_FALSE(p.host().physics().hasCharacter(e));
+    EXPECT_TRUE(p.client().physics().hasCharacter(p.onClient(e)));
+}
+
+// C6b (review): Collider::layer Character on an entity without CharacterBody is not a character body: a static box with
+// it is world geometry that a pass-through character (collideWithCharacters false) still collides with
+TEST(CharacterBody, CharacterLayerWithoutCharacterBody)
+{
+    World w(characterSetup());
+    const Entity box           = staticBox(w, Vec3(102, 1, 100), Vec3(0.5, 1, 2));
+    w.get<Collider>(box).layer = CollisionLayer::Character;
+    CharacterBody b;
+    b.collideWithCharacters = false;
+    const Entity e          = spawnCharacter(w, Vec3(100, 0, 100), b);
+    walk(w, e, Vec3(2, 0, 0));
+    w.step(90);
+    EXPECT_LT(pos(w, e).x(), 101.5 - kRadius + 0.05);
+}
+
 // C2: a child, a Dynamic RigidBody, a triangle mesh, a trigger and invalid settings give no character (and no body)
 TEST(CharacterBody, RefusedSetups)
 {
@@ -214,7 +245,7 @@ TEST(CharacterBody, RefusedSetups)
                 b.stickDown = -0.1;
                 break;
             default:
-                b.velocity = Vec3(INFINITY, 0, 0);
+                b.velocity = Vec3(std::numeric_limits<double>::infinity(), 0, 0);
                 break;
         }
         invalid.push_back(spawnCharacter(w, Vec3(120 + 4 * i, 0, 100), b));
@@ -488,10 +519,11 @@ TEST(CharacterBody, CollideWithCharactersChanged)
 }
 
 // C8: a resting character marks no Transform and does not change CharacterBody over 60 steps
-TEST(CharacterBody, IdleWritesNothing)
+namespace
 {
-    World w(characterSetup());
-    const Entity e = spawnCharacter(w, Vec3(100, 0, 100));
+// C8: a resting character marks no Transform and keeps its CharacterBody over 60 steps
+void expectIdle(World& w, Entity e, const char* where)
+{
     w.step(30);
     const CharacterBody before = body(w, e);
     const Vec3 p               = pos(w, e);
@@ -499,12 +531,60 @@ TEST(CharacterBody, IdleWritesNothing)
     {
         w.step();
         const std::vector<uint32_t>& changed = w.changedTransforms();
-        EXPECT_EQ(std::count(changed.begin(), changed.end(), e.index), 0) << "step " << i;
+        EXPECT_EQ(std::count(changed.begin(), changed.end(), e.index), 0) << where << ", step " << i;
     }
-    EXPECT_EQ(pos(w, e), p);
-    EXPECT_EQ(body(w, e).velocity, before.velocity);
-    EXPECT_EQ(body(w, e).groundNormal, before.groundNormal);
-    EXPECT_EQ(body(w, e).ground, before.ground);
+    EXPECT_EQ(pos(w, e), p) << where;
+    EXPECT_EQ(body(w, e).velocity, before.velocity) << where;
+    EXPECT_EQ(body(w, e).groundNormal, before.groundNormal) << where;
+    EXPECT_EQ(body(w, e).ground, before.ground) << where;
+}
+}  // namespace
+
+// Regression (review): an idle character crept down every walkable slope (Jolt projects gravity onto the ground; the
+// mover had no sample listener), so C8 held only on flat ground: flat, a 30-degree ramp and sloped height-field terrain
+TEST(CharacterBody, IdleWritesNothing)
+{
+    {
+        World w(characterSetup());
+        expectIdle(w, spawnCharacter(w, Vec3(100, 0, 100)), "flat");
+    }
+    {
+        World w(characterSetup());
+        const double x = kObstacleX + 2;
+        expectIdle(w, spawnCharacter(w, Vec3(x, 2 * std::tan(3.14159265358979323846 / 6) + 0.05, kRamp30Z)), "ramp30");
+    }
+    {
+        World w(hookSetup(periodic4096Hook));
+        const double x = 37, z = 53;
+        expectIdle(w, spawnCharacter(w, Vec3(x, w.terrainHeight(0, x, z) + 0.05, z)), "terrain");
+    }
+}
+
+// Regression (review): a character collided with the solid kinematic child bodies of its own subtree (re-placed only
+// after the mover), and an overlapping child propelled it (22 m in 120 steps)
+TEST(CharacterBody, IgnoresOwnChildBodies)
+{
+    World w(characterSetup());
+    const Entity e     = spawnCharacter(w, Vec3(100, 0, 100));
+    const Entity child = spawnBox(w, Vec3(100, 1, 100), Vec3(0.3, 0.3, 0.3), MotionType::Kinematic);
+    w.add<Parent>(child, Parent{e});
+    LocalTransform local;
+    local.position = Vec3(0.2, 1, 0);
+    w.add<LocalTransform>(child, local);
+    w.step(120);
+    EXPECT_LT((pos(w, e) - Vec3(100, 0, 100)).norm(), 0.01);
+}
+
+// Regression (review): Collider + RigidBody + CharacterBody without a CharacterIntent created a character that never
+// moved, without a log line: a missing intent is a zero intent (it falls and lands)
+TEST(CharacterBody, MovesWithoutIntent)
+{
+    World w(characterSetup());
+    const Entity e = spawnCharacter(w, Vec3(100, 2, 100));
+    w.remove<CharacterIntent>(e);
+    w.step(90);
+    EXPECT_NEAR(pos(w, e).y(), 0, 0.02);
+    EXPECT_EQ(body(w, e).ground, GroundState::OnGround);
 }
 
 // C9: a character on a chunk whose colliders are not built (an asynchronous streaming world, the hook latched) is held:
@@ -799,12 +879,21 @@ TEST(CharacterBody, InnerBodyOverflow)
     const Entity box = spawnBox(w, Vec3(120, 0.5, 100), Vec3(0.5, 0.5, 0.5), MotionType::Static);
     w.step();
     const Entity e = spawnCharacter(w, Vec3(100, 0, 100));
+    const Entity f = spawnCharacter(w, Vec3(104, 0, 100));
     w.step(3);
     EXPECT_FALSE(w.physics().hasCharacter(e));
+    EXPECT_FALSE(w.physics().hasCharacter(f));
     EXPECT_GE(w.physics().stats().overflows, 1u);
+    // One freed body: the first character (by index) is created, the second still does not fit
     w.destroy(box);
     w.step(2);
     EXPECT_TRUE(w.physics().hasCharacter(e));
+    EXPECT_FALSE(w.physics().hasCharacter(f));
+    // Regression (review): after a removal the second character was retried (and counted) in every step, because the
+    // freed flag was only cleared while a chunk was incomplete
+    const uint64_t overflows = w.physics().stats().overflows;
+    w.step(20);
+    EXPECT_EQ(w.physics().stats().overflows, overflows);
 }
 
 // character_move (the kinematic mover) skips entities with CharacterBody

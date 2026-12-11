@@ -61,11 +61,12 @@ void PhysicsWorld::step(double dt)
         else
             m.lastContacts.clear();
         m.lastContactsStep = m.w.stepIndex();
-        // S29a (C4b): characters whose inner body did not fit are retried once capacity was freed (before the chunks'
-        // retry takes the flag)
+        m.consumeLog();
+        // S29a (C4b): characters whose inner body did not fit are retried once capacity was freed (after the log's
+        // removals, before the chunks' retry, which always takes the flag: review, an overflowed character was
+        // retried every step while no chunk was incomplete)
         if (m.capacityFreed && !m.characterOverflow.empty())
             for (Entity e : m.characterOverflow) m.markForCreation(e);
-        m.consumeLog();
         m.retryIncomplete();
         m.createMarked();
         m.updateCollisionSets();

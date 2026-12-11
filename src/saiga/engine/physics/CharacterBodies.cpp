@@ -58,6 +58,22 @@ class MoverLayers final : public JPH::ObjectLayerFilter
     bool characters;
 };
 
+// Jolt's character sample: a character with no intent does not slide down walkable ground that does not move (review:
+// idle characters crept downhill every step, so C8's "idle characters write nothing" held only on flat ground)
+class MoverListener final : public JPH::CharacterContactListener
+{
+   public:
+    bool allowSliding = true;
+    void OnContactSolve(const JPH::CharacterVirtual* character, const JPH::BodyID&, const JPH::SubShapeID&,
+                        JPH::RVec3Arg, JPH::Vec3Arg normal, JPH::Vec3Arg contactVelocity, const JPH::PhysicsMaterial*,
+                        JPH::Vec3Arg, JPH::Vec3& newVelocity) override
+    {
+        if (!allowSliding && contactVelocity.IsNearZero() && !character->IsSlopeTooSteep(normal))
+            newVelocity = JPH::Vec3::sZero();
+    }
+};
+
+
 bool sameBits(const Vec3& a, const Vec3& b)
 {
     return std::memcmp(a.data(), b.data(), 3 * sizeof(double)) == 0;
@@ -272,6 +288,7 @@ void PhysicsWorld::Impl::rebuildCharacterList(SpaceSystem& s)
     s.characterListDirty = false;
 }
 
+
 void PhysicsWorld::Impl::stepCharacters(double dt)
 {
     Profiler& p = w.profiler();
@@ -290,200 +307,252 @@ void PhysicsWorld::Impl::stepCharacters(double dt)
     const bool host      = w.isHost();
     const bool streaming = w.streaming();
     const Vec3 gravity   = cfg.gravity;
+    // A character does not collide with the bodies of its own subtree (review: a solid kinematic child overlapping the
+    // capsule propelled its character; children are re-placed only after the mover)
+    class OwnSubtreeFilter final : public JPH::BodyFilter
+    {
+       public:
+        OwnSubtreeFilter(const Impl& impl, Entity root) : impl(impl), root(root) {}
+        bool ShouldCollideLocked(const JPH::Body& body) const override
+        {
+            const uint64_t user = body.GetUserData();
+            if (user & kColliderTag) return true;
+            const Entity e = impl.entityAt(uint32_t(user & 0xffffffffu));
+            if (!e.valid() || (e.generation & 0x7fffffffu) != uint32_t((user >> 32) & 0x7fffffffu)) return true;
+            return e == root || impl.w.rootOf(e) != root;
+        }
+
+       private:
+        const Impl& impl;
+        Entity root;
+    };
     JPH::BroadPhaseLayerFilter broadPhase;
-    JPH::BodyFilter bodies;
     JPH::ShapeFilter shapes;
+    MoverListener listener;
     uint64_t holds = 0;
-    w.ownedBy<const Transform, CharacterIntent, CharacterBody>(w.localPeer())
-        .each(
-            [&](Entity e, const Transform& t, CharacterIntent& intent, CharacterBody& body)
+    // Every character of this peer in entity-index order (the table is keyed by index). Frozen (not Simulated) and
+    // held characters are not moved; their Jolt velocity is zeroed, because other characters read it as the contact's
+    // velocity (review: a character frozen mid-walk pushed the ones touching it). A missing CharacterIntent is a zero
+    // intent (review: a character without one was created and never moved, without a log line)
+    std::vector<Entity> table;
+    table.reserve(characters.size());
+    for (const auto& [index, entry] : characters) table.push_back(entry.entity);
+    for (Entity e : table)
+    {
+        auto it0 = characters.find(e.index);
+        if (it0 == characters.end() || it0->second.entity != e || !reg.alive(e)) continue;
+        const bool moved = (reg.flags(e) & Registry::kSimulated) != 0;
+        if (!moved)
+        {
+            it0->second.character->SetLinearVelocity(JPH::Vec3::sZero());
+            // C4: a frozen character moved to another space leaves the old one at once (S28 bodies do the same)
+            if (reg.read<Transform>(e).space() != it0->second.space)
             {
-                auto it = characters.find(e.index);
-                if (it == characters.end() || it->second.entity != e) return;
-                // C4: another space's system (velocity from the component)
-                if (t.space() != it->second.space)
+                removeCharacter(e.index);
+                createCharacter(e);
+            }
+            continue;
+        }
+        CharacterIntent noIntent;
+        CharacterIntent* intentPtr = reg.tryGet<CharacterIntent>(e);
+        CharacterIntent& intent    = intentPtr ? *intentPtr : noIntent;
+        CharacterBody& body        = reg.get<CharacterBody>(e);
+        const Transform& t         = reg.read<Transform>(e);
+        [&]()
+        {
+            auto it = characters.find(e.index);
+            if (it == characters.end() || it->second.entity != e) return;
+            // C4: another space's system (velocity from the component)
+            if (t.space() != it->second.space)
+            {
+                removeCharacter(e.index);
+                createCharacter(e);
+                it = characters.find(e.index);
+                if (it == characters.end()) return;
+                if (SpaceSystem* s = space(it->second.space)) rebuildCharacterList(*s);
+            }
+            CharacterEntry& c        = it->second;
+            JPH::CharacterVirtual& v = *c.character;
+            SpaceSystem& sp          = *space(c.space);
+            std::string error;
+            if (!validCharacterBody(body, error))
+            {
+                logOnce(e, "a CharacterBody with invalid values: " + error + " (not moved)");
+                v.SetLinearVelocity(JPH::Vec3::sZero());
+                return;
+            }
+            const OwnSubtreeFilter bodies(*this, e);
+            v.SetListener(&listener);
+            // Settings changed by the game, in place
+            if (body.mass != c.mass)
+            {
+                v.SetMass(float(body.mass));
+                c.mass = body.mass;
+            }
+            if (body.maxStrength != c.maxStrength)
+            {
+                v.SetMaxStrength(float(body.maxStrength));
+                c.maxStrength = body.maxStrength;
+            }
+            if (body.maxSlope != c.maxSlope)
+            {
+                v.SetMaxSlopeAngle(float(body.maxSlope));
+                c.maxSlope = body.maxSlope;
+            }
+            if (body.collideWithCharacters != c.collideWithCharacters)
+            {
+                c.collideWithCharacters = body.collideWithCharacters;
+                rebuildCharacterList(sp);
+            }
+            const MoverLayers layers(c.collideWithCharacters);
+            // C10: a game move (a position that differs from the last written one) and the game's rotation
+            if (!sameBits(t.position(), c.lastPos))
+            {
+                if (t.position().allFinite())
                 {
-                    removeCharacter(e.index);
-                    createCharacter(e);
-                    it = characters.find(e.index);
-                    if (it == characters.end()) return;
-                    if (SpaceSystem* s = space(it->second.space)) rebuildCharacterList(*s);
+                    v.SetPosition(toR(t.position()));
+                    c.refresh = true;
                 }
-                CharacterEntry& c        = it->second;
-                JPH::CharacterVirtual& v = *c.character;
-                SpaceSystem& sp          = *space(c.space);
-                std::string error;
-                if (!validCharacterBody(body, error))
+                else
+                    logOnce(e, "a non-finite position (the move is ignored)");
+                c.lastPos = t.position();
+            }
+            if (!sameBits(t.rotation(), c.lastRot))
+            {
+                v.SetRotation(toQ(t.rotation()));
+                c.lastRot = t.rotation();
+            }
+            if (c.terrainCheck)
+            {
+                c.terrainCheck  = false;
+                const Vec3 feet = fromR(v.GetPosition());
+                if (w.spaceHasTerrain(c.space))
                 {
-                    logOnce(e, "a CharacterBody with invalid values: " + error + " (not moved)");
-                    return;
-                }
-                // Settings changed by the game, in place
-                if (body.mass != c.mass)
-                {
-                    v.SetMass(float(body.mass));
-                    c.mass = body.mass;
-                }
-                if (body.maxStrength != c.maxStrength)
-                {
-                    v.SetMaxStrength(float(body.maxStrength));
-                    c.maxStrength = body.maxStrength;
-                }
-                if (body.maxSlope != c.maxSlope)
-                {
-                    v.SetMaxSlopeAngle(float(body.maxSlope));
-                    c.maxSlope = body.maxSlope;
-                }
-                if (body.collideWithCharacters != c.collideWithCharacters)
-                {
-                    c.collideWithCharacters = body.collideWithCharacters;
-                    rebuildCharacterList(sp);
-                }
-                const MoverLayers layers(c.collideWithCharacters);
-                // C10: a game move (a position that differs from the last written one) and the game's rotation
-                if (!sameBits(t.position(), c.lastPos))
-                {
-                    if (t.position().allFinite())
+                    const double h = w.terrainHeight(c.space, feet.x(), feet.z());
+                    if (feet.y() < h)
                     {
-                        v.SetPosition(toR(t.position()));
+                        v.SetPosition(toR(Vec3(feet.x(), h, feet.z())));
                         c.refresh = true;
                     }
-                    else
-                        logOnce(e, "a non-finite position (the move is ignored)");
-                    c.lastPos = t.position();
                 }
-                if (!sameBits(t.rotation(), c.lastRot))
+            }
+            if (c.refresh)
+            {
+                v.RefreshContacts(broadPhase, layers, bodies, shapes, tempAllocator());
+                c.refresh = false;
+            }
+            // C5: the velocity from the component's vertical speed, the ground and the intent
+            v.UpdateGroundVelocity();
+            const Vec3 g        = gravity * body.gravityFactor;
+            const Vec3 groundV  = fromF(v.GetGroundVelocity());
+            const bool onGround = v.GetGroundState() == JPH::CharacterBase::EGroundState::OnGround;
+            Vec3 vel = (onGround && body.velocity.y() - groundV.y() < 0.1) ? groundV : Vec3(0, body.velocity.y(), 0);
+            const double jump = std::isfinite(intent.jumpSpeed) ? intent.jumpSpeed : 0.0;
+            if (jump > 0) vel.y() = (onGround ? groundV.y() : 0.0) + jump;
+            Vec3 desired = intent.desiredVelocity;
+            if (!desired.allFinite())
+            {
+                logOnce(e, "a non-finite CharacterIntent::desiredVelocity (ignored)");
+                desired = Vec3::Zero();
+            }
+            Vec3 external = Vec3(body.externalVelocity.x(), 0, body.externalVelocity.z());
+            vel += g * dt + Vec3(desired.x(), 0, desired.z()) + external;
+            // C9: held where the colliders under the character (now and after the step) are missing
+            bool held        = false;
+            const Vec3& from = t.position();
+            const Vec3 to    = from + vel * dt;
+            for (const Vec3* q : {&from, &to})
+            {
+                chunksAround(c.space, q->x(), q->z(), c.radius, scratchChunks);
+                for (const ChunkId& chunk : scratchChunks)
                 {
-                    v.SetRotation(toQ(t.rotation()));
-                    c.lastRot = t.rotation();
-                }
-                if (c.terrainCheck)
-                {
-                    c.terrainCheck  = false;
-                    const Vec3 feet = fromR(v.GetPosition());
-                    if (w.spaceHasTerrain(c.space))
+                    if (!chunkReady(chunk) ||
+                        (streaming && !w.chunkReady(chunk.space, (double(chunk.x) + 0.5) * chunkSize,
+                                                    (double(chunk.z) + 0.5) * chunkSize)))
                     {
-                        const double h = w.terrainHeight(c.space, feet.x(), feet.z());
-                        if (feet.y() < h)
-                        {
-                            v.SetPosition(toR(Vec3(feet.x(), h, feet.z())));
-                            c.refresh = true;
-                        }
+                        held = true;
+                        break;
                     }
                 }
-                if (c.refresh)
-                {
-                    v.RefreshContacts(broadPhase, layers, bodies, shapes, tempAllocator());
-                    c.refresh = false;
-                }
-                // C5: the velocity from the component's vertical speed, the ground and the intent
-                v.UpdateGroundVelocity();
-                const Vec3 g        = gravity * body.gravityFactor;
-                const Vec3 groundV  = fromF(v.GetGroundVelocity());
-                const bool onGround = v.GetGroundState() == JPH::CharacterBase::EGroundState::OnGround;
-                Vec3 vel =
-                    (onGround && body.velocity.y() - groundV.y() < 0.1) ? groundV : Vec3(0, body.velocity.y(), 0);
-                const double jump = std::isfinite(intent.jumpSpeed) ? intent.jumpSpeed : 0.0;
-                if (jump > 0) vel.y() = (onGround ? groundV.y() : 0.0) + jump;
-                Vec3 desired = intent.desiredVelocity;
-                if (!desired.allFinite())
-                {
-                    logOnce(e, "a non-finite CharacterIntent::desiredVelocity (ignored)");
-                    desired = Vec3::Zero();
-                }
-                Vec3 external = Vec3(body.externalVelocity.x(), 0, body.externalVelocity.z());
-                vel += g * dt + Vec3(desired.x(), 0, desired.z()) + external;
-                // C9: held where the colliders under the character (now and after the step) are missing
-                bool held        = false;
-                const Vec3& from = t.position();
-                const Vec3 to    = from + vel * dt;
-                for (const Vec3* q : {&from, &to})
-                {
-                    chunksAround(c.space, q->x(), q->z(), c.radius, scratchChunks);
-                    for (const ChunkId& chunk : scratchChunks)
-                    {
-                        if (!chunkReady(chunk) ||
-                            (streaming && !w.chunkReady(chunk.space, (double(chunk.x) + 0.5) * chunkSize,
-                                                        (double(chunk.z) + 0.5) * chunkSize)))
-                        {
-                            held = true;
-                            break;
-                        }
-                    }
-                    if (held) break;
-                }
-                if (held)
-                {
-                    holds++;
-                    return;
-                }
-                v.SetLinearVelocity(toF(vel));
-                JPH::CharacterVirtual::ExtendedUpdateSettings settings;
-                settings.mStickToFloorStepDown = JPH::Vec3(0, -float(body.stickDown), 0);
-                settings.mWalkStairsStepUp     = JPH::Vec3(0, float(body.stepHeight), 0);
-                v.ExtendedUpdate(float(dt), toF(g), settings, broadPhase, layers, bodies, shapes, tempAllocator());
-                if (intent.jumpSpeed != 0) intent.jumpSpeed = 0;
+                if (held) break;
+            }
+            if (held)
+            {
+                holds++;
+                v.SetLinearVelocity(JPH::Vec3::sZero());
+                return;
+            }
+            listener.allowSliding =
+                !(desired.x() == 0 && desired.z() == 0 && external.squaredNorm() == 0 && !(jump > 0));
+            v.SetLinearVelocity(toF(vel));
+            JPH::CharacterVirtual::ExtendedUpdateSettings settings;
+            settings.mStickToFloorStepDown = JPH::Vec3(0, -float(body.stickDown), 0);
+            settings.mWalkStairsStepUp     = JPH::Vec3(0, float(body.stepHeight), 0);
+            v.ExtendedUpdate(float(dt), toF(g), settings, broadPhase, layers, bodies, shapes, tempAllocator());
+            v.SetListener(nullptr);
+            if (intent.jumpSpeed != 0) intent.jumpSpeed = 0;
 
-                // C8: the write-back, only what changed
-                const Vec3 position = fromR(v.GetPosition());
-                if ((position - c.lastPos).norm() > kCharacterWriteEpsilon)
+            // C8: the write-back, only what changed
+            const Vec3 position = fromR(v.GetPosition());
+            if ((position - c.lastPos).norm() > kCharacterWriteEpsilon)
+            {
+                reg.get<Transform>(e).setPosition(position);
+                c.lastPos = reg.read<Transform>(e).position();
+                // The inner body moved: a client's broad phase is rebuilt after enough churn (C13)
+                if (!host) sp.broadPhaseChurn++;
+            }
+            // C5b: Jolt's velocity is the commanded one: per contact the character collided with (relative to the
+            // contact's velocity) a walkable floor stops the fall, a surface facing down (a ceiling) the rise, and
+            // walls, steep slopes and ceilings the horizontal speed into them, from the external part too
+            // (knockback stops at walls). Split by the contact's kind: the full projection v -= min(0, v . n) n
+            // turned the horizontal intent into a steep slope into rising speed that the next update started with
+            Vec3 out                 = fromF(v.GetLinearVelocity());
+            const double cosWalkable = std::cos(body.maxSlope);
+            for (const JPH::CharacterContact& ct : v.GetActiveContacts())
+            {
+                if (!ct.mHadCollision || ct.mWasDiscarded || ct.mIsSensorB) continue;
+                const Vec3 n  = fromF(ct.mContactNormal);
+                const Vec3 cv = fromF(ct.mLinearVelocity);
+                if (n.y() >= cosWalkable)
                 {
-                    reg.get<Transform>(e).setPosition(position);
-                    c.lastPos = reg.read<Transform>(e).position();
-                    // The inner body moved: a client's broad phase is rebuilt after enough churn (C13)
-                    if (!host) sp.broadPhaseChurn++;
+                    out.y() = std::max(out.y(), cv.y());
+                    continue;
                 }
-                // C5b: Jolt's velocity is the commanded one: per contact the character collided with (relative to the
-                // contact's velocity) a walkable floor stops the fall, a surface facing down (a ceiling) the rise, and
-                // walls, steep slopes and ceilings the horizontal speed into them, from the external part too
-                // (knockback stops at walls). Split by the contact's kind: the full projection v -= min(0, v . n) n
-                // turned the horizontal intent into a steep slope into rising speed that the next update started with
-                Vec3 out                 = fromF(v.GetLinearVelocity());
-                const double cosWalkable = std::cos(body.maxSlope);
-                for (const JPH::CharacterContact& ct : v.GetActiveContacts())
+                if (n.y() < -1e-3) out.y() = std::min(out.y(), cv.y());
+                Vec3 h(n.x(), 0, n.z());
+                const double len = h.norm();
+                if (!(len > 1e-6)) continue;
+                h /= len;
+                const double d = (out - cv).dot(h);
+                if (d < 0) out -= d * h;
+                const double de = external.dot(h);
+                if (de < 0) external -= de * h;
+            }
+            const Vec3 velocity = out - external;
+            external *= std::exp(-body.externalDamping * dt);
+            if (velocity != body.velocity) body.velocity = velocity;
+            if (external != body.externalVelocity) body.externalVelocity = external;
+            const GroundState ground = groundStateOf(v.GetGroundState());
+            if (ground != body.ground) body.ground = ground;
+            const bool inAir          = ground == GroundState::InAir;
+            const Vec3 groundNormal   = inAir ? Vec3::Zero() : fromF(v.GetGroundNormal());
+            const Vec3 groundVelocity = inAir ? Vec3::Zero() : fromF(v.GetGroundVelocity());
+            if (groundNormal != body.groundNormal) body.groundNormal = groundNormal;
+            if (groundVelocity != body.groundVelocity) body.groundVelocity = groundVelocity;
+            Entity groundEntity;
+            if (v.IsSupported())
+            {
+                const uint64_t user = v.GetGroundUserData();
+                if (!(user & kColliderTag))
                 {
-                    if (!ct.mHadCollision || ct.mWasDiscarded || ct.mIsSensorB) continue;
-                    const Vec3 n  = fromF(ct.mContactNormal);
-                    const Vec3 cv = fromF(ct.mLinearVelocity);
-                    if (n.y() >= cosWalkable)
-                    {
-                        out.y() = std::max(out.y(), cv.y());
-                        continue;
-                    }
-                    if (n.y() < -1e-3) out.y() = std::min(out.y(), cv.y());
-                    Vec3 h(n.x(), 0, n.z());
-                    const double len = h.norm();
-                    if (!(len > 1e-6)) continue;
-                    h /= len;
-                    const double d = (out - cv).dot(h);
-                    if (d < 0) out -= d * h;
-                    const double de = external.dot(h);
-                    if (de < 0) external -= de * h;
+                    const Entity g2 = entityAt(uint32_t(user & 0xffffffffu));
+                    if (g2.valid() && (g2.generation & 0x7fffffffu) == uint32_t((user >> 32) & 0x7fffffffu))
+                        groundEntity = g2;
                 }
-                const Vec3 velocity = out - external;
-                external *= std::exp(-body.externalDamping * dt);
-                if (velocity != body.velocity) body.velocity = velocity;
-                if (external != body.externalVelocity) body.externalVelocity = external;
-                const GroundState ground = groundStateOf(v.GetGroundState());
-                if (ground != body.ground) body.ground = ground;
-                const bool inAir          = ground == GroundState::InAir;
-                const Vec3 groundNormal   = inAir ? Vec3::Zero() : fromF(v.GetGroundNormal());
-                const Vec3 groundVelocity = inAir ? Vec3::Zero() : fromF(v.GetGroundVelocity());
-                if (groundNormal != body.groundNormal) body.groundNormal = groundNormal;
-                if (groundVelocity != body.groundVelocity) body.groundVelocity = groundVelocity;
-                Entity groundEntity;
-                if (v.IsSupported())
-                {
-                    const uint64_t user = v.GetGroundUserData();
-                    if (!(user & kColliderTag))
-                    {
-                        const Entity g2 = entityAt(uint32_t(user & 0xffffffffu));
-                        if (g2.valid() && (g2.generation & 0x7fffffffu) == uint32_t((user >> 32) & 0x7fffffffu))
-                            groundEntity = g2;
-                    }
-                }
-                if (groundEntity != body.groundEntity) body.groundEntity = groundEntity;
-            });
+            }
+            if (groundEntity != body.groundEntity) body.groundEntity = groundEntity;
+        }();
+    }
     // The kinematic children of the moved characters follow their roots (S28's rule)
     if (host) updateChildren();
     if (holds > 0)

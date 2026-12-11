@@ -184,6 +184,8 @@ class HeroBase : public Engine::GameObject
 {
    public:
     void onSpawn() override;
+    // A hero from a save of before S29a has no character components: added here (review)
+    void onLoad() override;
     void update(double dt) override;
     const Engine::TickPolicy* tickPolicy() const override { return everyStepTickPolicy(); }
     // Back at the outdoor level's start (offset by RunState::slot; S21: from any space). Host: RunState, then the owner

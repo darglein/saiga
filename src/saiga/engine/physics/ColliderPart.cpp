@@ -284,8 +284,9 @@ void PhysicsWorld::Impl::applyChunkBuild(const ChunkId& chunk, ChunkBuild&& b)
 
 void PhysicsWorld::Impl::retryIncomplete()
 {
-    if (incompleteChunks.empty() || !capacityFreed) return;
+    if (!capacityFreed) return;
     capacityFreed = false;
+    if (incompleteChunks.empty()) return;
     const std::vector<ChunkId> chunks(incompleteChunks.begin(), incompleteChunks.end());
     for (const ChunkId& c : chunks)
     {

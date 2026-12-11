@@ -204,7 +204,8 @@ void registerCharacterScenarios(ScenarioList& list)
               const Vec3 end = pos(w, p);
               w.check(end.x() - start.x() > 4.5 && end.x() - start.x() < 5.3,
                       "walked about 5 m (" + str(end.x() - start.x()) + ")");
-              w.check((end - stopped).norm() < 0.05,
+              // 1 mm (review: 5 cm hid the creep of an idle character down the terrain's slope)
+              w.check((end - stopped).norm() < 0.001,
                       "stopped where the input stopped (" + str((end - stopped).norm()) + " m after it)");
               w.check(body(w, p).ground == GroundState::OnGround, "on the ground");
               const double h = w.terrainHeight(end.x(), end.z());

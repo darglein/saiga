@@ -111,7 +111,9 @@ void characterControllerSystem(World& w, double dt)
                     m.jumped          = true;
                 }
                 intent.desiredVelocity = m.velocity;
-                if (intent.jumpSpeed != jump) intent.jumpSpeed = jump;
+                // Only a new jump is written: the mover consumes jumpSpeed, so an unconsumed jump (a held step) is kept
+                // (review: overwriting it with 0 lost the jump)
+                if (jump > 0) intent.jumpSpeed = jump;
                 t.setRotation(yawRotation(m.yaw));
 
                 // Gravity, stronger when the jump key is released while rising (variable jump height); the step height
@@ -329,6 +331,11 @@ void addHeroCharacter(World& w, Entity e)
         w.add<CharacterBody>(e, b);
     }
     if (!w.has<CharacterIntent>(e)) w.add<CharacterIntent>(e);
+}
+
+void HeroBase::onLoad()
+{
+    addHeroCharacter(world(), entity());
 }
 
 void HeroBase::onSpawn()

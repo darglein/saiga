@@ -1025,6 +1025,23 @@ host they block and push).
 `ColliderChangeReachesClient` path of C4 is implemented (the client's `Collider` change recreates its character) but
 its test is S29b's.
 
+### Local review round 1 (S29a)
+
+- Idle characters crept down walkable slopes (Jolt projects gravity onto the ground): the mover installs the sample's
+  contact listener (no sliding without intent on non-moving walkable ground); `IdleWritesNothing` now also on a
+  30-degree ramp and on hook terrain; `character_walks_and_stops` checks 1 mm instead of 5 cm.
+- A character collided with the solid kinematic bodies of its own subtree: a body filter skips them
+  (`IgnoresOwnChildBodies`).
+- An overflowed character was retried every step after any removal: the freed flag is taken once per step, after the
+  log (`InnerBodyOverflow` with two characters).
+- The mover walks the character table: a missing `CharacterIntent` is a zero intent (`MovesWithoutIntent`); frozen,
+  held and invalid characters get a zero Jolt velocity (others read it as the contact's velocity); a frozen character
+  moved to another space leaves the old one at once.
+- Tests for C2's client-owned role (`RefusedClientOwnedType`) and C6b's layer (`CharacterLayerWithoutCharacterBody`);
+  `std::numeric_limits` instead of `INFINITY`.
+- Platformer: `HeroBase::onLoad` adds the character components (saves from before S29a); only a new jump is written
+  into `jumpSpeed` (the mover consumes it).
+
 ## Results (S29b)
 
 To be filled when S29b is implemented.
