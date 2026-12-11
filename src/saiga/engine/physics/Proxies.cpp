@@ -244,9 +244,12 @@ void PhysicsWorld::Impl::updateProxies()
         // ahead along its horizontal part: the local characters are pushed by it as by a local character (C6, Jolt's
         // moving-contact rule; a character blocked by the local one does not move on the host, so its displacement
         // would push nothing, and a contact at distance 0 pushes no resting character in Jolt)
+        // The owner's bytes are validated at use (review: a huge moveVelocity hit Jolt's assert), and a snap keeps no
+        // velocity (review: a teleported character's proxy kept pushing)
         if (const CharacterBody* cb = reg.tryRead<CharacterBody>(e))
         {
-            lin = cb->moveVelocity.allFinite() ? cb->moveVelocity : Vec3::Zero();
+            std::string error;
+            lin = !snapped && validCharacterBody(*cb, error) ? cb->moveVelocity : Vec3::Zero();
             ang = Vec3::Zero();
             position += Vec3(lin.x(), 0, lin.z()) / perSecond;
         }

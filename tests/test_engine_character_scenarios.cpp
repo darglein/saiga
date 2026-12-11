@@ -563,7 +563,7 @@ void registerCharacterScenarios(ScenarioList& list)
               w.addStepListener(
                   [&]()
                   {
-                      const Vec3 b = pos(w, box), c = seenBy(w, p, box) * 0 + w.world().read<Transform>(p).position();
+                      const Vec3 b = pos(w, box), c = w.world().read<Transform>(p).position();
                       Vec3 d = b - c;
                       d.y()  = 0;
                       if (d.norm() < kRadius && b.y() < c.y() + kHeight - 0.05) inside++;

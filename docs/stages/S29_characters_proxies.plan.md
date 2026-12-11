@@ -1161,3 +1161,24 @@ runner beside it; `--coop --demo --crates --screenshot-frame 115`: the client's 
 pushed ahead of the other two.
 
 **Not verified**: MSVC (CI checks it); windowed runs.
+
+### Local review round 1 (S29b)
+
+- The host used the owner's `CharacterBody` bytes unchecked: a `moveVelocity` of 1e300 (inf as float) aborted the
+  host in Jolt's assert, and a NaN `moveVelocity` or a huge `maxStrength` let a client launch bodies.
+  `validCharacterBody` now bounds `velocity`, `externalVelocity` and `moveVelocity` (finite, at most 500 m/s, Jolt's
+  maximum linear velocity) and is applied at every use of the owner's bytes (the host's character body, proxies,
+  pushes); the velocity bound of a push is written negated (NaN fails); the host caps the push strength at 1000 N;
+  a push's normal must point towards the character (no pulling or lifting). Tests `Push.HugeMoveVelocity`, the new
+  cases of `Push.Validated`.
+- `moveVelocity` carried the step's gravity, so an idle client character's body on the host never slept: it is now
+  published without it (`Push.IdleClientCharacterSleeps`); frozen characters publish none.
+- A character proxy kept its owner's `moveVelocity` across a snap (teleport): zero on a snap.
+- Proxies are no longer collision-set centres on clients (kinematic, they never touch world colliders; a client near
+  many remote bodies built colliders around each) — a deviation from C13.
+- `OwnerImpulse.KeepsTheCounter` sends a `kImpulse` with another counter to a real character (the earlier test could
+  not tell); the dead lookup in `box_hits_client_character` is gone.
+- Not changed: honest clients can see counted rejections when a body or character accelerates between the owner state
+  and the push (`pushesRejected` is not a pure "bad client" signal); the plan's +0.5 m/s bound of `Push.OnLightBody` is
+  +1 m/s (measured 3.94 m/s at 3 m/s, the box tips); `box_hits_client_character` drops the box on the head instead of
+  throwing it (a thrown light box was stopped by the character's own push before touching it).

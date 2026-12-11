@@ -605,8 +605,10 @@ void PhysicsWorld::Impl::characterBodyVelocities(double dt)
         if (!b.character || b.joltType != JPH::EMotionType::Kinematic) continue;
         SpaceSystem* s = space(b.space);
         if (!s) continue;
+        // The owner's bytes, validated at use (review: a moveVelocity of 1e300 aborted the host in Jolt's assert)
         const CharacterBody* c = reg.tryRead<CharacterBody>(b.entity);
-        const Vec3 v           = c && c->moveVelocity.allFinite() ? c->moveVelocity : Vec3::Zero();
+        std::string error;
+        const Vec3 v = c && validCharacterBody(*c, error) ? c->moveVelocity : Vec3::Zero();
         if (v == Vec3::Zero()) continue;
         // One step ahead along the horizontal part: a resting character that touches it at contact distance 0 is not
         // pushed by the velocity alone (Jolt solves the floor first and stops at the velocity reversal), a penetrating

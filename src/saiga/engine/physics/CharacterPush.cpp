@@ -47,6 +47,9 @@ constexpr double kPushDamping = 0.9;
 // bounds + kPushReach of the host's copy of the owner pose (latency), a velocity within 2x the character's commanded
 // one (moveVelocity) + 1 m/s
 constexpr double kPointSlack = 0.1, kPushReach = 2, kVelocitySlack = 1;
+// The host's cap of a pushing character's strength (N): maxStrength is the owner's bytes (review: a client set 1e6 and
+// launched a 20 kg box at Jolt's maximum speed)
+constexpr double kMaxPushStrength = 1000;
 }  // namespace
 
 void PhysicsWorld::Impl::sendPushes(Entity character, const JPH::CharacterVirtual& v, const Vec3& velocity)
@@ -134,7 +137,8 @@ void PhysicsWorld::queuePush(uint8_t peer, const PushImpulseMessage& m)
     if (!validCharacterBody(cb, error)) return reject("the character's CharacterBody is invalid", false);
     // Against the commanded velocity (moveVelocity: the written-back velocity has no part into the contacts, S29a C5b,
     // so a character blocked by the box it pushes has none)
-    if (m.characterVelocity.norm() > 2 * cb.moveVelocity.norm() + kVelocitySlack)
+    // Negated so a NaN fails (review: a NaN moveVelocity made the comparison false and passed every velocity)
+    if (!(m.characterVelocity.norm() <= 2 * cb.moveVelocity.norm() + kVelocitySlack))
         return reject("a velocity above the character's", false);
     auto be             = d.bodies.find(b.index);
     const double radius = be != d.bodies.end() && be->second.entity == b
@@ -146,6 +150,10 @@ void PhysicsWorld::queuePush(uint8_t peer, const PushImpulseMessage& m)
     const Vec3 point = bt.position() + bt.rotation() * m.localPoint;
     if ((point - ct.position()).norm() > colliderRadius(reg.read<Collider>(c), w.collisionAssets()) + kPushReach)
         return reject("a point beyond the character's reach", false);
+    // Jolt's contact normal points towards the character: a push moves the body away from the character, never towards
+    // it or up from below (review: any unit normal passed, so a client could pull or lift bodies)
+    const Vec3 centre = ct.position() + ct.rotation() * reg.read<Collider>(c).offset;
+    if (!(m.normal.dot(centre - point) > 0)) return reject("a normal that does not point to the character", false);
     // Valid; a body that is not dynamic on the host (static, kinematic, frozen, held: the client cannot tell) is
     // ignored
     if (be == d.bodies.end() || be->second.entity != b || be->second.effectiveType() != MotionType::Dynamic)
@@ -205,9 +213,10 @@ void PhysicsWorld::Impl::applyPushes(double dt)
             const float invEffective =
                 body.GetInverseInertia().Multiply3x3(jacobian).Dot(jacobian) + mp->GetInverseMass();
             if (!(invEffective > 0)) continue;
-            const double magnitude = std::min(delta / double(invEffective), cb->maxStrength * dt);
-            impulse                = -float(magnitude) * n;
-            const float down       = impulse.GetY();
+            const double magnitude =
+                std::min(delta / double(invEffective), std::min(cb->maxStrength, kMaxPushStrength) * dt);
+            impulse          = -float(magnitude) * n;
+            const float down = impulse.GetY();
             if (down < 0) impulse.SetY(0);
         }
         s->system->GetBodyInterfaceNoLock().AddImpulse(id, impulse, point);

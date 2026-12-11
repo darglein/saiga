@@ -5,7 +5,7 @@
  */
 
 // The collision sets of worlds without streaming (S28 P12): per space the chunks around the centre bodies (host: roots
-// with a non-static RigidBody and, S29a, its characters; client, S29b: its own players and characters and its proxies)
+// with a non-static RigidBody and, S29a, its characters; client, S29b: its own players and characters)
 // have their colliders:
 // within PhysicsConfig::requiredMargin of a centre's bounds built synchronously at the start of phase 5 (ChunkId
 // order), within prefetchRadius on the streaming pool (inline in synchronous mode), dropped beyond prefetchRadius +
@@ -128,8 +128,9 @@ void PhysicsWorld::Impl::updateCollisionSets()
     }
     else
     {
-        // Clients (S29b C13, S28 P12's narrowing): the own players, the own characters and the proxies, so a client
-        // builds colliders only within its physics radius
+        // Clients (S29b C13, S28 P12's narrowing): the own players and the own characters, so a client builds colliders
+        // only within its physics radius. Not the proxies (review): they are kinematic and never collide with world
+        // colliders; a client near many remote bodies built colliders around each of them
         const_cast<Registry&>(reg).view<const Player>().each(
             [&](Entity e, const Player& p)
             {
@@ -143,7 +144,6 @@ void PhysicsWorld::Impl::updateCollisionSets()
             const Transform& t = reg.read<Transform>(c.entity);
             addCentre(t.space(), t.position(), c.radius);
         }
-        for (const auto& [index, p] : proxies) addCentre(p.space, p.lastPos, p.radius);
     }
     if (centres.empty() && setChunks.empty()) return;
     // Completed prefetches first

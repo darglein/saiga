@@ -146,10 +146,15 @@ bool validCharacterBody(const CharacterBody& b, std::string& error)
             "externalDamping >= 0";
         return false;
     }
-    if (!b.velocity.allFinite() || !b.externalVelocity.allFinite())
+    // The velocities are owner-authoritative bytes on every other peer (review: a moveVelocity of 1e300 became inf as
+    // float and hit Jolt's assert on the host): finite and at most Jolt's maximum linear velocity
+    for (const Vec3* v : {&b.velocity, &b.externalVelocity, &b.moveVelocity})
     {
-        error = "finite velocity and externalVelocity";
-        return false;
+        if (!v->allFinite() || !(v->norm() <= kMaxCharacterSpeed))
+        {
+            error = "finite velocity, externalVelocity and moveVelocity of at most 500 m/s";
+            return false;
+        }
     }
     return true;
 }
@@ -385,6 +390,9 @@ void PhysicsWorld::Impl::stepCharacters(double dt)
         if (!(reg.flags(e) & Registry::kSimulated) || !valid ||
             heldAt(it->second, fromR(it->second.character->GetPosition())))
             it->second.character->SetLinearVelocity(JPH::Vec3::sZero());
+        // S29b: a frozen character publishes no commanded velocity
+        if (!(reg.flags(e) & Registry::kSimulated) && cb.moveVelocity != Vec3::Zero())
+            reg.get<CharacterBody>(e).moveVelocity = Vec3::Zero();
     }
     for (auto& s : spaces)
         if (s && s->characterListDirty) rebuildCharacterList(*s);
@@ -578,8 +586,11 @@ void PhysicsWorld::Impl::stepCharacters(double dt)
             external *= std::exp(-body.externalDamping * dt);
             if (external.squaredNorm() < kExternalRest * kExternalRest) external = Vec3::Zero();
             if (velocity != body.velocity) body.velocity = velocity;
-            // S29b: the commanded velocity (what other characters are pushed with, on every peer)
-            if (vel != body.moveVelocity) body.moveVelocity = vel;
+            // S29b: the commanded velocity (what other characters are pushed with, on every peer), without this step's
+            // gravity: a standing character's is zero, so the host's body of an idle client character can sleep
+            // (review: it was (0, -g dt, 0) and kept its space updating every step)
+            const Vec3 moveVelocity = vel - g * dt;
+            if (moveVelocity != body.moveVelocity) body.moveVelocity = moveVelocity;
             if (external != body.externalVelocity) body.externalVelocity = external;
             const GroundState ground = groundStateOf(v.GetGroundState());
             if (ground != body.ground) body.ground = ground;

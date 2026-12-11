@@ -412,6 +412,9 @@ TEST(Push, Validated)
     expectRejected("long normal", c, box, face, towards * 1000, slow);
     expectRejected("fast velocity", c, box, face, towards, Vec3(50, 0, 0));
     expectRejected("NaN", c, box, Vec3(nan, 0, 0), towards, slow);
+    // Regression (review): any unit normal passed, so a client could pull a body towards its character or lift it
+    expectRejected("normal away from the character", c, box, face, -towards, slow);
+    expectRejected("normal from below", c, box, Vec3(-0.4, -0.5, 0), Vec3(0, -1, 0), Vec3(0, 0.5, 0));
     // The owner's CharacterBody with a NaN maxStrength reaches the host's copy (owner state)
     p.client().get<CharacterBody>(cc).maxStrength = nan;
     p.peers.step(3);
@@ -437,6 +440,19 @@ TEST(Push, Validated)
     EXPECT_EQ(PushCounts(p.host()).rejected, before.rejected);
     const double vx = p.host().read<RigidBody>(box).linearVelocity.x();
     EXPECT_NEAR(vx, 100.0 / 60 / 20, 1e-4);
+    // Regression (review): the owner's maxStrength is untrusted (1e6 launched a 20 kg box at Jolt's maximum speed): the
+    // host caps it at 1000 N
+    p.client().get<CharacterBody>(cc).maxStrength = 1e6;
+    p.peers.step(3);
+    p.host().get<RigidBody>(box).linearVelocity = Vec3::Zero();
+    p.peers.step();
+    const PushCounts strong(p.host());
+    sendPush(p, c, box, face, towards, slow);
+    p.peers.step();
+    EXPECT_EQ(PushCounts(p.host()).applied, strong.applied + 1);
+    EXPECT_LE(p.host().read<RigidBody>(box).linearVelocity.x(), 1000.0 / 60 / 20 + 1e-4);
+    p.client().get<CharacterBody>(cc).maxStrength = 100;
+    p.peers.step(3);
     // A box that moves away faster than the character gets none (the relative speed)
     p.host().get<RigidBody>(box).linearVelocity = Vec3(3, 0, 0);
     p.peers.step();
@@ -537,6 +553,63 @@ TEST(OwnerImpulse, ClientCharacter)
     // The host follows the owner (its states carry the unchanged counter)
     EXPECT_EQ(p.host().replication().stats().ownerStatesDropped, dropped);
     EXPECT_NEAR(pos(p.host(), c).x(), pos(p.client(), cc).x(), 0.2);
+}
+
+// Regression (review): a client's CharacterBody::moveVelocity of 1e300 (finite as double, inf as float) reached Jolt's
+// SetLinearVelocity on the host's kinematic body and aborted the host; the owner's mover leaves an invalid body alone,
+// so the bytes are sent as they are. The host validates them at use (no velocity) and rejects pushes of that character
+TEST(Push, HugeMoveVelocity)
+{
+    Pair p;
+    const Entity c   = clientCharacter(p.host(), Vec3(100, 0, 100));
+    const Entity box = spawnBox(p.host(), Vec3(102.5, 0.5, 100), Vec3(0.5, 0.5, 0.5), MotionType::Dynamic, 20);
+    const Entity cc  = p.arrive(c);
+    p.peers.step(10);
+    p.client().get<CharacterBody>(cc).moveVelocity = Vec3(1e300, 0, 0);
+    p.peers.step(10);
+    EXPECT_EQ(p.host().read<CharacterBody>(c).moveVelocity.x(), 1e300);
+    EXPECT_TRUE(p.host().physics().hasBody(c));
+    const PushCounts before(p.host());
+    sendPush(p, c, box, Vec3(-0.5, 0, 0), Vec3(-1, 0, 0), Vec3(1e6, 0, 0));
+    p.peers.step();
+    EXPECT_EQ(PushCounts(p.host()).rejected, before.rejected + 1);
+    EXPECT_EQ(PushCounts(p.host()).applied, before.applied);
+}
+
+// Regression (review): an idle client character's moveVelocity carried the step's gravity, (0, -g dt, 0), so its body
+// on the host never slept and kept its space updating every step
+TEST(Push, IdleClientCharacterSleeps)
+{
+    Pair p;
+    const Entity c = clientCharacter(p.host(), Vec3(100, 0, 100));
+    p.arrive(c);
+    p.peers.step(600);
+    EXPECT_EQ(p.host().read<CharacterBody>(c).moveVelocity, Vec3::Zero());
+    EXPECT_FALSE(p.host().physics().bodyActive(c));
+}
+
+// Regression (review): a kImpulse took the command's counter like a teleport, so an impulse sent with another counter
+// reset the owner's counter and the host dropped every later owner state as stale. Sent here with counter 0 after a
+// teleport (counter 1): the owner keeps 1 and its states are accepted
+TEST(OwnerImpulse, KeepsTheCounter)
+{
+    Pair p;
+    const Entity c  = clientCharacter(p.host(), Vec3(100, 0, 100));
+    const Entity cc = p.arrive(c);
+    p.peers.step(10);
+    p.host().ownerTeleport(c, Vec3(120, 0, 100), Quat::Identity());
+    p.peers.step(10);
+    ASSERT_EQ(p.client().replication().commandCounter(cc), 1);
+    const uint64_t dropped = p.host().replication().stats().ownerStatesDropped;
+    OwnerCommandMessage m;
+    m.netId   = p.host().replication().netIdOf(c);
+    m.kind    = OwnerCommandMessage::kImpulse;
+    m.counter = 0;
+    m.impulse = Vec3(0, 70 * 3, 0);
+    p.host().send(1, m);
+    p.peers.step(30);
+    EXPECT_EQ(p.client().replication().commandCounter(cc), 1);
+    EXPECT_EQ(p.host().replication().stats().ownerStatesDropped, dropped);
 }
 
 // A client-owned root without CharacterBody is refused (owners simulate no other bodies; replaces S28's death test)
