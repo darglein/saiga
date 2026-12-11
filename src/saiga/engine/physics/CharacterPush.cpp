@@ -44,7 +44,8 @@ namespace
 // Jolt's damping of the push (CharacterVirtual::HandleContact)
 constexpr double kPushDamping = 0.9;
 // The slack of the host's checks: a point within the body's bounding radius + this, the contact within the character's
-// bounds + kPushReach of the host's copy of the owner pose (latency), a velocity within 2x the character's + 1 m/s
+// bounds + kPushReach of the host's copy of the owner pose (latency), a velocity within 2x the character's commanded
+// one (moveVelocity) + 1 m/s
 constexpr double kPointSlack = 0.1, kPushReach = 2, kVelocitySlack = 1;
 }  // namespace
 
@@ -131,10 +132,9 @@ void PhysicsWorld::queuePush(uint8_t peer, const PushImpulseMessage& m)
     const CharacterBody& cb = reg.read<CharacterBody>(c);
     std::string error;
     if (!validCharacterBody(cb, error)) return reject("the character's CharacterBody is invalid", false);
-    // The written-back velocity has no part into the contacts (S29a C5b): a character blocked by the box it pushes has
-    // none, so the bound is the larger of the copy's and PhysicsConfig::maxPushSpeed
-    const double claimed = m.characterVelocity.norm();
-    if (claimed > 2 * (cb.velocity + cb.externalVelocity).norm() + kVelocitySlack && claimed > d.cfg.maxPushSpeed)
+    // Against the commanded velocity (moveVelocity: the written-back velocity has no part into the contacts, S29a C5b,
+    // so a character blocked by the box it pushes has none)
+    if (m.characterVelocity.norm() > 2 * cb.moveVelocity.norm() + kVelocitySlack)
         return reject("a velocity above the character's", false);
     auto be             = d.bodies.find(b.index);
     const double radius = be != d.bodies.end() && be->second.entity == b

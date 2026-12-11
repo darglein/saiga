@@ -103,6 +103,8 @@ void PhysicsWorld::step(double dt)
             }
         }
     }
+    // S29b (C6): the host's bodies of client-owned characters carry their owners' commanded velocity for the movers
+    if (host) m.characterBodyVelocities(dt);
     // Spaces whose Update did not run (clients, no active bodies) rebuild their broad phase after enough churn
     for (auto& s : m.spaces)
     {

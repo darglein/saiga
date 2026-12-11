@@ -240,6 +240,16 @@ void PhysicsWorld::Impl::updateProxies()
             lin = (position - p.lastPos) * perSecond;
             ang = angularVelocity(p.lastRot, rotation, perSecond);
         }
+        // A character's proxy moves with its owner's commanded velocity (CharacterBody::moveVelocity) and lies one step
+        // ahead along its horizontal part: the local characters are pushed by it as by a local character (C6, Jolt's
+        // moving-contact rule; a character blocked by the local one does not move on the host, so its displacement
+        // would push nothing, and a contact at distance 0 pushes no resting character in Jolt)
+        if (const CharacterBody* cb = reg.tryRead<CharacterBody>(e))
+        {
+            lin = cb->moveVelocity.allFinite() ? cb->moveVelocity : Vec3::Zero();
+            ang = Vec3::Zero();
+            position += Vec3(lin.x(), 0, lin.z()) / perSecond;
+        }
         p.counter = counter;
         if (!sameBits(position, p.lastPos) || !sameBits(rotation, p.lastRot))
         {

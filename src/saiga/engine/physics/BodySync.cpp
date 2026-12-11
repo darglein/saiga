@@ -452,6 +452,14 @@ void PhysicsWorld::Impl::syncBodies(double dt)
                 if (bi.GetObjectLayer(b.id) != layer) bi.SetObjectLayer(b.id, layer);
             }
         }
+        // S29b: a client-owned character's body leaves the step-ahead pose and the commanded velocity of the movers
+        // (characterBodyVelocities) before the update
+        if (b.characterVelocity)
+        {
+            bi.SetPositionAndRotation(b.id, toR(b.lastPos), toQ(b.lastRot), JPH::EActivation::DontActivate);
+            bi.SetLinearAndAngularVelocity(b.id, JPH::Vec3::sZero(), JPH::Vec3::sZero());
+            b.characterVelocity = false;
+        }
         // S29a (C4): a character's body follows its collideWithCharacters (Character / CharacterPassThrough)
         if (b.character)
         {
@@ -586,6 +594,28 @@ void PhysicsWorld::Impl::syncBodies(double dt)
     {
         removeBody(e.index);
         createBody(e);
+    }
+}
+
+void PhysicsWorld::Impl::characterBodyVelocities(double dt)
+{
+    const Registry& reg = w.registry();
+    for (auto& [index, b] : bodies)
+    {
+        if (!b.character || b.joltType != JPH::EMotionType::Kinematic) continue;
+        SpaceSystem* s = space(b.space);
+        if (!s) continue;
+        const CharacterBody* c = reg.tryRead<CharacterBody>(b.entity);
+        const Vec3 v           = c && c->moveVelocity.allFinite() ? c->moveVelocity : Vec3::Zero();
+        if (v == Vec3::Zero()) continue;
+        // One step ahead along the horizontal part: a resting character that touches it at contact distance 0 is not
+        // pushed by the velocity alone (Jolt solves the floor first and stops at the velocity reversal), a penetrating
+        // one is (as by a local character, whose own update moved into it)
+        JPH::BodyInterface& bi = s->system->GetBodyInterfaceNoLock();
+        bi.SetPositionAndRotation(b.id, toR(b.lastPos + Vec3(v.x(), 0, v.z()) * dt), toQ(b.lastRot),
+                                  JPH::EActivation::DontActivate);
+        bi.SetLinearVelocity(b.id, toF(v));
+        b.characterVelocity = true;
     }
 }
 

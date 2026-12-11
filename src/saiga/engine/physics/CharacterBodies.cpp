@@ -522,6 +522,7 @@ void PhysicsWorld::Impl::stepCharacters(double dt)
             {
                 holds++;
                 v.SetLinearVelocity(JPH::Vec3::sZero());
+                if (body.moveVelocity != Vec3::Zero()) body.moveVelocity = Vec3::Zero();
                 return;
             }
             listener.allowSliding =
@@ -577,6 +578,8 @@ void PhysicsWorld::Impl::stepCharacters(double dt)
             external *= std::exp(-body.externalDamping * dt);
             if (external.squaredNorm() < kExternalRest * kExternalRest) external = Vec3::Zero();
             if (velocity != body.velocity) body.velocity = velocity;
+            // S29b: the commanded velocity (what other characters are pushed with, on every peer)
+            if (vel != body.moveVelocity) body.moveVelocity = vel;
             if (external != body.externalVelocity) body.externalVelocity = external;
             const GroundState ground = groundStateOf(v.GetGroundState());
             if (ground != body.ground) body.ground = ground;

@@ -64,7 +64,11 @@ struct CharacterBody
     // Horizontal knockback added to every update and decaying by exp(-externalDamping * dt) (written by
     // World::ownerImpulse or the game)
     Vec3 externalVelocity = Vec3::Zero();
-    GroundState ground    = GroundState::InAir;
+    // S29b: the velocity the mover commanded in the last update (C5's velocity incl. the external part, before the
+    // contacts; zero while held): the velocity other characters are pushed with (Jolt's rule, C6), also by the host's
+    // body of a client-owned character and by clients' proxies of characters, and the bound of a PushImpulse (C14)
+    Vec3 moveVelocity  = Vec3::Zero();
+    GroundState ground = GroundState::InAir;
     Vec3 groundNormal = Vec3::Zero(), groundVelocity = Vec3::Zero();
     // The entity it stands on (none: a world collider, or not supported)
     Entity groundEntity;
@@ -84,6 +88,7 @@ struct CharacterBody
         v("collideWithCharacters", collideWithCharacters);
         v("velocity", velocity);
         v("externalVelocity", externalVelocity);
+        v("moveVelocity", moveVelocity);
         v("ground", ground, EnumNames{groundNames});
         v("groundNormal", groundNormal);
         v("groundVelocity", groundVelocity);
