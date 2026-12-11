@@ -262,6 +262,13 @@ initial components, `edit`, `move`, `client`, `onClient`, `networked`, `defaultP
   characters with `collideWithCharacters` in entity-index order (rebuilt when one is added or removed), so characters
   push each other (`mCanPushCharacter`); a character with `collideWithCharacters` false is not in the list and does not
   query it. Without the extra layer a mover would hit other characters twice (inner body and the simple collision).
+  **Pushing between characters** is Jolt's moving-contact rule, not an impulse: a character is pushed out of the way by
+  the velocity of the contact point (`CharacterContactSettings::mCanPushCharacter`, default true; another
+  `CharacterVirtual` "can only be moved in its own update", `CharacterVirtual.h:77-80`). The same rule pushes a local
+  character away from a moving *remote* character: the client sees the other character's proxy with its derived
+  velocity (C13), the host sees a client's character as the forced-kinematic body moved with `MoveKinematic` (which
+  carries the velocity). So characters owned by different peers block and push each other with no message; the push
+  acts on the pushed character's owner, against the pusher's interpolated past on a client (Risk 5).
   Dynamic bodies collide with inner bodies and character bodies alike, so a box thrown at a character bounces off on
   every peer that simulates it, and Jolt's contact listener reports the pair: inner bodies are entity bodies for S28's
   contact sets (P9), so `ContactEvent {character, box}` reaches both game objects. A character's own collisions with
@@ -410,8 +417,8 @@ initial components, `edit`, `move`, `client`, `onClient`, `networked`, `defaultP
 
 - **C17 The platformer on `CharacterVirtual`.** See "Platformer port" under Scope. Decided here (user decisions pending
   where marked): the hero is a capsule of radius 0.35 m and height 1.8 m (open question 2), `collideWithCharacters`
-  false (the heroes of the demo runner and the co-op client passed through each other before; keeping it avoids two
-  runners blocking each other on one narrow platform), the level boxes become collision assets placed as setup statics
+  **true** (user decision 7: co-op heroes block and push each other; before S29 they passed through each other; the
+  co-op client's hero must not block the demo runner's route: Risk 7), the level boxes become collision assets placed as setup statics
   (the boxes' bounds rounded to the 1/1024 m grid of `CollisionPart`, at most 0.49 mm from the drawn mesh), space 0
   without a floor plane (C12), the demo numbers re-recorded (open question 3).
 
@@ -551,7 +558,7 @@ body.externalVelocity *= std::exp(-body.externalDamping * dt);   // written back
 ### Platformer port (S29a, crates S29b)
 
 - The hero (`HeroBase::onSpawn`) gets `characterCapsule(0.35, 1.8)`, `RigidBody{Kinematic}`, `CharacterBody`
-  (`stepHeight` 0.3, `stickDown` 0.3, `collideWithCharacters` false, the rest default) and `CharacterIntent`.
+  (`stepHeight` 0.3, `stickDown` 0.3, `collideWithCharacters` true (user decision 7), the rest default) and `CharacterIntent`.
   `CharacterParameters` (data file) keeps its fields; `radius` / `height` now size the capsule (a `reload_data` applies
   on the next restart, which re-adds the `Collider`), version 2 adds `stepHeight`, which the owner writes into
   `CharacterBody` after a `reload_data` (the owner's component: the host may not write a client hero's). `onRestartRun`
@@ -578,7 +585,8 @@ body.externalVelocity *= std::exp(-body.externalDamping * dt);   // written back
   the start island (S29b; with `--coop` the client's hero pushes them through `PushImpulse`).
 - Scenarios: the existing eight keep their checks with re-recorded numbers (the goal time, the cellar stays and
   entries; `main.cpp`'s `kSoloCellarSteps` / `kCoopCellarSteps` re-pinned from the logs); new `climbs_the_stairs`
-  (S29a: the hero walks up the staircase, ends on the top step, never `OnSteepGround`) and `pushes_a_crate` (S29b: the
+  (S29a: the hero walks up the staircase, ends on the top step, never `OnSteepGround`), `heroes_push_each_other`
+  (S29a: Risk 7; across peers in the network variants once S29b's proxies exist, before that host-side only) and `pushes_a_crate` (S29b: the
   default peer's hero walks into a crate; the crate moves at least 1 m on the host; in the network variants through
   `PushImpulse`). `DemoRunner` is retuned only if it no longer reaches the goal.
 
@@ -669,7 +677,9 @@ New binaries (all inside `if (MODULE_ENGINE)`, `saiga_test(... "saiga_engine")`;
   the box's speed never above the character's + 1 m/s: the C14 double push bounded), `character_rides_platform` (a
   host kinematic platform moved by a test system; the character stays on it within 0.1 m; on the client through the
   proxy's derived velocity), `characters_block_each_other` (a host NPC and the default peer's character walk into each
-  other and stop apart; on the client through the NPC's proxy), `box_hits_client_character` (a host box thrown at the
+  other and stop apart; on the client through the NPC's proxy), `character_pushes_character` (the default peer's
+  character walks into a standing host NPC and pushes it at least 1 m; and a walking host NPC pushes the standing
+  default peer's character at least 1 m; in the network variants across peers through the proxy and the forced body), `box_hits_client_character` (a host box thrown at the
   default peer's character bounces; `ContactEvent` on the host), `owner_impulse_launches_character` (C15: in the network
   variants through `OwnerCommand` `kImpulse`; a horizontal and a vertical impulse).
 - `tests/test_engine_character_net.cpp` (S29b, ~0.5 s; a host and a client over loopback, `tests/world_net_test_setup.h`
@@ -842,6 +852,11 @@ PlatformerWorld.cpp, main.cpp}`, tests, docs.
    through a client character on the client's screen. Accepted (S32 tunes the delay); documented.
 6. **Test speed**: characters on clients and proxies add work to every host + client variant of the existing scenarios
    that have bodies (the physics scenarios); measured in steps 5 and 8.
+7. **Heroes blocking the demo route** (user decision 7): in `--coop --demo` the client's hero spawns next to the demo
+   runner; if both stand in the runner's path the runner is blocked. Mitigation: the client's hero spawns and idles
+   off the route (beside the start, 2 m to the side), checked by the existing co-op scenarios with re-recorded numbers;
+   the platformer scenario `heroes_push_each_other` (the default peer's hero walks into the idle second hero and
+   pushes it at least 1 m, in every variant) shows the feature.
 
 ## Open questions for the user
 
@@ -865,14 +880,19 @@ PlatformerWorld.cpp, main.cpp}`, tests, docs.
    finished on the host (recommended: the client does not know the body's mass), instead of the design's `{body,
    impulse, point}`; `RigidBody` stays unreplicated. The host validates a unit normal, the contact's proximity to the
    character's owner pose and the owner's `CharacterBody` values, and computes against the present body.
-7. **Co-op heroes pass through each other** (C6, C17): `collideWithCharacters` false for the platformer's heroes, as
-   today (recommended), or heroes that block and push each other.
+7. **Decided (2026-12-11): co-op heroes block and push each other** (C6, C17): `collideWithCharacters` true for the
+   platformer's heroes; pushing across peers through Jolt's moving-contact rule (C6).
 8. **Horizontal knockback** (C5): `ownerImpulse` and the game move characters sideways through a decaying
    `externalVelocity` (recommended) or impulses on characters are vertical only and knockback is game policy.
 
 9. **Risk 4's mitigation decided after measuring** (recommended): the host's forced body of a client-owned character
    keeps shoving dynamic bodies; only if `client_pushes_box` shows a double push beyond its bound does it skip `Moving`
    dynamic bodies while `clientPush` is on.
+
+## User decisions (2026-12-11)
+
+Questions 1-6, 8 and 9: the recommendations are accepted. Question 7: co-op heroes block and push each other
+(`collideWithCharacters` true; C6, C17, Risk 7).
 
 ## Design-doc amendments (R-DOC-2, with the implementation)
 
