@@ -289,6 +289,10 @@ if (MODULE_ENGINE)
     saiga_test(test_engine_vehicle.cpp "saiga_engine")
     # S29a: characters (CharacterBody on Jolt's CharacterVirtual, the character_physics mover)
     saiga_test(test_engine_character.cpp "saiga_engine")
+    # The character scenarios in every variant (plain, repeat, save/load, host + client)
+    saiga_test(test_engine_character_scenarios.cpp "saiga_engine")
+    # The non-gating host_step benchmark (SAIGA_HOST_STEP_BENCHMARK=full: the local form)
+    saiga_test(test_engine_host_step_benchmark.cpp "saiga_engine")
 
     # Compile-fail tests of the visit field rules (docs/engine_design.md §7.2): case 0 must compile, the others must
     # fail with their static_assert message. The targets are not built by default; ctest builds them one at a time.
