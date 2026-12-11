@@ -39,8 +39,8 @@ enum class ShapeType : uint8_t
     Count
 };
 
-// Auto: Jolt's NonMoving layer for static bodies, Moving otherwise; Character: reserved for S29's movers; Trigger: a
-// sensor (contacts only, no response)
+// Auto: Jolt's NonMoving layer for static bodies, Moving otherwise; Character: Auto for a body without CharacterBody
+// (the layer of a character's body follows its CharacterBody, S29a); Trigger: a sensor (contacts only, no response)
 enum class CollisionLayer : uint8_t
 {
     Auto,
@@ -87,6 +87,8 @@ struct PhysicsStats
     uint64_t contacts           = 0;  // ContactEvents emitted
     uint64_t overflows          = 0;  // Update errors (buffers full) and refused bodies
     uint64_t broadPhaseRebuilds = 0;  // OptimizeBroadPhase of spaces whose Update did not run (collider churn)
+    uint32_t characters         = 0;  // S29a: CharacterVirtuals of the characters this peer owns
+    uint64_t characterHolds     = 0;  // S29a: character updates skipped on chunks without colliders (C9)
     double stepMs               = 0;  // the last physics system (wall clock; not state)
 };
 

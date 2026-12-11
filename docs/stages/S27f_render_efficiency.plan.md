@@ -1,6 +1,6 @@
 # S27f: Rendering efficiency
 
-Status: Tier 1 implemented (Tier 2 open).
+Status: Tier 1 implemented. Tier 2 was dropped by the user (2026-12-05); its section is kept as a record.
 
 ## Goal
 

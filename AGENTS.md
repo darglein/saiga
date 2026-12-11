@@ -229,6 +229,12 @@ src/
                         _benchmark.cpp, tests/physics_test_setup.h; S28b: WheeledVehicle (components/; Jolt's
                         VehicleConstraint on the body, VehicleBodies.cpp: input before the update, state written back
                         and restored on recreation, disabled while frozen), tests/test_engine_vehicle.cpp;
+                        S29a: CharacterBody (components/; characterCapsule) on Jolt's CharacterVirtual
+                        (CharacterBodies.cpp, physics/internal/CharacterBodies.h: created on the owner, the inner body
+                        in the layer CharacterInner, objectLayerOf, the per-space character list, the phase-5 mover
+                        characterPhysicsSystem with holds and the write-back), SpaceTemplate::floorPlane;
+                        tests/test_engine_character.cpp, _character_scenarios.cpp, tests/character_test_setup.h,
+                        tests/test_engine_host_step_benchmark.cpp;
                         world/: World (also the mesh and material name
                         tables, WorldSetup::renderAssets, setRenderSink; S20: SpaceTemplate and
                         WorldConfig::spaceTemplates, terrainHeight, spaceSeed; S21: several spaces incl.
@@ -443,7 +449,7 @@ cmake --build build --parallel -- -k 0
 
 The configure prints `Module enabled: <Name>` and `Test enabled: <name>` lines — check them to see
 what is actually built. With the CI options on a plain Ubuntu 24.04, that is **Core + Opengl + Vulkan + Engine** and
-109 tests (incl. 10 compile-fail cases of the ECS field rules, `tests/compile_fail/`; a test binary whose tests all skip, e.g. the Vulkan tests without a driver, is reported by ctest as skipped). The Vision module and its tests need `-DSAIGA_WITH_TINY_EIGEN=OFF` (real Eigen); the Ceres-based vision tests (`test_vision_bundle_adjustment*`, `test_vision_pose_*`,
+112 tests (incl. 10 compile-fail cases of the ECS field rules, `tests/compile_fail/`; a test binary whose tests all skip, e.g. the Vulkan tests without a driver, is reported by ctest as skipped). The Vision module and its tests need `-DSAIGA_WITH_TINY_EIGEN=OFF` (real Eigen); the Ceres-based vision tests (`test_vision_bundle_adjustment*`, `test_vision_pose_*`,
 `test_vision_imu_decoupled_solver`) are only built when Ceres is installed.
 
 ## Tests
@@ -537,7 +543,9 @@ ctest -R test_core_ini --output-on-failure             # one test
     over loopback), `test_engine_physics_content` 1 s (0.27 s: the content test setup with one shared ContentCache),
     `test_engine_physics_scenarios` 1.5 s (0.39 s: 7 scenarios in 6 variants; S28b: 0.45 s with `vehicle_drives`),
     `test_engine_physics_benchmark` 0.5 s (0.19 s, the quick form), S28b's `test_engine_vehicle` 0.5 s (0.03 s: one car
-    on a floor plane per test), `test_engine_terrain_benchmark` 2 s (1.23 s: S28b's `ColliderPatches` 0.57 s, the
+    on a floor plane per test), S29a's `test_engine_character` 0.5 s (0.1 s: 29 tests on flat worlds with test statics,
+    one 2 m hook world, two host + client pairs), `test_engine_character_scenarios` 1 s (0.43 s: 10 scenarios in 6
+    variants), `test_engine_host_step_benchmark` 0.3 s (0.13 s, the quick form), `test_engine_terrain_benchmark` 2 s (1.23 s: S28b's `ColliderPatches` 0.57 s, the
     600-edit schedule with and without colliders); the residency part PartColliders made the streaming binaries slower (measured before /
     after: `test_engine_streaming` 1.34 / 1.67 s, `test_engine_streaming_scenarios` 0.47 / 0.74 s,
     `test_engine_world_net` 0.99 / 1.08 s, `test_engine_scenarios` 1.19 / 1.37 s; within their budgets), every other
@@ -647,10 +655,14 @@ ctest -R test_core_ini --output-on-failure             # one test
   # S24: the streaming benchmark (headless, no window; configure build-bench with -DSAIGA_BUILD_TESTS=ON for it):
   cmake --build build-bench --target test_engine_streaming_benchmark --parallel
   SAIGA_STREAMING_BENCHMARK=full ./build-bench/tests/test_engine_streaming_benchmark      # full-off: without streaming
-  # S28a: the physics benchmark (terrain collider builds and patches, static vs mutable cells, 1000 boxes), reported
-  # only:
+  # S28a: the physics benchmark (terrain collider builds and patches, static vs mutable cells, 1000 boxes; S29a: the
+  # character mover with 10, 100 and 1000 characters, CharacterStep), reported only:
   cmake --build build-bench --target test_engine_physics_benchmark --parallel
   SAIGA_PHYSICS_BENCHMARK=full ./build-bench/tests/test_engine_physics_benchmark
+  # S29a: host_step (8 player characters in 4 islands, 50 edited chunks, 30 containers, 20 NPCs; headless, writes
+  # benchmark_host_step.json to the working directory; 0 streaming stalls is the acceptance):
+  cmake --build build-bench --target test_engine_host_step_benchmark --parallel
+  SAIGA_HOST_STEP_BENCHMARK=full ./build-bench/tests/test_engine_host_step_benchmark
   # S27a: the far content benchmark (bands, node builds, the far lag of a 30 km path), reported only:
   cmake --build build-bench --target test_engine_far_benchmark --parallel
   SAIGA_FAR_BENCHMARK=full ./build-bench/tests/test_engine_far_benchmark
@@ -706,7 +718,10 @@ driver) and simulates a few seconds before the first frame, so `SAIGA_SCREENSHOT
 `SAIGA_SCREENSHOT=/tmp/racing.png ./build/samples/games/game_racing --demo`. S28b: the racing car drives on Jolt's
 vehicle constraint (`Collider` + `RigidBody` + the engine's `WheeledVehicle` from `data/racing/vehicle_parameters.json`,
 `VehicleParameters` v2; the track is the setup static `racing/track` built from `Track::surfaceMesh`, the mesh it
-draws). Their scenarios run with
+draws). S29a: the platformer's hero is a character of the engine (`CharacterBody` on Jolt's `CharacterVirtual`, a
+capsule; the level boxes and ramps are setup statics per space, the outdoor space has no floor plane; a staircase and
+a ramp beside the start; co-op heroes block and push each other (on the client through S29b's proxies); `CharacterMotion` v2, `CharacterParameters` v2 with
+`stepHeight`). Their scenarios run with
 `./build/samples/games/game_<name> --scenarios` (headless, exit code 0 if all pass; also in the host + client
 variants); they have no tests in `tests/` (the saiga tests test the engine). `--coop [delay]` (any engine game, S16b)
 runs co-op in one process: a hidden host world and the rendered client world over loopback (default delay 2 steps), the

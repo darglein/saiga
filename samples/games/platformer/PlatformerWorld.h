@@ -6,13 +6,14 @@
 
 #pragma once
 
+#include "saiga/engine/components/CharacterBody.h"
 #include "saiga/engine/data/DataRef.h"
 #include "saiga/engine/gameplay/GameObject.h"
 
 #include "games/common/Driving.h"
 #include "games/common/GameEngine.h"
 #include "games/common/Mesh.h"
-#include "games/platformer/CharacterController.h"
+#include "games/platformer/CharacterParameters.h"
 #include "games/platformer/PlatformerDemo.h"
 
 #include <algorithm>
@@ -28,19 +29,24 @@ class ScenarioList;
 namespace Game
 {
 /**
- * The simulation of the platformer tech demo (docs/engine_design.md §18.4, S13b) in a World: the character's state in
- * components (CharacterMotion, RunState, its feet position and facing in Transform), the kinematic controller as a
- * system (characterControllerSystem: coyote time, jump buffer, variable jump height from the held jump bit, sub-stepped
- * box collision), the decisions as game objects (PlatformerHero: respawn below the level, the goal and the run time;
- * DemoRunner: the demo's input). The level is the context. S16b: a peer's hero is owned by the peer (no vehicle):
- * CharacterMotion and Transform are OwnerAuthoritative (characterControllerSystem runs on the owner), RunState is Host
- * (the hero's game object on the host decides the kill height and the goal from the received pose); a restart of a
- * client-owned hero is RestartRun + moveToSpace (S21: back to space 0 from the cellar).
+ * The simulation of the platformer tech demo (docs/engine_design.md §18.4, S13b) in a World: the hero is a character of
+ * the engine (S29a: Collider characterCapsule, RigidBody Kinematic, CharacterBody on Jolt's CharacterVirtual, moved by
+ * the engine's character_physics in phase 5 against the level's collision geometry); the game's policy is
+ * characterControllerSystem (phase 4, after player_control: facing, the ground and air accelerations of its commanded
+ * horizontal velocity, the jump with coyote time and buffer as CharacterIntent::jumpSpeed, the variable jump height as
+ * CharacterBody::gravityFactor, the landing) on the state in CharacterMotion; the decisions are game objects
+ * (PlatformerHero: respawn below the level, the goal and the run time; DemoRunner: the demo's input). The level is the
+ * context and, per space, a setup static (WorldSetup::collisionAssets; space 0 without a floor plane: the level hangs
+ * over a void). S16b: a peer's hero is owned by the peer (no vehicle): CharacterMotion, CharacterBody and Transform are
+ * OwnerAuthoritative (characterControllerSystem and the mover run on the owner), RunState is Host (the hero's game
+ * object on the host decides the kill height and the goal from the received pose); a restart of a client-owned hero
+ * is RestartRun + moveToSpace (S21: back to space 0 from the cellar). Heroes block and push each other
+ * (collideWithCharacters, S29a user decision 7).
  *
  * S21: two spaces, the outdoor level (space 0, the flat default template) and the enclosed cellar (space 1), connected
  * by two doors (SpaceLink entities, spawnDoors); the interact action turns into an InteractEvent with the nearest door
- * (platformerInteractSystem), the engine's spaceLinkSystem into the transition. The controller and the kill height use
- * the level of the hero's space.
+ * (platformerInteractSystem), the engine's spaceLinkSystem into the transition. The kill height uses the level of the
+ * hero's space.
  */
 
 struct PlatformerContext
@@ -73,22 +79,24 @@ enum class PlatformerComponent : uint8_t
     RunState,
 };
 
-// The controller's state besides the pose (R-STATE-1)
+// The controller's state besides the pose and the character (R-STATE-1). Version 2 (S29a): without grounded (now
+// CharacterBody::ground); velocity is the hero's commanded horizontal velocity (its accelerations; the character's
+// velocity is CharacterBody's); fallSpeed is the last vertical speed in the air (the landing's impact)
 struct CharacterMotion
 {
     static constexpr const char* name       = "CharacterMotion";
     static constexpr Engine::ComponentId id = Engine::ComponentId(PlatformerComponent::CharacterMotion);
-    static constexpr uint32_t version       = 1;
+    static constexpr uint32_t version       = 2;
     Engine::DataRef<CharacterParameters> model{"default"};
     Vec3 velocity          = Vec3::Zero();
     double yaw             = 0;
-    bool grounded          = false;
     double airTime         = 0;
     double landingSpeed    = 0;  // set in the step that landed (m/s)
     bool jumped            = false;
     double jumpBufferTimer = 0;
     bool jumpWasHeld       = false;  // the jump bit of the previous step (a press is a new hold)
     bool jumpRequest = false;  // a press without a new hold (the demo runner holds the bit), used by the next step
+    double fallSpeed = 0;      // m/s, positive downwards
 
     template <class V>
     void visit(V& v)
@@ -96,13 +104,13 @@ struct CharacterMotion
         v("model", model);
         v("velocity", velocity);
         v("yaw", yaw);
-        v("grounded", grounded);
         v("airTime", airTime);
         v("landingSpeed", landingSpeed);
         v("jumped", jumped);
         v("jumpBufferTimer", jumpBufferTimer);
         v("jumpWasHeld", jumpWasHeld);
         v("jumpRequest", jumpRequest);
+        v("fallSpeed", fallSpeed);
     }
 };
 
@@ -166,8 +174,11 @@ enum class PlatformerAction : uint32_t
     Interact = 2,  // S21: use the nearest door (platformerInteractSystem)
 };
 
-// The controller of an entity's components (feet position and facing from Transform and CharacterMotion)
-CharacterController characterOf(const World& w, Entity e);
+// What the demo runner sees of a hero (feet position from Transform, grounded from CharacterBody::ground)
+RunnerView runnerViewOf(const World& w, Entity e);
+// The hero's character components (S29a): the capsule of its data model, RigidBody Kinematic, CharacterBody (step
+// height from the model, stick down 0.3 m, collides with characters), CharacterIntent
+void addHeroCharacter(World& w, Entity e);
 
 class HeroBase : public Engine::GameObject
 {

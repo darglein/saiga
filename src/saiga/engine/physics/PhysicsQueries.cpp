@@ -102,9 +102,8 @@ bool PhysicsWorld::raycast(SpaceId space, const Vec3& from, const Vec3& to, RayH
     }
     else
     {
-        hit.kind = HitKind::Body;
-        auto it  = impl->bodies.find(best.index);
-        if (it != impl->bodies.end()) hit.entity = it->second.entity;
+        hit.kind   = HitKind::Body;
+        hit.entity = impl->entityAt(best.index);
     }
     return true;
 }
@@ -139,8 +138,8 @@ std::vector<Entity> PhysicsWorld::overlapSphere(SpaceId space, const Vec3& cente
     indices.erase(std::unique(indices.begin(), indices.end()), indices.end());
     for (uint32_t i : indices)
     {
-        auto it = impl->bodies.find(i);
-        if (it != impl->bodies.end()) out.push_back(it->second.entity);
+        const Entity e = impl->entityAt(i);
+        if (e.valid()) out.push_back(e);
     }
     return out;
 }

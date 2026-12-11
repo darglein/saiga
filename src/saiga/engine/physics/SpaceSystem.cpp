@@ -11,6 +11,7 @@
 #    error "the physics sources need JPH_DOUBLE_PRECISION"
 #endif
 
+#include "saiga/engine/components/CharacterBody.h"
 #include "saiga/engine/physics/internal/Convert.h"
 #include "saiga/engine/physics/internal/SpaceSystem.h"
 
@@ -45,8 +46,9 @@ class BroadPhaseLayers final : public JPH::BroadPhaseLayerInterface
 #endif
 };
 
-// Which object layers collide: world colliders and static bodies (NonMoving) with everything that moves; sensors
-// (Trigger) with moving bodies and characters only
+// Which object layers collide: world colliders and static bodies (NonMoving) with everything that moves except the
+// inner bodies of simulated characters (their mover handles the world); sensors (Trigger) with moving bodies and every
+// character body; inner bodies (CharacterInner, S29a C6) only with moving bodies and sensors
 bool layersCollide(JPH::ObjectLayer a, JPH::ObjectLayer b)
 {
     auto one = [](JPH::ObjectLayer x, JPH::ObjectLayer y)
@@ -54,13 +56,17 @@ bool layersCollide(JPH::ObjectLayer a, JPH::ObjectLayer b)
         switch (x)
         {
             case Layer::NonMoving:
-                return y == Layer::Moving || y == Layer::Character;
+                return y == Layer::Moving || y == Layer::Character || y == Layer::CharacterPassThrough;
             case Layer::Moving:
                 return true;
             case Layer::Character:
-                return true;
+            case Layer::CharacterPassThrough:
+                return y != Layer::CharacterInner;
             case Layer::Trigger:
-                return y == Layer::Moving || y == Layer::Character;
+                return y == Layer::Moving || y == Layer::Character || y == Layer::CharacterPassThrough ||
+                       y == Layer::CharacterInner;
+            case Layer::CharacterInner:
+                return y == Layer::Moving || y == Layer::Trigger;
             default:
                 return false;
         }
@@ -73,7 +79,8 @@ class ObjectVsBroadPhase final : public JPH::ObjectVsBroadPhaseLayerFilter
    public:
     bool ShouldCollide(JPH::ObjectLayer layer, JPH::BroadPhaseLayer bp) const override
     {
-        if (bp == BroadPhase::NonMoving) return layer == Layer::Moving || layer == Layer::Character;
+        if (bp == BroadPhase::NonMoving)
+            return layer == Layer::Moving || layer == Layer::Character || layer == Layer::CharacterPassThrough;
         return true;
     }
 };
@@ -88,6 +95,14 @@ const BroadPhaseLayers kBroadPhaseLayers;
 const ObjectVsBroadPhase kObjectVsBroadPhase;
 const ObjectPairs kObjectPairs;
 }  // namespace
+
+JPH::ObjectLayer objectLayerOf(CollisionLayer layer, MotionType type, bool forcedKinematic,
+                               const CharacterBody* character)
+{
+    if (layer == CollisionLayer::Trigger) return Layer::Trigger;
+    if (character) return character->collideWithCharacters ? Layer::Character : Layer::CharacterPassThrough;
+    return (type == MotionType::Static && !forcedKinematic) ? Layer::NonMoving : Layer::Moving;
+}
 
 const JPH::BroadPhaseLayerInterface& broadPhaseLayers()
 {

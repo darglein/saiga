@@ -46,7 +46,7 @@ class PlatformerRender
     }
 
    private:
-    // The motion the animation reads (CharacterMotion of a step)
+    // The motion the animation reads (CharacterMotion and CharacterBody of a step)
     struct Motion
     {
         Vec3 velocity       = Vec3::Zero();

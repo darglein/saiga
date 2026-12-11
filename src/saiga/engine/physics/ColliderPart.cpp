@@ -88,8 +88,12 @@ void PhysicsWorld::Impl::chunksAround(SpaceId s, double x, double z, double r, s
     const int64_t n = w.spaceTemplate(s).sizeChunks;
     auto range      = [&](double v, int64_t& lo, int64_t& hi)
     {
-        lo = std::max<int64_t>(0, int64_t(std::floor((v - r) / chunkSize)));
-        hi = std::min<int64_t>(n - 1, int64_t(std::floor((v + r) / chunkSize)));
+        // Clamped in double before the conversion (CodeRabbit: a far endpoint overflowed int64_t)
+        const double top = double(n);
+        lo               = int64_t(std::clamp(std::floor((v - r) / chunkSize), -1.0, top));
+        hi               = int64_t(std::clamp(std::floor((v + r) / chunkSize), -1.0, top));
+        lo               = std::max<int64_t>(0, lo);
+        hi               = std::min<int64_t>(n - 1, hi);
     };
     int64_t x0, x1, z0, z1;
     range(x, x0, x1);
@@ -284,8 +288,9 @@ void PhysicsWorld::Impl::applyChunkBuild(const ChunkId& chunk, ChunkBuild&& b)
 
 void PhysicsWorld::Impl::retryIncomplete()
 {
-    if (incompleteChunks.empty() || !capacityFreed) return;
+    if (!capacityFreed) return;
     capacityFreed = false;
+    if (incompleteChunks.empty()) return;
     const std::vector<ChunkId> chunks(incompleteChunks.begin(), incompleteChunks.end());
     for (const ChunkId& c : chunks)
     {
@@ -396,6 +401,24 @@ void PhysicsWorld::Impl::attachResidency()
 
 void PhysicsWorld::terrainChanged(SpaceId space, const SampleRect& box)
 {
+    // S29a: the characters over the edited samples check their feet against the new surface before their next update
+    // (review: every character of the space was lifted onto the surface by any edit, e.g. out of a site asset below it)
+    const TerrainEditStore& edits = impl->w.terrainEdits();
+    if (!box.empty() && space < edits.spaceCount() && edits.chunkSamples(space) > 0)
+    {
+        const double m = chunkSize / double(edits.chunkSamples(space));
+        for (auto& [index, c] : impl->characters)
+        {
+            if (c.space != space) continue;
+            const double x = c.lastPos.x(), z = c.lastPos.z();
+            if (x + c.radius >= double(box.i0) * m && x - c.radius <= double(box.i1) * m &&
+                z + c.radius >= double(box.k0) * m && z - c.radius <= double(box.k1) * m)
+            {
+                c.edits.push_back(Vec4(double(box.i0) * m, double(box.k0) * m, double(box.i1) * m, double(box.k1) * m));
+                c.terrainCheck = true;
+            }
+        }
+    }
     impl->terrainChanged(space, box);
 }
 
@@ -409,6 +432,11 @@ void PhysicsWorld::dropAllBodies()
     std::vector<uint32_t> indices;
     for (const auto& kv : impl->bodies) indices.push_back(kv.first);
     for (uint32_t i : indices) impl->removeBody(i);
+    // S29a (C11): the characters too (recreated from the loaded components in the next phase 5)
+    indices.clear();
+    for (const auto& kv : impl->characters) indices.push_back(kv.first);
+    for (uint32_t i : indices) impl->removeCharacter(i);
+    impl->characterOverflow.clear();
     impl->marked.clear();
     impl->markedSet.clear();
 }

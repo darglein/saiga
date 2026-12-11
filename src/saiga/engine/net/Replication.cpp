@@ -9,6 +9,7 @@
 
 #include "saiga/engine/net/Replication.h"
 
+#include "saiga/engine/components/Collider.h"
 #include "saiga/engine/components/LocalTransform.h"
 #include "saiga/engine/components/NetLocal.h"
 #include "saiga/engine/components/Parent.h"
@@ -29,6 +30,7 @@
 #include "saiga/engine/net/JoinMessages.h"
 #include "saiga/engine/net/NetOwner.h"
 #include "saiga/engine/physics/CollisionAssets.h"
+#include "saiga/engine/physics/PhysicsWorld.h"
 #include "saiga/engine/streaming/ChunkResidency.h"
 #include "saiga/engine/terrain/TerrainEditStore.h"
 #include "saiga/engine/terrain/TerrainMessages.h"
@@ -1809,6 +1811,8 @@ bool Replication::applyComponent(Entity e, ComponentId id, const uint8_t* data, 
     if (id == NetOwner::id) w.markOwnersDirty();
     // Every RenderInstance name write goes through renderMeshWritten (an unknown name is logged and kept, not drawn)
     if (id == RenderInstance::id) w.renderMeshWritten(e, added, &previousMesh);
+    // S29a (C4): an in-place Collider change has no structural record: the owning client's character is recreated
+    if (id == Collider::id && !added) w.physicsForUpdate().colliderChanged(e);
     if (r.unresolved() && rememberUnresolved)
     {
         for (PendingDecode& p : pendingDecodes)

@@ -255,6 +255,9 @@ TEST(WorldApi, DescribeStatusSpawnListInspect)
     ASSERT_TRUE(status.value["physics"]["overflows"].is_number());
     EXPECT_EQ(status.value["physics"]["bodies"].number_value(), 0);
     EXPECT_EQ(status.value["physics"]["overflows"].number_value(), 0);
+    // S29a: the characters
+    ASSERT_TRUE(status.value["physics"]["characters"].is_number());
+    ASSERT_TRUE(status.value["physics"]["character_holds"].is_number());
 
     // list: class filter, component filter, near (grid: after a step), paging
     EXPECT_EQ(api.call("list_entities", obj(R"({"class": "Dummy"})")).value["count"].number_value(), 1);

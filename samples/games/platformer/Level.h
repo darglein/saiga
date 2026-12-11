@@ -7,6 +7,7 @@
 #pragma once
 
 #include "saiga/core/math/ChunkId.h"
+#include "saiga/engine/physics/CollisionAssets.h"
 
 #include "games/common/GameMath.h"
 
@@ -22,14 +23,28 @@ struct LevelBox
     Vec3 color;
 };
 
+// S29a: a ramp (a wedge) rising along +x from its low edge at x = base.x to its high edge at x = base.x + length
+// (height height there), halfWidth to both sides of base.z; base.y is its bottom
+struct LevelRamp
+{
+    Vec3 base;
+    double length = 3, height = 1, halfWidth = 1;
+    Vec3 color;
+    // The six corners (low edge at the bottom, the high edge's bottom and top), each side: -z then +z
+    std::vector<Vec3> corners() const;
+};
+
 /**
- * The platformer level of one space: axis aligned boxes (ground, platforms, walls), a start and a goal. demoLevel() is
- * the outdoor level of the tech demo (space 0); waypoints are the top centers of the platforms in order (used by the
- * demo runner). cellarLevel() (S21) is the enclosed cellar (space 1) around its site origin.
+ * The platformer level of one space: axis aligned boxes (ground, platforms, walls) and ramps, a start and a goal; S29a:
+ * also the collision geometry (a setup static per level, collision()). demoLevel() is the outdoor level of the tech
+ * demo (space 0; S29a: with a staircase of four 0.2 m steps and a 30-degree ramp on the start island, off the demo
+ * route); waypoints are the top centers of the platforms in order (used by the demo runner). cellarLevel() (S21) is the
+ * enclosed cellar (space 1) around its site origin.
  */
 struct Level
 {
     std::vector<LevelBox> boxes;
+    std::vector<LevelRamp> ramps;  // S29a
     Vec3 start = Vec3(0, 0, 0);
     Vec3 goal  = Vec3(0, 0, 0);
     std::vector<Vec3> waypoints;
@@ -38,8 +53,11 @@ struct Level
 
     // A platform with its top at top (center), half extents hx, hz and the given thickness
     void addPlatform(const Vec3& top, double hx, double hz, const Vec3& color, double thickness = 0.5);
-    // Highest box top at (x, z) that is at most maxY (and in the box's xz range); -inf if there is none
+    // Highest box top or ramp surface at (x, z) that is at most maxY (and in the box's xz range); -inf if there is none
     double supportHeight(double x, double z, double maxY) const;
+    // S29a: the level as a collision asset (WorldSetup::collisionAssets): a box part per box on the 1/1024 m grid of
+    // CollisionPart (at most 0.49 mm from the drawn boxes), a convex hull per ramp
+    Engine::CollisionMeshData collision() const;
 
     static Level demoLevel();
     // The cellar (S21): a floor, low walls and two platforms around the site origin of the enclosed space

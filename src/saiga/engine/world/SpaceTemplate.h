@@ -70,6 +70,9 @@ struct SpaceTemplate
     // S28a (§11, P11): the height range (metres) the terrain colliders of the space's chunks keep above and below their
     // heights for edits: an edit beyond it rebuilds the chunk's shape instead of patching it
     double terrainEditMargin = 64;
+    // S29a (§11, C12): a terrain-less space gets the static collision plane at y = 0 (its terrainHeight); false: none
+    // (a level over a void, e.g. the platformer's outdoor space). Part of the collision hash (host and clients agree)
+    bool floorPlane = true;
 
     // An enclosed space of sizeChunks x sizeChunks chunks (chunk range [0, sizeChunks)^2; 4: 1 km): no terrain, no sea
     static SpaceTemplate enclosed(std::string name, int32_t sizeChunks = 4)

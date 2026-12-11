@@ -11,7 +11,8 @@
 // - the terrain edit with and without collider patches per brush radius (the patch cost);
 // - P14's measurement: StaticCompoundShape vs MutableCompoundShape cells of 10^4 boxes per chunk: ray and sphere query
 //   cost and the cell rebuild of a tombstone;
-// - the step of 10^3 dynamic boxes on a height field.
+// - the step of 10^3 dynamic boxes on a height field;
+// - S29a: the character mover with 10, 100 and 1000 characters (CharacterStep).
 
 #include "saiga/core/util/env.h"
 #include "saiga/engine/content/Generator.h"
@@ -25,15 +26,19 @@
 #include "gtest/gtest.h"
 
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <memory>
+#include <vector>
 
+#include "character_test_setup.h"
 #include "physics_test_setup.h"
 #include "terrain_test_hooks.h"
 
 using namespace Saiga;
 using namespace Saiga::Engine;
 using namespace PhysicsTest;
+using namespace CharacterTest;
 using namespace TerrainTestHooks;
 
 namespace
@@ -227,4 +232,65 @@ TEST(PhysicsBenchmark, ThousandBoxes)
     std::printf("  1000 boxes on a height field, %d threads: %.3f ms per step (%d steps), %u active at the end\n",
                 w.workerThreads(), ms, steps, unsigned(w.physics().stats().active));
     EXPECT_EQ(w.physics().stats().overflows, 0u);
+}
+
+// S29a: the character mover (character_physics): 10, 100 and (full) 1000 characters walking on circles over a 2 m
+// height field among 100 boxes, then idle; per-character cost of the physics/characters scope (median over the steps)
+// and the whole physics update. The O(n^2) of CharacterVsCharacterCollisionSimple shows at 1000
+TEST(PhysicsBenchmark, CharacterStep)
+{
+    std::vector<int> counts = {10, 100};
+    if (fullBenchmark()) counts.push_back(1000);
+    for (int n : counts)
+    {
+        WorldSetup s = flatPhysicsSetup();
+        s.config.spaceTemplates.clear();
+        s.config.spaceTemplates.push_back(testSpaceTemplate(16, 2, periodic4096Hook));
+        s.generators    = registerTestHookGenerators;
+        s.workerThreads = fullBenchmark() ? 4 : 2;
+        s.profiling     = true;
+        World w(s);
+        w.setStreamingSynchronous(true);
+        for (int i = 0; i < 100; ++i)
+        {
+            const double x = 2000 + (i % 10) * 6.0, z = 2000 + (i / 10) * 6.0;
+            spawnBox(w, Vec3(x, w.terrainHeight(0, x, z) + 1, z));
+        }
+        std::vector<Entity> characters;
+        const int side = int(std::ceil(std::sqrt(double(n))));
+        for (int i = 0; i < n; ++i)
+        {
+            const double x = 1990 + (i % side) * 2.5, z = 1990 + (i / side) * 2.5;
+            characters.push_back(spawnCharacter(w, Vec3(x, w.terrainHeight(0, x, z) + 0.1, z)));
+        }
+        w.step(10);
+        const int steps = fullBenchmark() ? 300 : 30;
+        auto measure    = [&](bool walking)
+        {
+            w.profiler().reset();
+            for (int k = 0; k < steps; ++k)
+            {
+                if (walking)
+                    for (size_t i = 0; i < characters.size(); ++i)
+                    {
+                        const double a = 0.05 * k + 0.7 * double(i);
+                        walk(w, characters[i], Vec3(2 * std::cos(a), 0, 2 * std::sin(a)));
+                    }
+                w.step();
+            }
+            const double mover  = w.profiler().scopeStats(w.profiler().scope("physics/characters")).p50;
+            const double update = w.profiler().scopeStats(w.profiler().scope("physics/update")).p50;
+            std::printf(
+                "  %4d characters %s: mover %.3f ms per step (%.1f us per character), physics update %.3f ms, %llu "
+                "holds\n",
+                n, walking ? "walking" : "idle   ", mover, 1000 * mover / n, update,
+                (unsigned long long)w.physics().stats().characterHolds);
+        };
+        measure(true);
+        for (Entity e : characters) walk(w, e, Vec3::Zero());
+        w.step(30);
+        measure(false);
+        EXPECT_EQ(w.physics().stats().overflows, 0u);
+        EXPECT_EQ(w.physics().stats().characters, uint32_t(n));
+    }
 }

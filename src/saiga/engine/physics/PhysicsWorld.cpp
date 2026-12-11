@@ -12,6 +12,7 @@
 #    error "the physics sources need JPH_DOUBLE_PRECISION"
 #endif
 
+#include "saiga/engine/components/CharacterBody.h"
 #include "saiga/engine/components/RigidBody.h"
 #include "saiga/engine/core/Log.h"
 #include "saiga/engine/physics/PhysicsWorld.h"
@@ -52,6 +53,10 @@ PhysicsWorld::Impl::~Impl()
     w.removeStepStartHook(stepStartHook);
     // The vehicle constraints before their bodies (S28b)
     while (!vehicles.empty()) removeVehicle(vehicles.begin()->first);
+    // S29a: the characters remove their inner bodies themselves (before the systems' bodies go)
+    for (auto& s : spaces)
+        if (s) s->characterList.mCharacters.clear();
+    characters.clear();
     // The bodies before their systems (the systems own the body manager)
     for (auto& s : spaces)
     {
@@ -79,8 +84,8 @@ PhysicsWorld::Impl::SpaceSystem& PhysicsWorld::Impl::ensureSpace(SpaceId s)
     SpaceSystem& sys = *spaces[s];
     statistics.spaces++;
     // Terrain-less spaces (flat and enclosed): the floor plane at y = 0 over the space (P12), so the collision floor
-    // equals terrainHeight everywhere
-    if (!w.spaceHasTerrain(s))
+    // equals terrainHeight everywhere; S29a (C12): not with SpaceTemplate::floorPlane false
+    if (!w.spaceHasTerrain(s) && w.spaceTemplate(s).floorPlane)
     {
         const double half = 0.5 * w.spaceTemplate(s).sizeMeters();
         JPH::RefConst<JPH::Shape> plane =
@@ -217,6 +222,8 @@ void PhysicsWorld::addImpulse(Entity e, const Vec3& impulse)
     RigidBody* rb = impl->w.tryGet<RigidBody>(e);
     SAIGA_ASSERT(rb, "PhysicsWorld::addImpulse: the entity has no RigidBody");
     if (!rb || rb->type != MotionType::Dynamic || !(rb->mass > 0)) return;
+    // S29a (C4b): characters move by intent and ownerImpulse
+    if (impl->w.has<CharacterBody>(e)) return;
     rb->linearVelocity += impulse / rb->mass;
 }
 
@@ -224,13 +231,46 @@ void PhysicsWorld::setVelocity(Entity e, const Vec3& v)
 {
     RigidBody* rb = impl->w.tryGet<RigidBody>(e);
     SAIGA_ASSERT(rb, "PhysicsWorld::setVelocity: the entity has no RigidBody");
-    if (rb) rb->linearVelocity = v;
+    if (!rb || impl->w.has<CharacterBody>(e)) return;
+    rb->linearVelocity = v;
 }
 
 Vec3 PhysicsWorld::velocity(Entity e) const
 {
+    // S29a (C5): a character's velocity counts its external part once
+    // Presence first: a declared system that only reads RigidBody may query plain bodies (CodeRabbit)
+    if (impl->w.has<CharacterBody>(e))
+    {
+        const CharacterBody* c = impl->w.tryRead<CharacterBody>(e);
+        return c->velocity + c->externalVelocity;
+    }
     const RigidBody* rb = impl->w.tryRead<RigidBody>(e);
     return rb ? rb->linearVelocity : Vec3::Zero();
+}
+
+bool PhysicsWorld::hasCharacter(Entity e) const
+{
+    auto it = impl->characters.find(e.index);
+    return it != impl->characters.end() && it->second.entity == e;
+}
+
+void PhysicsWorld::colliderChanged(Entity e)
+{
+    // By the current components and ownership, not by whether the last creation succeeded (CodeRabbit: a valid Collider
+    // that replaced a rejected one was dropped, so the character never came back)
+    const World& w = impl->w;
+    if (hasCharacter(e) || (w.registry().alive(e) && w.has<CharacterBody>(e) && w.has<Collider>(e) &&
+                            w.has<RigidBody>(e) && w.ownerOf(w.rootOf(e)) == w.localPeer()))
+        impl->markForCreation(e);
+}
+
+Entity PhysicsWorld::Impl::entityAt(uint32_t index) const
+{
+    auto b = bodies.find(index);
+    if (b != bodies.end()) return b->second.entity;
+    auto c = characters.find(index);
+    if (c != characters.end()) return c->second.entity;
+    return Entity{};
 }
 
 const PhysicsStats& PhysicsWorld::stats() const

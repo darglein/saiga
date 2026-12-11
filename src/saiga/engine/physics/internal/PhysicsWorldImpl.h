@@ -17,6 +17,7 @@
 #include "saiga/engine/physics/PhysicsConfig.h"
 #include "saiga/engine/physics/PhysicsTypes.h"
 #include "saiga/engine/physics/PhysicsWorld.h"
+#include "saiga/engine/physics/internal/CharacterBodies.h"
 #include "saiga/engine/physics/internal/ColliderCells.h"
 #include "saiga/engine/physics/internal/JoltIncludes.h"
 #include "saiga/engine/physics/internal/SpaceSystem.h"
@@ -100,6 +101,7 @@ struct BodyEntry
     JPH::BodyID id;
     MotionType type      = MotionType::Dynamic;  // RigidBody::type as applied
     bool forcedKinematic = false;                // a client-owned root (§13.3)
+    bool character       = false;                // S29a: the host's body of a client-owned character (C6)
     bool child           = false;
     bool frozen          = false;  // not Simulated: Static in Jolt
     bool held            = false;  // streaming: on a chunk without a built collider (Static in Jolt)
@@ -241,6 +243,22 @@ struct PhysicsWorld::Impl
     void updateChildren();
     void setMotion(BodyEntry& b, MotionType t);
     void logOnce(Entity e, const std::string& message);
+
+    // The entity of a body or a character's inner body by entity index (Entity{}: none)
+    Entity entityAt(uint32_t index) const;
+
+    // ---- characters (CharacterBodies.cpp, S29a)
+    std::map<uint32_t, PhysicsDetail::CharacterEntry> characters;  // by entity index
+    // Characters whose inner body could not be created (maxBodies): retried when capacity is freed (C4b)
+    std::set<Entity> characterOverflow;
+    // The entity's components form a valid character (C2; checkType: RigidBody must be Kinematic, the host); logged
+    bool characterSetupValid(Entity e, bool checkType);
+    void createCharacter(Entity e);
+    void removeCharacter(uint32_t index);
+    void rebuildCharacterList(SpaceSystem& s);
+    // The mover (characterPhysicsSystem): the owned, simulated characters in entity order
+    void stepCharacters(double dt);
+    int scopeCharacters = -1, counterCharacters = -1;
 
     // ---- wheeled vehicles (VehicleBodies.cpp, S28b P19)
     std::map<uint32_t, PhysicsDetail::VehicleEntry> vehicles;  // by entity index

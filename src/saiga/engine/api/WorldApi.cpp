@@ -902,7 +902,7 @@ ApiResult WorldApi::worldStatus(const Json&)
                                                {"islands", w->streaming() && w->isHost() ? w->islandCount() : 0},
                                                {"simulated", s.simulated}};
     }
-    // S28a: the physics (bodies, Jolt systems, colliders, contacts; the last step's time is not state)
+    // S28a: the physics (bodies, Jolt systems, colliders, contacts, S29a characters; the last step's time is not state)
     {
         const PhysicsStats& ps = w->physics().stats();
         o["physics"]           = Json::object{{"bodies", double(ps.bodies)},
@@ -917,6 +917,8 @@ ApiResult WorldApi::worldStatus(const Json&)
                                               {"cell_rebuilds", double(ps.cellRebuilds)},
                                               {"contacts", double(ps.contacts)},
                                               {"overflows", double(ps.overflows)},
+                                              {"characters", double(ps.characters)},
+                                              {"character_holds", double(ps.characterHolds)},
                                               {"step_ms", ps.stepMs}};
     }
     // Co-op (S16b): the hidden host world runs the simulation (the client runs no vehicle, lap or behaviour systems)

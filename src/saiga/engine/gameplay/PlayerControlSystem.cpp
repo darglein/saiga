@@ -5,7 +5,8 @@
  */
 
 // playerControlSystem (phase 4, both; §9.3). Reads: Player (moveSpeed), PlayerInput of the owned players. Writes:
-// CharacterIntent::desiredVelocity = move * moveSpeed (move longer than 1 is shortened to 1).
+// CharacterIntent::desiredVelocity = move * moveSpeed (move longer than 1 is shortened to 1): the instant speed of
+// both movers (S29a: the physics mover takes its horizontal part relative to the ground; jumps are the game's policy).
 
 #include "saiga/engine/components/CharacterIntent.h"
 #include "saiga/engine/components/Player.h"

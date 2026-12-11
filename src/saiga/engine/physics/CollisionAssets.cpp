@@ -302,6 +302,10 @@ uint64_t collisionHash(const World& world, const std::vector<uint32_t>* slotPref
         x.pod(grid(s.rotation.z(), 1 << 20));
         if (const CollisionAssetList::Asset* a = assets.find(s.asset)) x.asset(*a);
     }
+    // S29a (C12): the floor plane of each space template
+    const std::vector<SpaceTemplate>& templates = world.worldConfig().spaceTemplates;
+    x.pod(uint64_t(templates.size()));
+    for (const SpaceTemplate& t : templates) x.pod(uint8_t(t.floorPlane ? 1 : 0));
     // The slots' mesh names with an asset, per generator in name order, sorted per slot
     const std::vector<const GeneratorList::Entry*> gens = world.generators().byName();
     for (size_t i = 0; i < gens.size(); ++i)

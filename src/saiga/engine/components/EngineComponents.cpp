@@ -8,6 +8,7 @@
 
 #include "saiga/engine/components/EngineComponents.h"
 
+#include "saiga/engine/components/CharacterBody.h"
 #include "saiga/engine/components/CharacterIntent.h"
 #include "saiga/engine/components/Collider.h"
 #include "saiga/engine/components/Health.h"
@@ -85,6 +86,8 @@ void registerEngineComponents(Registry& registry, const WorldSetup& setup)
     registry.registerComponent<Collider>(Replicate::HostReliable);
     registry.registerComponent<RigidBody>(Replicate::Never);
     registry.registerComponent<WheeledVehicle>(Replicate::Never);
+    // S29a: characters (§11): settings and state of the owner's mover (the owner's game may change a setting per step)
+    registry.registerComponent<CharacterBody>(Replicate::OwnerAuthoritative);
 }
 
 }  // namespace Engine

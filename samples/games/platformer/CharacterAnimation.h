@@ -6,7 +6,7 @@
 
 #pragma once
 
-#include "games/platformer/CharacterController.h"
+#include "games/platformer/CharacterParameters.h"
 
 #include <array>
 

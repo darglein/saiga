@@ -4,7 +4,8 @@
  * See LICENSE file for more information.
  */
 
-// The entity bodies (S28 P7, P8): created and removed from the structural log, the motion state synchronized with the
+// The entity bodies (S28 P7, P8): created and removed from the structural log (S29a: a locally owned character gets a
+// CharacterVirtual instead, CharacterBodies.cpp), the motion state synchronized with the
 // components before Jolt's update (space, frozen state, game moves, kinematic targets, velocity pushes, RigidBody field
 // changes) and written back after it. Reads Transform, Collider, RigidBody, Parent, LocalTransform, NetOwner; writes
 // Transform (setters) and RigidBody of active dynamic bodies.
@@ -14,6 +15,7 @@
 #    error "the physics sources need JPH_DOUBLE_PRECISION"
 #endif
 
+#include "saiga/engine/components/CharacterBody.h"
 #include "saiga/engine/components/Collider.h"
 #include "saiga/engine/components/LocalTransform.h"
 #include "saiga/engine/components/Parent.h"
@@ -50,13 +52,13 @@ JPH::EMotionType joltMotion(MotionType t)
     }
 }
 
-// The object layer of a body (P6): sensors and characters by their layer; Auto by the requested type (a frozen or held
-// body keeps the layer of its type, so it still collides with moving bodies)
-JPH::ObjectLayer objectLayer(const BodyEntry& b)
+// The object layer of a body (P6, S29a C6b): sensors by their layer, the body of a character by its
+// collideWithCharacters; Auto by the requested type (a frozen or held body keeps the layer of its type, so it still
+// collides with moving bodies)
+JPH::ObjectLayer objectLayer(const BodyEntry& b, const Registry& reg)
 {
-    if (b.layer == CollisionLayer::Trigger) return Layer::Trigger;
-    if (b.layer == CollisionLayer::Character) return Layer::Character;
-    return (b.type == MotionType::Static && !b.forcedKinematic) ? Layer::NonMoving : Layer::Moving;
+    const CharacterBody* c = b.character ? reg.tryRead<CharacterBody>(b.entity) : nullptr;
+    return objectLayerOf(b.layer, b.type, b.forcedKinematic, c);
 }
 
 bool finite(const Vec3& v)
@@ -131,29 +133,33 @@ void PhysicsWorld::Impl::markForCreation(Entity e)
 
 void PhysicsWorld::Impl::consumeLog()
 {
-    w.structuralLog().consume(consumer,
-                              [&](const StructuralLog::Record& r)
-                              {
-                                  const ComponentId c = r.component;
-                                  if (!r.added)
-                                  {
-                                      // A destroyed or unloaded entity, a removed Collider or RigidBody: the body goes
-                                      // at once; a removed Parent or NetOwner changes the motion type, a removed
-                                      // WheeledVehicle the body (S28b): recreated
-                                      if (c == Transform::id || c == Collider::id || c == RigidBody::id)
-                                      {
-                                          auto it = bodies.find(r.entity.index);
-                                          if (it != bodies.end() && it->second.entity == r.entity)
-                                              removeBody(r.entity.index);
-                                      }
-                                      else if (c == Parent::id || c == NetOwner::id || c == WheeledVehicle::id)
-                                          markForCreation(r.entity);
-                                      return;
-                                  }
-                                  if (c == Collider::id || c == RigidBody::id || c == Parent::id || c == NetOwner::id ||
-                                      c == WheeledVehicle::id)
-                                      markForCreation(r.entity);
-                              });
+    w.structuralLog().consume(
+        consumer,
+        [&](const StructuralLog::Record& r)
+        {
+            const ComponentId c = r.component;
+            if (!r.added)
+            {
+                // A destroyed or unloaded entity, a removed Collider or RigidBody: the body goes
+                // at once; a removed Parent or NetOwner changes the motion type, a removed
+                // WheeledVehicle the body (S28b): recreated
+                if (c == Transform::id || c == Collider::id || c == RigidBody::id)
+                {
+                    auto it = bodies.find(r.entity.index);
+                    if (it != bodies.end() && it->second.entity == r.entity) removeBody(r.entity.index);
+                    // S29a: the character goes the same way (C4)
+                    auto ct = characters.find(r.entity.index);
+                    if (ct != characters.end() && ct->second.entity == r.entity) removeCharacter(r.entity.index);
+                    characterOverflow.erase(r.entity);
+                }
+                else if (c == Parent::id || c == NetOwner::id || c == WheeledVehicle::id || c == CharacterBody::id)
+                    markForCreation(r.entity);
+                return;
+            }
+            if (c == Collider::id || c == RigidBody::id || c == Parent::id || c == NetOwner::id ||
+                c == WheeledVehicle::id || c == CharacterBody::id)
+                markForCreation(r.entity);
+        });
 }
 
 void PhysicsWorld::Impl::createMarked()
@@ -161,15 +167,29 @@ void PhysicsWorld::Impl::createMarked()
     std::vector<Entity> list;
     list.swap(marked);
     markedSet.clear();
-    // Clients create no bodies in S28 (proxies are S29, P7)
-    if (!w.isHost()) return;
+    const bool host = w.isHost();
     for (Entity e : list)
     {
         auto it = bodies.find(e.index);
         if (it != bodies.end()) removeBody(e.index);
+        if (characters.count(e.index)) removeCharacter(e.index);
+        characterOverflow.erase(e);
         const Registry& reg = w.registry();
         if (!reg.alive(e) || !reg.has<Collider>(e) || !reg.has<RigidBody>(e)) continue;
-        createBody(e);
+        // S29a (C2, C4): a character this peer owns gets its CharacterVirtual (on a client only the presence of
+        // RigidBody counts: it is not replicated); the host gives a client-owned character its forced-kinematic body
+        // (layer Character, C6); a client creates no other bodies (S29b's proxies)
+        if (reg.has<CharacterBody>(e))
+        {
+            if (w.ownerOf(e) == w.localPeer())
+            {
+                if (characterSetupValid(e, host)) createCharacter(e);
+            }
+            else if (host && characterSetupValid(e, true))
+                createBody(e);
+            continue;
+        }
+        if (host) createBody(e);
     }
 }
 
@@ -268,6 +288,7 @@ void PhysicsWorld::Impl::createBody(Entity e)
     b.layer           = col.layer;
     b.sensor          = col.layer == CollisionLayer::Trigger;
     b.forcedKinematic = !b.child && w.ownerOf(e) != 0;
+    b.character       = !b.child && reg.has<CharacterBody>(e);
     b.radius          = colliderRadius(col, w.collisionAssets());
     if (b.child && rb.type != MotionType::Kinematic)
     {
@@ -298,7 +319,7 @@ void PhysicsWorld::Impl::createBody(Entity e)
     // be simulated for one Update (review round 3)
     b.held               = heldOnColliders(b, pose.position);
     const MotionType eff = b.effectiveType();
-    JPH::BodyCreationSettings s(shape, toR(pose.position), toQ(pose.rotation), joltMotion(eff), objectLayer(b));
+    JPH::BodyCreationSettings s(shape, toR(pose.position), toQ(pose.rotation), joltMotion(eff), objectLayer(b, reg));
     s.mAllowDynamicOrKinematic = true;
     s.mUserData                = entityUserData(e.index, e.generation);
     s.mIsSensor                = b.sensor;
@@ -422,9 +443,15 @@ void PhysicsWorld::Impl::syncBodies(double dt)
             else
             {
                 b.type                       = rb.type;
-                const JPH::ObjectLayer layer = objectLayer(b);
+                const JPH::ObjectLayer layer = objectLayer(b, reg);
                 if (bi.GetObjectLayer(b.id) != layer) bi.SetObjectLayer(b.id, layer);
             }
+        }
+        // S29a (C4): a character's body follows its collideWithCharacters (Character / CharacterPassThrough)
+        if (b.character)
+        {
+            const JPH::ObjectLayer layer = objectLayer(b, reg);
+            if (bi.GetObjectLayer(b.id) != layer) bi.SetObjectLayer(b.id, layer);
         }
         // Frozen (not Simulated) bodies are static and keep their velocities in RigidBody (§11); held bodies too: their
         // bounds touch a chunk whose colliders are not built yet (streaming, §12.3)

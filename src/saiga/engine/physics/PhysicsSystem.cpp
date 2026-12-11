@@ -6,8 +6,9 @@
 
 // physicsSystem (phase 5, both roles, exclusive; after owner_pose): the steps of PhysicsWorld::step (the log, the
 // motion sync, Jolt's update per space in SpaceId order, the write-back in entity order, the kinematic children) and
-// the contacts as ContactEvents (S28 P9). Reads Collider, RigidBody, Parent, LocalTransform, NetOwner; writes Transform
-// and RigidBody (active dynamic bodies); emits ContactEvent.
+// the contacts as ContactEvents (S28 P9; S29a: inner bodies of characters are entity bodies). Reads Collider,
+// RigidBody, Parent, LocalTransform, NetOwner; writes Transform and RigidBody (active dynamic bodies); emits
+// ContactEvent.
 
 #include "saiga/engine/physics/internal/JoltIncludes.h"
 #ifndef JPH_DOUBLE_PRECISION
@@ -61,6 +62,11 @@ void PhysicsWorld::step(double dt)
             m.lastContacts.clear();
         m.lastContactsStep = m.w.stepIndex();
         m.consumeLog();
+        // S29a (C4b): characters whose inner body did not fit are retried once capacity was freed (after the log's
+        // removals, before the chunks' retry, which always takes the flag: review, an overflowed character was
+        // retried every step while no chunk was incomplete)
+        if (m.capacityFreed && !m.characterOverflow.empty())
+            for (Entity e : m.characterOverflow) m.markForCreation(e);
         m.retryIncomplete();
         m.createMarked();
         m.updateCollisionSets();
@@ -70,7 +76,9 @@ void PhysicsWorld::step(double dt)
             m.syncVehicles();
         }
     }
-    if (host && !m.bodies.empty())
+    // S29a (C4b): the inner bodies of characters are active in every step (Jolt disables their sleeping), so a space
+    // with a character updates every step (sensors and contacts of characters)
+    if (host && (!m.bodies.empty() || !m.characters.empty()))
     {
         Profiler::Timer timer(p, m.scopeUpdate);
         for (auto& s : m.spaces)
@@ -99,10 +107,14 @@ void PhysicsWorld::step(double dt)
         s->broadPhaseChurn = 0;
         m.statistics.broadPhaseRebuilds++;
     }
+    if (!host) m.statistics.active = 0;
+    // S29a (C4b): the inner bodies of characters count as active, on clients too (CodeRabbit)
+    if (!host) m.statistics.active += uint32_t(m.characters.size());
     if (host)
     {
         Profiler::Timer timer(p, m.scopeWriteback);
         m.writeBack();
+        m.statistics.active += uint32_t(m.characters.size());
         m.writeVehicles();
         m.updateChildren();
         m.processContacts();
@@ -227,10 +239,10 @@ void PhysicsWorld::Impl::processContacts()
         PairKey key;
         bool swapped = false;
         if (!pairKeyOf(a.user1, a.user2, key, swapped)) continue;
-        // Only live entities (a body removed in this step has no pair)
-        auto body = bodies.find(key.aIndex);
-        if (body == bodies.end()) continue;
-        if (!key.world && bodies.find(key.bIndex) == bodies.end()) continue;
+        // Only live entities (a body removed in this step has no pair; S29a: a character's inner body is an entity
+        // body)
+        if (!entityAt(key.aIndex).valid()) continue;
+        if (!key.world && !entityAt(key.bIndex).valid()) continue;
         PairState& st     = touching[key];
         auto [bit, first] = batch.try_emplace(key);
         BatchInfo& info   = bit->second;
@@ -307,15 +319,14 @@ void PhysicsWorld::Impl::processContacts()
     {
         if (!info.wasEmpty || !info.hasAdd) continue;
         if (!touching.count(key)) continue;
-        auto a = bodies.find(key.aIndex);
-        if (a == bodies.end()) continue;
+        const Entity a = entityAt(key.aIndex);
+        if (!a.valid()) continue;
         ContactEvent ev;
-        ev.a = a->second.entity;
+        ev.a = a;
         if (!key.world)
         {
-            auto b = bodies.find(key.bIndex);
-            if (b == bodies.end()) continue;
-            ev.b = b->second.entity;
+            ev.b = entityAt(key.bIndex);
+            if (!ev.b.valid()) continue;
         }
         ev.point  = info.point;
         ev.normal = info.normal;
