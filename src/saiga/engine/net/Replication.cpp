@@ -32,6 +32,7 @@
 #include "saiga/engine/net/NetOwner.h"
 #include "saiga/engine/physics/CollisionAssets.h"
 #include "saiga/engine/physics/PhysicsWorld.h"
+#include "saiga/engine/pieces/PieceStore.h"
 #include "saiga/engine/streaming/ChunkResidency.h"
 #include "saiga/engine/terrain/TerrainEditStore.h"
 #include "saiga/engine/terrain/TerrainMessages.h"
@@ -411,6 +412,22 @@ void Replication::appendTombstone(const ChunkId& chunk, uint16_t placementVersio
     hostStates.push_back(std::move(n));
 }
 
+void Replication::appendPiece(SpaceId space, PieceEntry&& entry)
+{
+    SAIGA_ASSERT(w.isHost(), "appendPiece on a client");
+    if (hostStates.size() > hostStatesSent && hostStates.back().kind == HostStateEntry::Kind::PieceModification &&
+        hostStates.back().space == space && hostStates.back().pieces.size() < kMaxPieceEntries)
+    {
+        hostStates.back().pieces.push_back(std::move(entry));
+        return;
+    }
+    HostStateEntry n;
+    n.kind  = HostStateEntry::Kind::PieceModification;
+    n.space = space;
+    n.pieces.push_back(std::move(entry));
+    hostStates.push_back(std::move(n));
+}
+
 void Replication::commit()
 {
     // The step (or stepNetworkOnly) completed: its extract sent the host state list (with peers); entries appended
@@ -552,28 +569,43 @@ void Replication::sendHostStates()
     // that subscribed every chunk of an entry
     std::vector<TerrainPart> parts;
     std::vector<TombstoneEntry> entries;
+    std::vector<PieceEntry> pieceEntries;
+    using Kind = HostStateEntry::Kind;
     for (const HostStateEntry& e : hostStates)
     {
-        const bool tomb = e.kind == HostStateEntry::Kind::TombstoneModification;
-        if (tomb && e.tombstones.empty()) continue;
+        if (e.kind == Kind::TombstoneModification && e.tombstones.empty()) continue;
+        if (e.kind == Kind::PieceModification && e.pieces.empty()) continue;
         record.clear();
+        auto chunkOf = [&](int32_t x, int32_t z)
+        {
+            ChunkId c;
+            c.space = e.space;
+            c.x     = x;
+            c.z     = z;
+            return c;
+        };
         for (uint8_t p : peers)
         {
             const std::vector<uint8_t>* payload = nullptr;
             size_t kept = 0, total = 0;
-            if (tomb)
+            if (e.kind == Kind::TombstoneModification)
             {
                 total = e.tombstones.size();
                 entries.clear();
                 for (const TombstoneEntry& t : e.tombstones)
-                {
-                    ChunkId c;
-                    c.space = e.space;
-                    c.x     = t.x;
-                    c.z     = t.z;
-                    if (hostChunks->subscribed(p, c)) entries.push_back(t);
-                }
+                    if (hostChunks->subscribed(p, chunkOf(t.x, t.z))) entries.push_back(t);
                 kept = entries.size();
+                ss.entriesFiltered += total - kept;
+            }
+            else if (e.kind == Kind::PieceModification)
+            {
+                // Counted first (as the parts): the entries (with their state bytes) are copied only for a subset
+                total = e.pieces.size();
+                pieceEntries.clear();
+                for (const PieceEntry& t : e.pieces) kept += hostChunks->subscribed(p, chunkOf(t.x, t.z)) ? 1 : 0;
+                if (kept != total && kept > 0)
+                    for (const PieceEntry& t : e.pieces)
+                        if (hostChunks->subscribed(p, chunkOf(t.x, t.z))) pieceEntries.push_back(t);
                 ss.entriesFiltered += total - kept;
             }
             else
@@ -589,36 +621,48 @@ void Replication::sendHostStates()
                 ss.partsFiltered += total - kept;
             }
             if (kept == 0) continue;
+            auto encode = [&](std::vector<uint8_t>& out, bool whole)
+            {
+                switch (e.kind)
+                {
+                    case Kind::TombstoneModification:
+                        encodeTombstoneModification(currentEpoch, e.space, whole ? e.tombstones : entries, out);
+                        break;
+                    case Kind::PieceModification:
+                        encodePieceModification(currentEpoch, e.space, whole ? e.pieces : pieceEntries, out);
+                        break;
+                    case Kind::TerrainModification:
+                        encodeTerrainModification(currentEpoch, e.space, whole ? e.parts : parts, out);
+                        break;
+                }
+            };
             if (kept == total)
             {
                 // The whole entry: encoded once per step entry
-                if (record.empty())
-                {
-                    if (tomb)
-                        encodeTombstoneModification(currentEpoch, e.space, e.tombstones, record);
-                    else
-                        encodeTerrainModification(currentEpoch, e.space, e.parts, record);
-                }
+                if (record.empty()) encode(record, true);
                 payload = &record;
             }
             else
             {
                 filtered.clear();
-                if (tomb)
-                    encodeTombstoneModification(currentEpoch, e.space, entries, filtered);
-                else
-                    encodeTerrainModification(currentEpoch, e.space, parts, filtered);
+                encode(filtered, false);
                 payload = &filtered;
             }
-            const MessageId id =
-                MessageId(tomb ? EngineMessage::TombstoneModification : EngineMessage::TerrainModification);
-            w.sendRaw(p, id, payload->data(), payload->size());
-            if (tomb)
-                counts.tombstoneMessagesSent++;
-            else
+            switch (e.kind)
             {
-                counts.terrainMessagesSent++;
-                counts.terrainBytesSent += payload->size();
+                case Kind::TombstoneModification:
+                    w.sendRaw(p, MessageId(EngineMessage::TombstoneModification), payload->data(), payload->size());
+                    counts.tombstoneMessagesSent++;
+                    break;
+                case Kind::PieceModification:
+                    w.sendRaw(p, MessageId(EngineMessage::PieceModification), payload->data(), payload->size());
+                    counts.pieceMessagesSent++;
+                    break;
+                case Kind::TerrainModification:
+                    w.sendRaw(p, MessageId(EngineMessage::TerrainModification), payload->data(), payload->size());
+                    counts.terrainMessagesSent++;
+                    counts.terrainBytesSent += payload->size();
+                    break;
             }
         }
     }
@@ -2597,6 +2641,11 @@ void Replication::clearReplicatedChunkState()
     // generatePlacement and FarBaseBuilder; S27 review)
     for (const ChunkId& c : cleared) w.onTerrainChanged(c.space, chunkBox(st, c));
     for (const ChunkId& c : clearedRecords) w.onRecordChanged(c);
+    // S30b: the piece modifications go (the stamped pieces of the plan stay); the snapshots of the new epoch bring them
+    std::vector<ChunkId> clearedPieces;
+    for (const auto& kv : w.pieceStore->chunks()) clearedPieces.push_back(kv.first);
+    w.pieceStore->clear();
+    for (const ChunkId& c : clearedPieces) w.onPiecesChanged(c, PieceChange::Replaced, Vec3::Zero());
 }
 
 // ---- the write detector -------------------------------------------------------------------------------------------

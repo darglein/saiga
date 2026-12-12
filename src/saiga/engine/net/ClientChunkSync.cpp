@@ -14,6 +14,8 @@
 #include "saiga/engine/core/Log.h"
 #include "saiga/engine/net/ChunkMessages.h"
 #include "saiga/engine/net/Replication.h"
+#include "saiga/engine/pieces/PieceStore.h"
+#include "saiga/engine/pieces/PieceTypeList.h"
 #include "saiga/engine/save/ChunkRecordCodec.h"
 #include "saiga/engine/streaming/ChunkResidency.h"
 #include "saiga/engine/terrain/TerrainEditStore.h"
@@ -74,6 +76,45 @@ bool checkKeys(const World& w, const SpaceGeneration& g, const std::vector<Insta
                     " out of range";
             return false;
         }
+    }
+    return true;
+}
+std::string chunkText(const ChunkId& c)
+{
+    return "chunk (" + std::to_string(c.x) + ", " + std::to_string(c.z) + ") of space " + std::to_string(c.space);
+}
+
+bool insideChunk(const Vec3& p, const ChunkId& c)
+{
+    return int32_t(std::floor(p.x() / chunkSize)) == c.x && int32_t(std::floor(p.z() / chunkSize)) == c.z;
+}
+
+// S30b (Q6, Q16): a snapshot's pieces against the client's world: registered type IDs, positions inside the chunk,
+// every state decoded by its type's reader, removed and overridden counters below the chunk's stamped list
+bool checkSnapshotPieces(const World& w, const ChunkId& c, const ChunkPieces& p, std::string& error)
+{
+    const PieceTypeList& types = w.pieceTypes();
+    for (const PlacedPiece& q : p.placed)
+    {
+        const std::string at          = "placed piece " + std::to_string(q.counter) + ": ";
+        const PieceTypeList::Entry* t = types.find(q.type);
+        if (!t) return (error = at + "an unknown piece type " + std::to_string(q.type), false);
+        if (!insideChunk(q.position, c)) return (error = at + "a position outside its chunk", false);
+        std::string e;
+        if (!t->state.valid(q.state.data(), q.state.size(), &e)) return (error = at + e, false);
+    }
+    const std::vector<StampedPiece>& stamped = w.stampedPieces(c);
+    for (uint32_t k : p.removedStamped)
+        if (k >= stamped.size())
+            return (error = "the removed stamped piece " + std::to_string(k) + " does not exist", false);
+    for (const PieceOverride& o : p.overrides)
+    {
+        const std::string at = "the override of stamped piece " + std::to_string(o.counter) + ": ";
+        if (o.counter >= stamped.size()) return (error = at + "it does not exist", false);
+        const PieceTypeList::Entry* t = types.find(stamped[o.counter].type);
+        if (!t) return (error = at + "an unregistered type", false);
+        std::string e;
+        if (!t->state.valid(o.state.data(), o.state.size(), &e)) return (error = at + e, false);
     }
     return true;
 }
@@ -186,7 +227,7 @@ void ClientChunkSync::rerequest(const ChunkId& chunk, const char* why)
 
 void ClientChunkSync::enqueue(Entry& e, const ChunkId& chunk, Queued q)
 {
-    const size_t bytes = sizeof(Queued) + q.part.deltas.size() * sizeof(int32_t);
+    const size_t bytes = sizeof(Queued) + q.part.deltas.size() * sizeof(int32_t) + q.piece.state.size();
     if (e.queue.size() >= kMaxQueuedPartsPerChunk || e.queuedBytes + bytes > kMaxQueuedBytesPerChunk ||
         queuedBytesTotal + bytes > kMaxQueuedBytesTotal)
     {
@@ -275,6 +316,62 @@ bool ClientChunkSync::applyTombstone(SpaceId space, const TombstoneEntry& e)
     return true;
 }
 
+ClientChunkSync::PieceApply ClientChunkSync::applyPiece(SpaceId space, const PieceEntry& e, std::string& error)
+{
+    const ChunkId c        = chunkIdOf(space, e.x, e.z);
+    const PieceKey key     = e.key(space);
+    PieceStore& store      = *w.pieceStore;
+    TerrainEditStore& st   = w.terrainEditsForUpdate();
+    const ChunkPieces* now = store.find(c);
+    PieceChange change     = PieceChange::Placed;
+    Vec3 position          = e.position;
+    bool lightChanged = false, stateChanged = false;
+    if (e.op == PieceOp::Place)
+    {
+        // A placed counter the chunk has is a desync
+        if (now && now->findPlaced(e.counter)) return PieceApply::Desync;
+        PlacedPiece p;
+        p.counter  = e.counter;
+        p.type     = e.type;
+        p.position = e.position;
+        p.rotation = e.rotation;
+        p.owner    = e.owner;
+        p.lightOn  = e.lightOn;
+        p.state    = e.state;
+        store.insertPlaced(c, std::move(p));
+    }
+    else
+    {
+        const std::optional<PieceView> view = w.pieceViewOf(key);
+        if (!view) return PieceApply::Desync;
+        position = view->position;
+        if (e.op == PieceOp::Remove)
+        {
+            change = PieceChange::Removed;
+            store.remove(key);
+        }
+        else
+        {
+            const PieceTypeList::Entry* t = w.pieceTypes().find(view->type);
+            if (!t->state.valid(e.state.data(), e.state.size(), &error)) return PieceApply::Invalid;
+            lightChanged = e.lightOn != view->lightOn;
+            stateChanged = e.state != *view->state;
+            store.update(key, e.lightOn, e.state, t->defaultLightOn(), t->state.defaultBytes);
+        }
+    }
+    if (!st.entry(c)) st.insertEntry(st.makeEntry(c));
+    st.setSequence(c, e.sequence);
+    w.replication().counts.piecesApplied++;
+    if (e.op != PieceOp::Update)
+        w.onPiecesChanged(c, change, position);
+    else
+    {
+        if (stateChanged) w.onPiecesChanged(c, PieceChange::State, position);
+        if (lightChanged) w.onPiecesChanged(c, PieceChange::Light, position);
+    }
+    return PieceApply::Applied;
+}
+
 bool ClientChunkSync::drainQueue(const ChunkId& chunk, std::vector<Queued> queue)
 {
     const TerrainEditStore& st = w.terrainEdits();
@@ -297,12 +394,29 @@ bool ClientChunkSync::drainQueue(const ChunkId& chunk, std::vector<Queued> queue
             rerequest(chunk, "a gap");
             return false;
         }
-        if (q.tombstone)
+        if (q.kind == Queued::Kind::Tombstone)
         {
             if (!applyTombstone(chunk.space, q.entry))
             {
                 reject(0, "TombstoneModification: a queued entry of another placement version", true);
                 rerequest(chunk, "a queued entry of another placement version");
+                return false;
+            }
+        }
+        else if (q.kind == Queued::Kind::Piece)
+        {
+            std::string error;
+            const PieceApply r = applyPiece(chunk.space, q.piece, error);
+            if (r == PieceApply::Invalid)
+            {
+                reject(0, "PieceModification: a queued update of " + chunkText(chunk) + ": " + error, true);
+                rerequest(chunk, "an invalid queued piece entry");
+                return false;
+            }
+            if (r == PieceApply::Desync)
+            {
+                w.netCounts.modificationGaps++;
+                rerequest(chunk, "a queued piece entry that does not match the chunk's pieces");
                 return false;
             }
         }
@@ -411,6 +525,20 @@ void ClientChunkSync::onSnapshot(uint8_t from, const uint8_t* data, size_t size)
         base.version = m.placementVersion;
         base.frame   = std::move(frame);
     }
+    // S30b: piece modifications only in an open-world space (they bump the chunk's sequence) and against this world
+    if (m.hasPieces)
+    {
+        if (!openWorld || m.sequence == 0)
+        {
+            reject(from, "ChunkSnapshot: pieces without a sequence or in an enclosed space", true);
+            return;
+        }
+        if (!checkSnapshotPieces(w, c, m.pieces, error))
+        {
+            reject(from, "ChunkSnapshot: " + chunkText(c) + ": " + error, true);
+            return;
+        }
+    }
     // Only the snapshot of the current subscription (D7)
     auto it = table.find(c);
     if (it == table.end() || it->second.state != State::Pending || it->second.awaitingIndex ||
@@ -456,6 +584,16 @@ void ClientChunkSync::onSnapshot(uint8_t from, const uint8_t* data, size_t size)
         records.erase(c);
     if (hadDeltas || (openWorld && st.hasDeltas(c))) w.onTerrainChanged(c.space, chunkBox(st, c));
     if (w.effectiveRecord(c) != before) w.onRecordChanged(c);
+    // S30b: the snapshot replaces the chunk's piece modifications (none without bit 4); the stamped pieces stay
+    {
+        const ChunkPieces* old = w.pieceStore->find(c);
+        const ChunkPieces next = m.hasPieces ? std::move(m.pieces) : ChunkPieces();
+        if (old ? *old != next : !next.empty())
+        {
+            w.pieceStore->set(c, next);
+            w.onPiecesChanged(c, PieceChange::Replaced, Vec3::Zero());
+        }
+    }
     statistics.snapshotsApplied++;
     // The queue (D9), then Synced
     std::vector<Queued> queue;
@@ -706,9 +844,9 @@ void ClientChunkSync::onTombstoneModification(uint8_t from, const uint8_t* data,
         {
             Entry* pe = pendingEntry(c);
             Queued q;
-            q.tombstone = true;
-            q.sequence  = e.sequence;
-            q.entry     = e;
+            q.kind     = Queued::Kind::Tombstone;
+            q.sequence = e.sequence;
+            q.entry    = e;
             enqueue(*pe, c, std::move(q));
             continue;
         }
@@ -729,6 +867,128 @@ void ClientChunkSync::onTombstoneModification(uint8_t from, const uint8_t* data,
         applyTombstone(m.space, e);
     }
     w.replication().counts.recordMessagesApplied++;
+}
+
+void ClientChunkSync::onPieceModification(uint8_t from, const uint8_t* data, size_t size)
+{
+    if (w.isHost() || from != 0)
+    {
+        w.rejectInput(from, "PieceModification: only the host sends it to clients");
+        return;
+    }
+    PieceModificationMessage m;
+    std::string error;
+    if (!decodePieceModification(data, size, m, error))
+    {
+        reject(from, error, true);
+        return;
+    }
+    if (m.epoch != w.replication().epoch())
+    {
+        w.replication().counts.piecesDroppedEpoch++;
+        return;
+    }
+    // An open-world space only (as the tombstones): a piece write bumps the chunk's sequence
+    if (m.space >= w.spaceCount() || w.spaceTemplate(m.space).kind != SpaceKind::OpenWorld)
+    {
+        reject(from, "PieceModification: not an open-world space " + std::to_string(m.space), true);
+        return;
+    }
+    // Validation of every entry before anything applies (Q16): the chunk, the sequence, a place's type, its position
+    // inside the entry's chunk and its state decoded by the type's reader, a stamped counter below the chunk's list and
+    // a stamped update's state; a placed update's state is checked against the piece's type when it applies
+    const SpaceGeneration& g = w.generation().space(m.space);
+    for (const PieceEntry& e : m.entries)
+    {
+        const ChunkId c         = chunkIdOf(m.space, e.x, e.z);
+        const std::string where = "PieceModification: " + chunkText(c);
+        if (e.x < 0 || e.z < 0 || e.x >= g.settings.sizeChunks || e.z >= g.settings.sizeChunks || e.sequence == 0)
+        {
+            reject(from, where + ": outside the space or sequence 0", true);
+            return;
+        }
+        const PieceTypeList::Entry* t = nullptr;
+        if (e.op == PieceOp::Place)
+        {
+            t = w.pieceTypes().find(e.type);
+            if (!t)
+            {
+                reject(from, where + ": an unknown piece type " + std::to_string(e.type), true);
+                return;
+            }
+            if (!insideChunk(e.position, c))
+            {
+                reject(from, where + ": a placed piece outside the entry's chunk", true);
+                return;
+            }
+        }
+        if (e.slot == kStampedPieceSlot)
+        {
+            const std::vector<StampedPiece>& stamped = w.stampedPieces(c);
+            if (e.counter >= stamped.size())
+            {
+                reject(from, where + ": the stamped piece " + std::to_string(e.counter) + " does not exist", true);
+                return;
+            }
+            t = w.pieceTypes().find(stamped[e.counter].type);
+        }
+        if (e.op != PieceOp::Remove && t && !t->state.valid(e.state.data(), e.state.size(), &error))
+        {
+            reject(from, where + ": the state: " + error, true);
+            return;
+        }
+    }
+    // Per entry in order by the chunk's state (D9)
+    const TerrainEditStore& st = w.terrainEdits();
+    for (const PieceEntry& e : m.entries)
+    {
+        const ChunkId c = chunkIdOf(m.space, e.x, e.z);
+        const State s   = state(c);
+        if (s == State::None)
+        {
+            statistics.partsDroppedNotSubscribed++;
+            continue;
+        }
+        if (s == State::Pending)
+        {
+            Entry* pe = pendingEntry(c);
+            Queued q;
+            q.kind     = Queued::Kind::Piece;
+            q.sequence = e.sequence;
+            q.piece    = e;
+            enqueue(*pe, c, std::move(q));
+            continue;
+        }
+        const uint32_t current = st.sequence(c);
+        if (e.sequence <= current)
+        {
+            w.replication().counts.piecesDuplicate++;
+            continue;
+        }
+        if (e.sequence > current + 1)
+        {
+            SAIGA_LOG("net", "PieceModification: a gap in %s: sequence %u after %u", chunkText(c).c_str(), e.sequence,
+                      current);
+            w.netCounts.modificationGaps++;
+            rerequest(c, "a gap");
+            continue;
+        }
+        const PieceApply r = applyPiece(m.space, e, error);
+        if (r == PieceApply::Invalid)
+        {
+            reject(from, "PieceModification: " + chunkText(c) + ": " + error, true);
+            rerequest(c, "an invalid piece entry");
+        }
+        else if (r == PieceApply::Desync)
+        {
+            // The host is authoritative (its idempotent writes never send such an entry): the chunk's state differs
+            SAIGA_LOG("net", "PieceModification: %s: the entry (op %d, slot %d, counter %u) does not match the chunk",
+                      chunkText(c).c_str(), int(e.op), int(e.slot), e.counter);
+            w.netCounts.modificationGaps++;
+            rerequest(c, "a piece desync");
+        }
+    }
+    w.replication().counts.pieceMessagesApplied++;
 }
 
 // ---- interest (phase 8) ---------------------------------------------------------------------------------------------
@@ -902,6 +1162,12 @@ void ClientChunkSync::drop(const ChunkId& c)
         w.onTerrainChanged(c.space, chunkBox(st, c));
     }
     if (hadRecord) w.onRecordChanged(c);
+    // S30b: the piece modifications go; the stamped pieces of the plan stay
+    if (w.pieceStore->find(c))
+    {
+        w.pieceStore->set(c, ChunkPieces());
+        w.onPiecesChanged(c, PieceChange::Replaced, Vec3::Zero());
+    }
 }
 
 void ClientChunkSync::onJoined()

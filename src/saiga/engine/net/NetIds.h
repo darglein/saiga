@@ -44,6 +44,7 @@ enum class EngineMessage : MessageId
     RegionInterest,         // raw, client -> host, Control, reliable (S27b)
     RegionSnapshot,         // raw, host -> clients, ChunkData, reliable (S27b)
     PushImpulse,            // owner -> host, State, unreliable (S29b: a client's character pushes a host body)
+    PieceModification,      // raw, host -> clients, State, reliable (S30b; per peer, subscribed chunks only)
     Count,
     FirstGame = 64,
 };

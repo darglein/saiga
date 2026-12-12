@@ -59,6 +59,10 @@ void registerEngineMessages(MessageList& list)
     list.addRaw(MessageId(EngineMessage::TombstoneModification), "TombstoneModification", 1, Reliability::Reliable,
                 Channel::State, [](World& w, uint8_t from, const uint8_t* d, size_t n)
                 { w.replication().chunkSync().onTombstoneModification(from, d, n); });
+    // S30b: the piece modifications (ordered with the terrain and tombstone messages on Channel::State)
+    list.addRaw(MessageId(EngineMessage::PieceModification), "PieceModification", 1, Reliability::Reliable,
+                Channel::State, [](World& w, uint8_t from, const uint8_t* d, size_t n)
+                { w.replication().chunkSync().onPieceModification(from, d, n); });
     // S26: the chunk sync
     list.addRaw(MessageId(EngineMessage::ChunkInterest), "ChunkInterest", 1, Reliability::Reliable, Channel::Control,
                 [](World& w, uint8_t from, const uint8_t* d, size_t n)
