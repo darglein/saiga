@@ -12,7 +12,7 @@
 //  [X] Platform: Multi-viewport support (multiple windows). Enable with 'io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable'.
 
 // Issues:
-//  [ ] Platform: Multi-viewport support: ParentViewportID not honored, and so io.ConfigViewportsNoDefaultParent has no effect (minor).
+//  [ ] Platform: Multi-viewport support: ParentViewportID only honored on Windows, and so io.ConfigViewportsNoDefaultParent has no effect elsewhere (minor).
 
 // You can use unmodified imgui_impl_* files in your project. See examples/ folder for examples of using this.
 // Prefer including the entire imgui/ repository into your project (either as a copy or as a submodule), and only build the backends you need.
@@ -602,6 +602,9 @@ static bool ImGui_ImplGlfw_Init(GLFWwindow* window, bool install_callbacks, Glfw
 #if GLFW_HAS_MOUSE_PASSTHROUGH || (GLFW_HAS_WINDOW_HOVERED && defined(_WIN32))
     io.BackendFlags |= ImGuiBackendFlags_HasMouseHoveredViewport; // We can call io.AddMouseViewportEvent() with correct data (optional)
 #endif
+#ifdef _WIN32
+    io.BackendFlags |= ImGuiBackendFlags_HasParentViewport;       // We can honor viewport->ParentViewport by making the parent the owner window
+#endif
 
     bd->Window = window;
     bd->Time = 0.0;
@@ -714,7 +717,7 @@ void ImGui_ImplGlfw_Shutdown()
 
     io.BackendPlatformName = nullptr;
     io.BackendPlatformUserData = nullptr;
-    io.BackendFlags &= ~(ImGuiBackendFlags_HasMouseCursors | ImGuiBackendFlags_HasSetMousePos | ImGuiBackendFlags_HasGamepad | ImGuiBackendFlags_PlatformHasViewports | ImGuiBackendFlags_HasMouseHoveredViewport);
+    io.BackendFlags &= ~(ImGuiBackendFlags_HasMouseCursors | ImGuiBackendFlags_HasSetMousePos | ImGuiBackendFlags_HasGamepad | ImGuiBackendFlags_PlatformHasViewports | ImGuiBackendFlags_HasMouseHoveredViewport | ImGuiBackendFlags_HasParentViewport);
     IM_DELETE(bd);
 }
 
@@ -1058,6 +1061,12 @@ static void ImGui_ImplGlfw_DestroyWindow(ImGuiViewport* viewport)
             HWND hwnd = (HWND)viewport->PlatformHandleRaw;
             ::RemovePropA(hwnd, "IMGUI_VIEWPORT");
 #endif
+#ifdef _WIN32
+            // Windows destroys owned windows together with their owner, also those whose parent viewport changes this frame.
+            for (ImGuiViewport* other : ImGui::GetPlatformIO().Viewports)
+                if (other != viewport && other->PlatformHandleRaw && (HWND)::GetWindowLongPtr((HWND)other->PlatformHandleRaw, GWLP_HWNDPARENT) == (HWND)viewport->PlatformHandleRaw)
+                    ::SetWindowLongPtr((HWND)other->PlatformHandleRaw, GWLP_HWNDPARENT, 0);
+#endif
 
             // Release any keys that were pressed in the window being destroyed and are still held down,
             // because we will not receive any release events after window is destroyed.
@@ -1111,6 +1120,17 @@ static void ImGui_ImplGlfw_ShowWindow(ImGuiViewport* viewport)
 
     glfwShowWindow(vd->Window);
 }
+
+#ifdef _WIN32
+static void ImGui_ImplGlfw_UpdateWindow(ImGuiViewport* viewport)
+{
+    HWND hwnd = (HWND)viewport->PlatformHandleRaw;
+    ImGuiViewport* parent = ImGui::FindViewportByID(viewport->ParentViewportId);
+    HWND owner = parent ? (HWND)parent->PlatformHandleRaw : nullptr;
+    if ((HWND)::GetWindowLongPtr(hwnd, GWLP_HWNDPARENT) != owner)
+        ::SetWindowLongPtr(hwnd, GWLP_HWNDPARENT, (LONG_PTR)owner);
+}
+#endif
 
 static ImVec2 ImGui_ImplGlfw_GetWindowPos(ImGuiViewport* viewport)
 {
@@ -1256,6 +1276,9 @@ static void ImGui_ImplGlfw_InitPlatformInterface()
     platform_io.Platform_SetWindowTitle = ImGui_ImplGlfw_SetWindowTitle;
     platform_io.Platform_RenderWindow = ImGui_ImplGlfw_RenderWindow;
     platform_io.Platform_SwapBuffers = ImGui_ImplGlfw_SwapBuffers;
+#ifdef _WIN32
+    platform_io.Platform_UpdateWindow = ImGui_ImplGlfw_UpdateWindow;
+#endif
 #if GLFW_HAS_WINDOW_ALPHA
     platform_io.Platform_SetWindowAlpha = ImGui_ImplGlfw_SetWindowAlpha;
 #endif
