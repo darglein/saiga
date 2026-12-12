@@ -310,6 +310,8 @@ if (MODULE_ENGINE)
     saiga_test(test_engine_host_step_benchmark.cpp "saiga_engine")
     # S30a: placed pieces in one world (types, store, queries, stamped pieces, saves, render sets, colliders, tools)
     saiga_test(test_engine_pieces.cpp "saiga_engine")
+    # The piece scenarios (S30a: the single-world variants; S30b: host + client)
+    saiga_test(test_engine_piece_scenarios.cpp "saiga_engine")
 
     # Compile-fail tests of the visit field rules (docs/engine_design.md §7.2): case 0 must compile, the others must
     # fail with their static_assert message. The targets are not built by default; ctest builds them one at a time.
