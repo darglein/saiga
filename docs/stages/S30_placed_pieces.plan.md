@@ -1046,6 +1046,11 @@ pieces by type name and state schema, not table codes; a piece state struct conf
 is fatal; `place_piece`'s owner as integer or decimal string; Fort's `worldPoint` returns a `Vec3` (real Eigen); the
 pending-build test's gate owned by its jobs; the hash test with equal sequences; the golden's filter in the plan.
 
+### CodeRabbit round 2 (S30a, #137)
+
+Two findings, fixed: `forEachPiece` does not keep the stamped list across its callbacks (a callback's load with other
+pins cleared it), and the incomplete-chunk retry wakes the pieces' reach into the neighbours.
+
 ## Results (S30b)
 
 (filled after the implementation)
