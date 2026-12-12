@@ -316,6 +316,8 @@ void PhysicsWorld::Impl::retryIncomplete()
         dropChunk(c);
         capacityFreed = false;
         buildChunkNow(c);
+        // A retried chunk may now hold pieces overhanging its neighbours (PR review)
+        wakePieceReach(c);
     }
     capacityFreed = false;
 }

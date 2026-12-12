@@ -493,10 +493,12 @@ void World::forEachPiece(ChunkId chunk, const std::function<void(const PieceView
     const SpaceGeneration& g = pipeline->space(chunk.space);
     if (chunk.x < 0 || chunk.z < 0 || chunk.x >= g.settings.sizeChunks || chunk.z >= g.settings.sizeChunks) return;
     PieceKey key;
-    key.chunk                             = chunk;
-    const std::vector<StampedPiece>& list = stampedPieces(chunk);
-    key.key.generatorSlot                 = kStampedPieceSlot;
-    for (uint32_t i = 0; i < uint32_t(list.size()); ++i)
+    key.chunk = chunk;
+    // The stamped count first: a callback may load a save with other pins, which clears the stamped lists (PR review);
+    // each key is resolved again before its visit
+    const uint32_t stampedCount = uint32_t(stampedPieces(chunk).size());
+    key.key.generatorSlot       = kStampedPieceSlot;
+    for (uint32_t i = 0; i < stampedCount; ++i)
     {
         key.key.counter = i;
         if (const std::optional<PieceView> v = pieceViewOf(key)) fn(*v);
