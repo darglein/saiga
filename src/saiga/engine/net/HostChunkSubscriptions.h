@@ -70,7 +70,7 @@ class SAIGA_ENGINE_API HostChunkSubscriptions
     // The snapshot of a chunk from the World's current modification state (also the benchmark): sequence, the record
     // when it has tombstones or another placement version than the current one, the dense deltas when it has any;
     // S27d: the stored base of a record at a retired version (false: its conversion has not finished, the snapshot
-    // waits)
+    // waits); S30b: the chunk's piece modifications
     static bool snapshotOf(const World& world, uint32_t epoch, uint32_t ticket, const ChunkId& chunk,
                            ChunkSnapshotMessage& out);
     // The chunks of a space whose snapshot carries something (sequence > 0 or a record as above), in ChunkId order

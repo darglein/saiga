@@ -9,13 +9,15 @@
 // kind (plain, global, space state: EnvironmentSetup::enabled shows here), the fields with their quantization, the
 // events with their replicate mode, the game object classes, the messages with version, reliability, channel and raw
 // flag, the player actions and held buttons, the space templates' layout and the world flags that change the protocol
-// (WorldConfig::streaming). Not included: data files, prefabs (the plan hash), meshes and materials (the render table
-// hash), the generators and the seed (own handshake fields), the streaming radii and Saved (they do not change the
-// wire). Each section has a canonical encoding hashed with FNV-1a 64; the schema hash is the hash of the section
-// hashes, so a JoinReject names the differing sections without a schema transfer.
+// (WorldConfig::streaming), S30b: the piece types (the type IDs of PieceModification and ChunkSnapshot's pieces, the
+// state structs whose bytes travel). Not included: data files, prefabs (the plan hash), meshes and materials (the
+// render table hash), the generators and the seed (own handshake fields), the streaming radii and Saved (they do not
+// change the wire). Each section has a canonical encoding hashed with FNV-1a 64; the schema hash is the hash of the
+// section hashes, so a JoinReject names the differing sections without a schema transfer.
 
 #pragma once
 
+#include "saiga/core/math/Types.h"
 #include "saiga/engine/ecs/TypeSchema.h"
 #include "saiga/engine/net/NetIds.h"
 #include "saiga/export.h"
@@ -41,8 +43,9 @@ enum class NetSchemaSection : uint8_t
     Actions,
     Templates,
     Flags,
+    Pieces,  // S30b
 };
-constexpr size_t kNetSchemaSections = 6;
+constexpr size_t kNetSchemaSections = 7;
 // "types", "messages", ... (the JoinReject text)
 SAIGA_ENGINE_API const char* netSchemaSectionName(NetSchemaSection section);
 
@@ -80,7 +83,20 @@ struct SAIGA_ENGINE_API NetSchema
     std::vector<std::pair<uint32_t, std::string>> actions;  // ActionList actions (ID, name)
     std::vector<std::pair<int, std::string>> held;          // ActionList held buttons (bit, name)
     std::vector<Template> templates;                        // WorldConfig::spaceTemplates (the layout fields)
-    uint32_t worldFlags = 0;                                // bit 0: WorldConfig::streaming (D19)
+    // S30b: the piece types by ID: name, mesh, box, collider name, the light (its binary visit form, empty without),
+    // the state struct (name, version, its schema and the nested structs'; the collision data is in collisionHash)
+    struct PieceType
+    {
+        uint16_t id = 0;
+        std::string name, mesh, collider;
+        Vec3 halfExtents = Vec3::Zero(), boxOffset = Vec3::Zero();
+        std::vector<uint8_t> light;
+        std::string stateName;
+        uint32_t stateVersion = 0;
+        std::vector<SchemaType> stateTypes;  // the struct, then its nested structs
+    };
+    std::vector<PieceType> pieceTypes;
+    uint32_t worldFlags = 0;  // bit 0: WorldConfig::streaming (D19)
     // The host rejects a ChunkInterest above it, the client never asks for more: both must agree (review round 2)
     uint32_t maxChunksPerPeer = 0;
     // S27b: the far-node subscriptions of one peer (as maxChunksPerPeer)

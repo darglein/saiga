@@ -81,6 +81,7 @@ class PieceStore;
 struct StampedPiece;
 class PieceRenderSystem;
 struct PieceStats;
+struct PieceEntry;
 
 // The host's chunk sync limits (docs/engine_design.md §13.2; S26, R-MECH-1)
 struct NetworkConfig
@@ -1007,13 +1008,13 @@ class SAIGA_ENGINE_API World
     // Host: places a piece of a registered type in an open-world space (Q7). Checked at the call in every build, also
     // during a step (SAIGA_EXIT_ERROR, as tombstone): the role, not inside a declared system or parallelEach, the space
     // (open world), the type, a finite position inside the space's chunk range, a finite rotation with norm in
-    // [0.5, 2] (stored normalized); S30a: no networking (a World with a transport). The piece belongs to the chunk of
-    // its position for its life. Returns its key at once: counter = the chunk's next counter plus the placements
-    // reserved in the running step. Between steps applied at once; during a step a command applied at the phase flush.
-    // Refused without stopping (an invalid key, PieceStats::refused, logged once per chunk): kMaxChunkPieces placed
-    // pieces or 2^24 counters in the chunk (with the step's reservations), an exhausted chunk sequence at the apply.
-    // Key reuse: the counter of a placement refused at the apply or lost with an aborted step is handed out again;
-    // never keep the key of such a placement
+    // [0.5, 2] (stored normalized). The piece belongs to the chunk of its position for its life (S30b: replicated to
+    // the clients that subscribed the chunk, PieceModification). Returns its key at once: counter = the chunk's next
+    // counter plus the placements reserved in the running step. Between steps applied at once; during a step a command
+    // applied at the phase flush. Refused without stopping (an invalid key, PieceStats::refused, logged once per
+    // chunk): kMaxChunkPieces placed pieces or 2^24 counters in the chunk (with the step's reservations), an exhausted
+    // chunk sequence at the apply. Key reuse: the counter of a placement refused at the apply or lost with an aborted
+    // step is handed out again; never keep the key of such a placement
     PieceKey placePiece(SpaceId space, PieceTypeId type, const Vec3& position, const Quat& rotation,
                         uint64_t ownerCharacter);
     // The checks of placePiece without stopping (incl. the caps): false with the error (the world API)
@@ -1678,7 +1679,7 @@ class SAIGA_ENGINE_API World
     std::unique_ptr<PieceRenderSystem> pieceRenderSys;
     std::vector<ChunkId> pieceRefusalsLogged;
     bool pieceMissingLogged = false;
-    // The checks of a piece key (role, networking, space, slot, chunk, stamped counter); fatal: stop on a violation
+    // The checks of a piece key (role, space, slot, chunk, stamped counter); fatal: stop on a violation
     bool checkPieceWrite(const PieceKey& key, const char* operation, std::string* error) const;
     // checkPlacePiece; capRefusal: set when only the caps refuse (placePiece refuses without stopping then)
     bool placeChecks(SpaceId space, PieceTypeId type, const Vec3& position, const Quat& rotation, std::string* error,
@@ -1689,6 +1690,8 @@ class SAIGA_ENGINE_API World
     void applyRemovePiece(const PieceKey& key);
     void applyPieceUpdate(const PieceKey& key, const std::optional<bool>& lightOn,
                           const std::optional<std::vector<uint8_t>>& state);
+    // S30b: the host state list entry of an applied piece write (the chunk and its sequence after the bump)
+    void appendPieceEntry(const ChunkId& chunk, PieceEntry&& e);
     // The effective view of a piece (stamped: the plan with the overrides; placed: the store)
     std::optional<PieceView> pieceViewOf(const PieceKey& key) const;
     double accumulator    = 0;

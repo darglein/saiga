@@ -84,7 +84,7 @@ class WorldLoader : public StagingCore
     bool stageStoredBases(const std::vector<uint8_t>& data);
     // S30 (Q14): PIEC (or the directory's RPCE) against the world and the plans the load commits: open-world spaces
     // with a TERR sequence > 0 per chunk, the chunks' pieces imported (types by name, the states through the saved
-    // schema, the stamped counters, the positions); S30a: refused on a World with a transport
+    // schema, the stamped counters, the positions)
     bool stagePieces(const std::vector<uint8_t>& data);
     // S30: the staged pieces replace the store; every chunk with pieces before or after is Replaced
     void commitPieces();
@@ -1197,8 +1197,6 @@ bool WorldLoader::stagePieces(const std::vector<uint8_t>& data)
     {
         const std::string where =
             "space " + std::to_string(c.space) + " chunk (" + std::to_string(c.x) + ", " + std::to_string(c.z) + ")";
-        // S30a (Q1): until S30b a client never learns of piece modifications
-        if (w.transport()) return fail("pieces over the network come with S30b");
         if (c.space >= plans.spaces.size()) return fail("pieces: " + where + ": not a space of this world");
         const SpaceGeneration& g = *plans.spaces[c.space];
         if (!g.openWorld) return fail("pieces: " + where + ": not an open-world space");

@@ -15,6 +15,7 @@
 #include "saiga/engine/content/ContentConvert.h"
 #include "saiga/engine/content/GenerationPipeline.h"
 #include "saiga/engine/core/Log.h"
+#include "saiga/engine/net/Replication.h"
 #include "saiga/engine/pieces/PieceRenderSystem.h"
 #include "saiga/engine/pieces/PieceStore.h"
 #include "saiga/engine/pieces/PieceTypeList.h"
@@ -70,8 +71,6 @@ bool World::checkPieceWrite(const PieceKey& key, const char* operation, std::str
     };
     if (!isHost()) return fail("on a client (piece writes are host commands, R-NET-2)");
     if (loadHookPhase != 0) return fail(kPieceWriteDuringLoad);
-    // S30a (Q1): until S30b a client never learns of piece modifications
-    if (net) return fail("piece writes over the network come with S30b");
     const ChunkId& c = key.chunk;
     if (c.space >= spaceCount()) return fail("unknown space " + std::to_string(c.space));
     const SpaceGeneration& g = pipeline->space(c.space);
@@ -118,7 +117,6 @@ bool World::placeChecks(SpaceId space, PieceTypeId type, const Vec3& position, c
     };
     if (!isHost()) return fail("on a client (piece writes are host commands, R-NET-2)");
     if (loadHookPhase != 0) return fail(kPieceWriteDuringLoad);
-    if (net) return fail("piece writes over the network come with S30b");
     if (space >= spaceCount()) return fail("unknown space " + std::to_string(space));
     const SpaceGeneration& g = pipeline->space(space);
     if (!g.openWorld)
@@ -224,9 +222,10 @@ bool World::applyPlacePiece(const PieceKey& key, PieceTypeId type, const Vec3& p
     }
     const PieceTypeList::Entry* t = pieceTypeList->find(type);
     SAIGA_ASSERT(t, "applyPlacePiece: unknown type");
-    // Reserve: S22's entry of a chunk without one
+    // Reserve: S22's entry of a chunk without one, the host state list (S30b)
     TerrainEditStore::EntryNode entry;
     if (!st.entry(chunk)) entry = st.makeEntry(chunk);
+    repl->reserveHostState();
     PlacedPiece p;
     p.counter  = key.key.counter;
     p.type     = type;
@@ -235,17 +234,32 @@ bool World::applyPlacePiece(const PieceKey& key, PieceTypeId type, const Vec3& p
     p.owner    = owner;
     p.lightOn  = t->defaultLightOn();
     p.state    = t->state.defaultBytes;
+    PieceEntry e;
+    e.op       = PieceOp::Place;
+    e.slot     = uint8_t(kPlacedPieceSlot);
+    e.counter  = p.counter;
+    e.type     = type;
+    e.position = position;
+    e.rotation = rotation;
+    e.owner    = owner;
+    e.lightOn  = p.lightOn;
+    e.state    = p.state;
     // Commit
-    ChunkPieces& c = pieceStore->get(chunk);
-    auto it        = std::lower_bound(c.placed.begin(), c.placed.end(), p.counter,
-                                      [](const PlacedPiece& a, uint32_t k) { return a.counter < k; });
-    c.placed.insert(it, std::move(p));
-    c.nextCounter = std::max(c.nextCounter, key.key.counter + 1);
+    pieceStore->insertPlaced(chunk, std::move(p));
     if (!entry.empty()) st.insertEntry(std::move(entry));
     st.bumpSequence(chunk);
+    appendPieceEntry(chunk, std::move(e));
     pieceStore->stats.placed++;
     onPiecesChanged(chunk, PieceChange::Placed, position);
     return true;
+}
+
+void World::appendPieceEntry(const ChunkId& chunk, PieceEntry&& e)
+{
+    e.x        = chunk.x;
+    e.z        = chunk.z;
+    e.sequence = terrainEditStore->sequence(chunk);
+    repl->appendPiece(chunk.space, std::move(e));
 }
 
 void World::removePiece(PieceKey key)
@@ -277,24 +291,15 @@ void World::applyRemovePiece(const PieceKey& key)
     }
     TerrainEditStore::EntryNode entry;
     if (!st.entry(chunk)) entry = st.makeEntry(chunk);
-    ChunkPieces& c = pieceStore->get(chunk);
-    if (key.stamped())
-    {
-        auto it = std::lower_bound(c.removedStamped.begin(), c.removedStamped.end(), key.key.counter);
-        c.removedStamped.insert(it, key.key.counter);
-        auto o = std::lower_bound(c.overrides.begin(), c.overrides.end(), key.key.counter,
-                                  [](const PieceOverride& a, uint32_t k) { return a.counter < k; });
-        if (o != c.overrides.end() && o->counter == key.key.counter) c.overrides.erase(o);
-    }
-    else
-    {
-        auto it = std::lower_bound(c.placed.begin(), c.placed.end(), key.key.counter,
-                                   [](const PlacedPiece& a, uint32_t k) { return a.counter < k; });
-        SAIGA_ASSERT(it != c.placed.end() && it->counter == key.key.counter);
-        c.placed.erase(it);
-    }
+    repl->reserveHostState();
+    pieceStore->remove(key);
     if (!entry.empty()) st.insertEntry(std::move(entry));
     st.bumpSequence(chunk);
+    PieceEntry e;
+    e.op      = PieceOp::Remove;
+    e.slot    = uint8_t(key.key.generatorSlot);
+    e.counter = key.key.counter;
+    appendPieceEntry(chunk, std::move(e));
     pieceStore->stats.removed++;
     onPiecesChanged(chunk, PieceChange::Removed, view->position);
 }
@@ -395,42 +400,18 @@ void World::applyPieceUpdate(const PieceKey& key, const std::optional<bool>& lig
     const std::vector<uint8_t> newState = stateChanged ? *state : oldSt;
     TerrainEditStore::EntryNode entry;
     if (!st.entry(chunk)) entry = st.makeEntry(chunk);
-    ChunkPieces& c = pieceStore->get(chunk);
-    if (key.stamped())
-    {
-        const PieceTypeList::Entry* t = pieceTypeList->find(view->type);
-        auto o                        = std::lower_bound(c.overrides.begin(), c.overrides.end(), key.key.counter,
-                                                         [](const PieceOverride& a, uint32_t k) { return a.counter < k; });
-        const bool exists             = o != c.overrides.end() && o->counter == key.key.counter;
-        // An override equal to the type's defaults is erased
-        if (newLight == t->defaultLightOn() && newState == t->state.defaultBytes)
-        {
-            if (exists) c.overrides.erase(o);
-        }
-        else if (exists)
-        {
-            o->lightOn = newLight;
-            o->state   = newState;
-        }
-        else
-        {
-            PieceOverride v;
-            v.counter = key.key.counter;
-            v.lightOn = newLight;
-            v.state   = newState;
-            c.overrides.insert(o, std::move(v));
-        }
-    }
-    else
-    {
-        PlacedPiece* p = c.findPlaced(key.key.counter);
-        SAIGA_ASSERT(p);
-        p->lightOn = newLight;
-        p->state   = newState;
-    }
-    pieceStore->eraseIfEmpty(chunk);
+    repl->reserveHostState();
+    const PieceTypeList::Entry* t = pieceTypeList->find(view->type);
+    PieceEntry e;
+    e.op      = PieceOp::Update;
+    e.slot    = uint8_t(key.key.generatorSlot);
+    e.counter = key.key.counter;
+    e.lightOn = newLight;
+    e.state   = newState;
+    pieceStore->update(key, newLight, newState, t->defaultLightOn(), t->state.defaultBytes);
     if (!entry.empty()) st.insertEntry(std::move(entry));
     st.bumpSequence(chunk);
+    appendPieceEntry(chunk, std::move(e));
     if (stateChanged)
     {
         pieceStore->stats.stateChanges++;

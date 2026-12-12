@@ -12,6 +12,7 @@
 #include "saiga/engine/content/StoredBaseConversion.h"
 #include "saiga/engine/content/StoredBases.h"
 #include "saiga/engine/net/Replication.h"
+#include "saiga/engine/pieces/PieceStore.h"
 #include "saiga/engine/terrain/TerrainEditStore.h"
 #include "saiga/engine/world/World.h"
 
@@ -241,6 +242,12 @@ bool HostChunkSubscriptions::snapshotOf(const World& world, uint32_t epoch, uint
                 out.hasBase = true;
             }
         }
+    // S30b: the chunk's piece modifications (every one bumped the sequence, so the chunk is in the index)
+    if (const ChunkPieces* p = world.pieces().find(chunk))
+    {
+        out.hasPieces = true;
+        out.pieces    = *p;
+    }
     return true;
 }
 
