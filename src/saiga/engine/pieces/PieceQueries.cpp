@@ -106,11 +106,12 @@ std::vector<PieceKey> World::piecesInBox(SpaceId space, const Vec3& min, const V
         !(min.x() <= max.x() && min.y() <= max.y() && min.z() <= max.z()))
         return out;
     OrientedBox q;
-    q.centre  = (min + max) * 0.5;
+    // Halved first: finite endpoints near DBL_MAX must not overflow to inf (inf * 0 = NaN accepted pieces; PR review)
+    q.centre  = min * 0.5 + max * 0.5;
     q.axis[0] = Vec3(1, 0, 0);
     q.axis[1] = Vec3(0, 1, 0);
     q.axis[2] = Vec3(0, 0, 1);
-    q.half    = (max - min) * 0.5;
+    q.half    = max * 0.5 - min * 0.5;
     for (const ChunkId& c : chunksOf(*this, space, min, max))
         forEachPiece(c,
                      [&](const PieceView& v)

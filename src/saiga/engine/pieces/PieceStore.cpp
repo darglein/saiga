@@ -69,7 +69,24 @@ std::vector<ChunkId> PieceStore::chunksOf(SpaceId space) const
 uint32_t PieceStore::reserved(const ChunkId& chunk) const
 {
     auto it = reservations.find(chunk);
-    return it == reservations.end() ? 0 : it->second;
+    return it == reservations.end() ? 0 : uint32_t(it->second.size());
+}
+
+uint32_t PieceStore::nextCounter(const ChunkId& chunk) const
+{
+    const ChunkPieces* cp = find(chunk);
+    uint32_t next         = cp ? cp->nextCounter : 0;
+    auto it               = reservations.find(chunk);
+    if (it != reservations.end() && !it->second.empty()) next = std::max(next, *it->second.rbegin() + 1);
+    return next;
+}
+
+void PieceStore::release(const ChunkId& chunk, uint32_t counter)
+{
+    auto it = reservations.find(chunk);
+    if (it == reservations.end()) return;
+    it->second.erase(counter);
+    if (it->second.empty()) reservations.erase(it);
 }
 
 }  // namespace Engine

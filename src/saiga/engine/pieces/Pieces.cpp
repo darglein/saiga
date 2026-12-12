@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <stdexcept>
 
 namespace Saiga
 {
@@ -53,6 +54,13 @@ const std::vector<StampedPiece>& World::stampedPieces(ChunkId chunk) const
     return pipeline->stampedPieceList(chunk);
 }
 
+namespace
+{
+// PR review: an object's configure / onLoad wrote pieces the load had just installed (as editTerrain)
+const char* const kPieceWriteDuringLoad =
+    "piece writes are not allowed in configure / onLoad of a load (the load installs the saved pieces)";
+}  // namespace
+
 bool World::checkPieceWrite(const PieceKey& key, const char* operation, std::string* error) const
 {
     auto fail = [&](const std::string& m)
@@ -61,6 +69,7 @@ bool World::checkPieceWrite(const PieceKey& key, const char* operation, std::str
         return false;
     };
     if (!isHost()) return fail("on a client (piece writes are host commands, R-NET-2)");
+    if (loadHookPhase != 0) return fail(kPieceWriteDuringLoad);
     // S30a (Q1): until S30b a client never learns of piece modifications
     if (net) return fail("piece writes over the network come with S30b");
     const ChunkId& c = key.chunk;
@@ -108,6 +117,7 @@ bool World::placeChecks(SpaceId space, PieceTypeId type, const Vec3& position, c
         return false;
     };
     if (!isHost()) return fail("on a client (piece writes are host commands, R-NET-2)");
+    if (loadHookPhase != 0) return fail(kPieceWriteDuringLoad);
     if (net) return fail("piece writes over the network come with S30b");
     if (space >= spaceCount()) return fail("unknown space " + std::to_string(space));
     const SpaceGeneration& g = pipeline->space(space);
@@ -137,7 +147,7 @@ bool World::placeChecks(SpaceId space, PieceTypeId type, const Vec3& position, c
     if (capRefusal) *capRefusal = true;
     if ((cp ? cp->placed.size() : 0) + pending >= kMaxChunkPieces)
         return fail(chunkName(chunk) + " has " + std::to_string(kMaxChunkPieces) + " placed pieces (the cap)");
-    if (uint64_t(cp ? cp->nextCounter : 0) + pending >= kMaxPieceCounter)
+    if (pieceStore->nextCounter(chunk) >= kMaxPieceCounter)
         return fail(chunkName(chunk) + " has used every counter (2^24 placements)");
     return true;
 }
@@ -147,6 +157,8 @@ PieceKey World::placePiece(SpaceId space, PieceTypeId type, const Vec3& position
 {
     checkNotParallel("placePiece");
     exclusiveOnly("placePiece");
+    // Refused like the other mutations of a load hook: catchable, the loader reports it as the hook's error
+    if (loadHookPhase != 0) throw std::logic_error(kPieceWriteDuringLoad);
     std::string error;
     bool cap = false;
     if (!placeChecks(space, type, position, rotation, &error, &cap))
@@ -170,13 +182,12 @@ PieceKey World::placePiece(SpaceId space, PieceTypeId type, const Vec3& position
     key.chunk.x           = int32_t(std::floor(position.x() / chunkSize));
     key.chunk.z           = int32_t(std::floor(position.z() / chunkSize));
     key.key.generatorSlot = kPlacedPieceSlot;
-    const ChunkPieces* cp = pieceStore->find(key.chunk);
-    key.key.counter       = (cp ? cp->nextCounter : 0) + pieceStore->reserved(key.chunk);
+    key.key.counter       = pieceStore->nextCounter(key.chunk);
     const Quat q          = rotation.normalized();
     if (deferring())
     {
         // Q4: the step-scoped reservation (cleared at the end of the flush)
-        pieceStore->reserve(key.chunk);
+        pieceStore->reserve(key.chunk, key.key.counter);
         recordOrRun([key, type, position, q, ownerCharacter](World& w)
                     { w.applyPlacePiece(key, type, position, q, ownerCharacter); });
         return key;
@@ -188,7 +199,9 @@ PieceKey World::placePiece(SpaceId space, PieceTypeId type, const Vec3& position
 bool World::applyPlacePiece(const PieceKey& key, PieceTypeId type, const Vec3& position, const Quat& rotation,
                             uint64_t owner)
 {
-    const ChunkId& chunk  = key.chunk;
+    const ChunkId& chunk = key.chunk;
+    // The placement settles (applied or refused): its reservation no longer counts
+    pieceStore->release(chunk, key.key.counter);
     const ChunkPieces* cp = pieceStore->find(chunk);
     TerrainEditStore& st  = *terrainEditStore;
     std::string refusal;
@@ -239,6 +252,8 @@ void World::removePiece(PieceKey key)
 {
     checkNotParallel("removePiece");
     exclusiveOnly("removePiece");
+    // Refused like the other mutations of a load hook: catchable, the loader reports it as the hook's error
+    if (loadHookPhase != 0) throw std::logic_error(kPieceWriteDuringLoad);
     std::string error;
     if (!checkPieceWrite(key, "removePiece", &error)) SAIGA_EXIT_ERROR(error);
     recordOrRun([key](World& w) { w.applyRemovePiece(key); });
@@ -288,6 +303,8 @@ void World::setPieceLight(PieceKey key, bool on)
 {
     checkNotParallel("setPieceLight");
     exclusiveOnly("setPieceLight");
+    // Refused like the other mutations of a load hook: catchable, the loader reports it as the hook's error
+    if (loadHookPhase != 0) throw std::logic_error(kPieceWriteDuringLoad);
     std::string error;
     if (!checkPieceWrite(key, "setPieceLight", &error)) SAIGA_EXIT_ERROR(error);
     recordOrRun([key, on](World& w) { w.applyPieceUpdate(key, on, std::nullopt); });
@@ -297,6 +314,8 @@ void World::setPieceStateBytes(PieceKey key, const std::string& structName, std:
 {
     checkNotParallel("setPieceState");
     exclusiveOnly("setPieceState");
+    // Refused like the other mutations of a load hook: catchable, the loader reports it as the hook's error
+    if (loadHookPhase != 0) throw std::logic_error(kPieceWriteDuringLoad);
     std::string error;
     if (!checkPieceWrite(key, "setPieceState", &error)) SAIGA_EXIT_ERROR(error);
     // The struct of an existing piece's type (a piece placed earlier in the running phase is checked at the apply)
@@ -482,12 +501,17 @@ void World::forEachPiece(ChunkId chunk, const std::function<void(const PieceView
         key.key.counter = i;
         if (const std::optional<PieceView> v = pieceViewOf(key)) fn(*v);
     }
+    // The placed counters first: a callback may write pieces between steps (a removal erases from the store), so
+    // each key is resolved again before its visit (PR review)
     const ChunkPieces* cp = pieceStore->find(chunk);
     if (!cp) return;
+    std::vector<uint32_t> counters;
+    counters.reserve(cp->placed.size());
+    for (const PlacedPiece& p : cp->placed) counters.push_back(p.counter);
     key.key.generatorSlot = kPlacedPieceSlot;
-    for (const PlacedPiece& p : cp->placed)
+    for (uint32_t counter : counters)
     {
-        key.key.counter = p.counter;
+        key.key.counter = counter;
         if (const std::optional<PieceView> v = pieceViewOf(key)) fn(*v);
     }
 }
@@ -496,7 +520,7 @@ void World::onPiecesChanged(const ChunkId& chunk, PieceChange kind, const Vec3& 
 {
     // S25: the chunk's pieces differ from the newest commit (host; not inside a load: a blob load marks its chunks
     // itself, a directory open starts clean)
-    if (isHost() && !loadInProgress) store->markDirty(chunk);
+    if (isHost() && !installingPieces) store->markDirty(chunk);
     if (kind == PieceChange::State) return;
     pieceRenderSys->piecesChanged(chunk, kind);
     if (kind == PieceChange::Light) return;

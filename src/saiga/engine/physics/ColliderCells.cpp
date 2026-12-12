@@ -273,9 +273,10 @@ std::shared_ptr<const ChunkPlacement> PhysicsWorld::Impl::placementNow(const Chu
     return p;
 }
 
-void PhysicsWorld::Impl::addCells(const ChunkId& chunk, ChunkColliders& c, std::vector<CellBuild>&& cells)
+bool PhysicsWorld::Impl::addCells(const ChunkId& chunk, ChunkColliders& c, std::vector<CellBuild>&& cells)
 {
-    if (cells.empty()) return;
+    bool ok = true;
+    if (cells.empty()) return true;
     SpaceSystem& sys = ensureSpace(chunk.space);
     for (CellBuild& b : cells)
     {
@@ -293,13 +294,18 @@ void PhysicsWorld::Impl::addCells(const ChunkId& chunk, ChunkColliders& c, std::
         cell.pieceKeys = std::move(b.pieceKeys);
         cell.body      = addStaticCollider(sys, b.shape.GetPtr(), cellPosition(chunk, cfg.cellsPerChunkSide, b.index),
                                            JPH::Quat::sIdentity(), key);
-        if (cell.body.IsInvalid()) continue;
+        if (cell.body.IsInvalid())
+        {
+            ok = false;
+            continue;
+        }
         statistics.cells++;
         // Keep the cells sorted by index
         auto at = std::lower_bound(c.cells.begin(), c.cells.end(), cell.index,
                                    [](const ChunkColliders::Cell& x, uint32_t i) { return x.index < i; });
         c.cells.insert(at, std::move(cell));
     }
+    return ok;
 }
 
 void PhysicsWorld::Impl::removeCells(const ChunkId& chunk, ChunkColliders& c, const std::vector<uint32_t>& only)
@@ -344,7 +350,13 @@ void PhysicsWorld::Impl::rebuildCells(const ChunkId& chunk, ChunkColliders& c, c
     c.tombstones       = in.tombstones;
     statistics.cellRebuilds += only.empty() ? 1 : only.size();
     w.piecesForUpdate().stats.cellRebuilds += only.empty() ? 1 : only.size();
-    addCells(chunk, c, std::move(cells));
+    // A cell whose body could not be created (the body limit): the chunk is incomplete and retried as a failed build
+    // (PR review: a piece placed into a new cell at the limit had no collider and the chunk stayed ready)
+    if (!addCells(chunk, c, std::move(cells)))
+    {
+        c.incomplete = true;
+        incompleteChunks.insert(chunk);
+    }
 }
 
 void PhysicsWorld::Impl::recordChanged(const ChunkId& chunk)
@@ -403,6 +415,7 @@ void PhysicsWorld::Impl::piecesChanged(const ChunkId& chunk, PieceChange kind, c
     {
         dropChunk(chunk);
         buildChunkNow(chunk);
+        wakePieceReach(chunk);
         return;
     }
     if (kind == PieceChange::Replaced)
@@ -412,6 +425,11 @@ void PhysicsWorld::Impl::piecesChanged(const ChunkId& chunk, PieceChange kind, c
         const Vec3 local = position - chunkOrigin(chunk);
         rebuildCells(chunk, built->second, {cellOf(cfg.cellsPerChunkSide, local.x() * 256.0, local.z() * 256.0)});
     }
+    wakePieceReach(chunk);
+}
+
+void PhysicsWorld::Impl::wakePieceReach(const ChunkId& chunk)
+{
     // A piece reaches up to kMaxPieceRadius into a neighbouring chunk: the bodies there wake too (rebuildCells wakes
     // only the chunk's own box)
     if (SpaceSystem* sys = space(chunk.space))

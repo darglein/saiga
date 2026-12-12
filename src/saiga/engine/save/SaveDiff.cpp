@@ -280,24 +280,38 @@ void diffStoredBases(const StoredBaseSection& a, const StoredBaseSection& b, Add
     }
 }
 
-// PIEC (S30): the first chunk whose pieces differ (no per-piece detail), the placed pieces' types compared by name
+// PIEC (S30): the first chunk whose pieces differ (no per-piece detail). The placed pieces' types are compared by
+// name and by their state struct's identity in each save's schema (name, version, fields), never by the table-local
+// codes (PR review: equal tables in another order compared unequal; another state struct with equal bytes equal)
 template <class Add>
-void diffPieces(const PieceSection& a, const PieceSection& b, Add& add)
+void diffPieces(const SchemaTable& schemaA, const PieceSection& a, const SchemaTable& schemaB, const PieceSection& b,
+                Add& add)
 {
-    auto named = [](const PieceSection& s, const PieceSection::Chunk& c)
+    auto named = [](const SchemaTable& schema, const PieceSection& s, const PieceSection::Chunk& c)
     {
-        // The per-chunk form with the type names (the codes index each side's own table)
         std::vector<uint8_t> bytes;
         BinaryWriter w(bytes);
-        std::vector<uint16_t> codes;
-        for (const PlacedPiece& q : c.pieces.pieces.placed) codes.push_back(q.type);
-        encodeChunkPieces(c.pieces.pieces, codes, w);
-        for (uint16_t code : codes) w.write(code < s.types.size() ? s.types[code].name : std::string());
+        std::vector<uint16_t> neutral(c.pieces.pieces.placed.size(), 0);
+        encodeChunkPieces(c.pieces.pieces, neutral, w);
+        for (const PlacedPiece& q : c.pieces.pieces.placed)
+        {
+            const PieceTypeTableRow* row = q.type < s.types.size() ? &s.types[q.type] : nullptr;
+            w.write(row ? row->name : std::string());
+            w.write(row ? row->stateStruct : std::string());
+            const SchemaType* t = row && !row->stateStruct.empty() ? schema.findStruct(row->stateStruct) : nullptr;
+            w.write(t ? t->version : uint32_t(0));
+            if (t)
+                for (const FieldInfo& f : t->fields)
+                {
+                    w.write(f.name);
+                    w.write(f.type);
+                }
+        }
         return bytes;
     };
     std::map<ChunkId, std::vector<uint8_t>> ca, cb;
-    for (const auto& c : a.chunks) ca[c.chunk] = named(a, c);
-    for (const auto& c : b.chunks) cb[c.chunk] = named(b, c);
+    for (const auto& c : a.chunks) ca[c.chunk] = named(schemaA, a, c);
+    for (const auto& c : b.chunks) cb[c.chunk] = named(schemaB, b, c);
     std::set<ChunkId> keys;
     for (const auto& kv : ca) keys.insert(kv.first);
     for (const auto& kv : cb) keys.insert(kv.first);
@@ -644,7 +658,7 @@ SaveDiff diffSaves(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b,
             result.error = "b: " + e;
             return result;
         }
-        diffPieces(sa, sb, add);
+        diffPieces(pa.schema, sa, pb.schema, sb, add);
     }
     // EGRP (S25): chunks with groups on one side, group count differences, per differing group its position, root class
     // and entity count; unloaded space differences

@@ -35,6 +35,7 @@
 #include <fstream>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <thread>
 
@@ -386,6 +387,43 @@ TEST(Pieces, Caps)
     EXPECT_TRUE(p.placed.empty());
 }
 
+// PR review: a placement that settled at the flush still counted as a reservation until the flush ended, so a
+// placement from a later command of the same flush was refused at kMaxChunkPieces - 1 pieces
+TEST(Pieces, SettledReservationsDoNotCount)
+{
+    HookReset reset;
+    World w(hookSetup());
+    const ChunkId c = chunkAt(0, 0, 0);
+    {
+        ChunkPieces& p = w.piecesForUpdate().get(c);
+        for (uint32_t i = 0; i + 2 < kMaxChunkPieces; ++i)
+        {
+            PlacedPiece q;
+            q.counter  = i;
+            q.type     = kSlab;
+            q.position = Vec3(1, 0, 1);
+            p.placed.push_back(q);
+        }
+        p.nextCounter = uint32_t(kMaxChunkPieces - 2);
+    }
+    PieceKey first, second;
+    gameplayHook = [&](World& world)
+    {
+        first = world.placePiece(0, kSlab, Vec3(2, 0, 2), Quat::Identity(), 0);
+        // A later command of the same flush: the first placement has applied by then
+        world.recordOrRun([&](World& ww) { second = ww.placePiece(0, kSlab, Vec3(3, 0, 2), Quat::Identity(), 0); });
+    };
+    w.step();
+    gameplayHook = nullptr;
+    EXPECT_TRUE(first.valid());
+    EXPECT_TRUE(second.valid());
+    EXPECT_NE(first, second);
+    EXPECT_TRUE(w.piece(first).has_value());
+    EXPECT_TRUE(w.piece(second).has_value());
+    EXPECT_EQ(w.pieces().find(c)->placed.size(), kMaxChunkPieces);
+    EXPECT_EQ(w.pieceStats().refused, 0u);
+}
+
 TEST(Pieces, CounterOnlyAtApply)
 {
     HookReset reset;
@@ -573,6 +611,9 @@ TEST(Pieces, HashCoversPieces)
             s.marks = 1;
             w->setPieceState(placed(chunkAt(0, 0, 0), 0), s);
         }
+        // The same chunk sequence in every variant: World::hash hashes it separately, so a light or state field the
+        // piece hash missed would still change the hash through the extra write (PR review)
+        w->terrainEditsForUpdate().setSequence(chunkAt(0, 0, 0), 100);
         return w;
     };
     const uint64_t base = build(0)->hash();
@@ -1235,20 +1276,23 @@ TEST(PieceColliders, PlacedWhileTheBuildIsPending)
     s.config.streaming = true;
     World w(s);
     StreamingPool& pool = w.terrain().streamingPool();
-    std::atomic<bool> release{false};
+    // Owned by the jobs too, and they observe the pool's cancellation: an early exit of the test (an exception) tears
+    // the pool down without a dangling gate or a wait for the deadline (PR review)
+    auto release = std::make_shared<std::atomic<bool>>(false);
     for (int i = 0; i < pool.workers(); ++i)
         pool.submit(
-            [&release](const std::atomic<bool>&)
+            [release](const std::atomic<bool>& cancel)
             {
                 const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-                while (!release.load() && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+                while (!release->load() && !cancel.load() && std::chrono::steady_clock::now() < deadline)
+                    std::this_thread::yield();
             },
             std::numeric_limits<int>::min(), [](bool) {});
     addPlayer(w, Vec3(20, 0, 20));
     w.step();
     EXPECT_FALSE(w.chunkReady(0, 20, 20));
     w.placePiece(0, kSlab, Vec3(20, 2, 20), Quat::Identity(), 0);
-    release = true;
+    *release = true;
     ASSERT_TRUE(w.completeResidency(30));
     w.step();
     EXPECT_EQ(w.physics().cellMembers(chunkAt(0, 0, 0)), 1u);

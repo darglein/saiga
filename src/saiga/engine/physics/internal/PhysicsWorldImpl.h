@@ -362,12 +362,15 @@ struct PhysicsWorld::Impl
     bool spaceHasTerrainColliders(SpaceId space);
     void prepareCells(const ChunkId& chunk, PhysicsDetail::CellInputs& in);
     std::shared_ptr<const ChunkPlacement> placementNow(const ChunkId& chunk, uint16_t version) const;
-    void addCells(const ChunkId& chunk, ChunkColliders& c, std::vector<PhysicsDetail::CellBuild>&& cells);
+    // false if a cell's body could not be created (the caller marks the chunk incomplete)
+    bool addCells(const ChunkId& chunk, ChunkColliders& c, std::vector<PhysicsDetail::CellBuild>&& cells);
     void removeCells(const ChunkId& chunk, ChunkColliders& c, const std::vector<uint32_t>& only);
     // Synchronous (only: these cells, sorted; empty: all)
     void rebuildCells(const ChunkId& chunk, ChunkColliders& c, const std::vector<uint32_t>& only);
     void recordChanged(const ChunkId& chunk);
     void piecesChanged(const ChunkId& chunk, PieceChange kind, const Vec3& position);
+    // S30: wakes the bodies over the chunk grown by kMaxPieceRadius (a piece overhangs into the neighbours)
+    void wakePieceReach(const ChunkId& chunk);
     void reSnapCells(const ChunkId& chunk, ChunkColliders& c, const SampleRect& box);
     // Some space has terrain (the held check of bodies); a scratch list
     bool anyTerrain = false;

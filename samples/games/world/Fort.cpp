@@ -131,7 +131,7 @@ int placeFort(World& w, SpaceId space, double cx, double cz, double yaw,
 {
     const Quat r    = yawRotation(yaw);
     const Vec3 c    = Vec3(cx, 0, cz);
-    auto worldPoint = [&](double lx, double lz) { return c + r * Vec3(lx, 0, lz); };
+    auto worldPoint = [&](double lx, double lz) -> Vec3 { return c + r * Vec3(lx, 0, lz); };
     // The base of a piece: the lowest ground under its ends and centre, 0.2 m into it (slopes)
     auto baseUnder = [&](const std::vector<Vec3>& points)
     {

@@ -2577,7 +2577,9 @@ ApiResult WorldApi::setPieceState(const Json& a)
     }
     const bool light   = a["light"].is_bool() ? a["light"].bool_value() : v->lightOn;
     const bool changed = bytes != *v->state || light != v->lightOn;
-    if (changed && w->terrainEdits().sequence(key.chunk) == std::numeric_limits<uint32_t>::max())
+    // A state and a light change are two writes (two sequence numbers): both must fit, or neither applies (PR review)
+    const uint32_t writes = uint32_t(bytes != *v->state) + uint32_t(light != v->lightOn);
+    if (w->terrainEdits().sequence(key.chunk) > std::numeric_limits<uint32_t>::max() - writes)
         return ApiResult::failure("set_piece_state: the chunk's sequence is exhausted (refused)");
     if (bytes != *v->state) w->setPieceStateBytes(key, t->state.name, bytes);
     if (light != v->lightOn) w->setPieceLight(key, light);

@@ -1241,7 +1241,9 @@ void WorldLoader::commitPieces()
     w.pieceStore->clearReservations();
     // The sets of the replaced state (stamped pieces of other plans included) are built again by the next pass
     w.pieceRenderSys->dropAll();
+    w.installingPieces = true;
     for (const ChunkId& c : changed) w.onPiecesChanged(c, PieceChange::Replaced, Vec3::Zero());
+    w.installingPieces = false;
 }
 
 void WorldLoader::rebuildStreaming()

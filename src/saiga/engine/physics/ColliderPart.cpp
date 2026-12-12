@@ -238,6 +238,8 @@ void PhysicsWorld::Impl::requestChunk(const ChunkId& chunk, int priority, std::f
                         }
                         else if (again != self->chunkColliders.end())
                             self->rebuildCells(chunk, again->second, {});
+                        // The pieces' reach into the neighbours, as a change after the build (PR review)
+                        self->wakePieceReach(chunk);
                     }
                 }
             }
@@ -293,7 +295,7 @@ void PhysicsWorld::Impl::applyChunkBuild(const ChunkId& chunk, ChunkBuild&& b)
     ChunkColliders& stored   = chunkColliders[chunk];
     stored                   = std::move(c);
     const size_t cellsWanted = b.cells.size();
-    addCells(chunk, stored, std::move(b.cells));
+    if (!addCells(chunk, stored, std::move(b.cells))) stored.incomplete = true;
     if (stored.cells.size() < cellsWanted) stored.incomplete = true;
     if (stored.incomplete) incompleteChunks.insert(chunk);
 }

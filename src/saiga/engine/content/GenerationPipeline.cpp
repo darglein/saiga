@@ -218,6 +218,18 @@ struct Builder
                 return fail(sw + ": the prefab's footprint does not fit the site's footprint");
             if (prefab->patch && !s.hasTerrain)
                 return fail(sw + ": a terrain_patch in a space without terrain (" + prefab->file + ")");
+            // S30: a stamped piece's centre lies in the space (half-open: a centre on the far edge would key the piece
+            // to a chunk outside it; PR review)
+            for (size_t pi = 0; pi < prefab->pieces.size(); ++pi)
+            {
+                int64_t rx = 0, rz = 0;
+                rotateQuarter(prefab->pieces[pi].x, prefab->pieces[pi].z, site.quarterTurns, rx, rz);
+                const int64_t x = site.x * kPosUnitsPerMetre + rx, z = site.z * kPosUnitsPerMetre + rz;
+                const int64_t limit = size * kPosUnitsPerMetre;
+                if (x < 0 || z < 0 || x >= limit || z >= limit)
+                    return fail(sw + ": piece " + std::to_string(pi) + " lies outside the space (" + prefab->file +
+                                ")");
+            }
             if (prefab->patch)
                 for (int32_t h : prefab->patch->heights)
                 {

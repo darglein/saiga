@@ -1358,6 +1358,9 @@ class SAIGA_ENGINE_API World
     // The hooks of a load run (1: configure, 2: onLoad of loadHookEntity): structural changes are restricted
     int loadHookPhase   = 0;
     bool loadInProgress = false;  // a load runs (until its listeners ran)
+    // S30: the load installs its saved pieces (their chunks are marked by the load itself, not by onPiecesChanged; a
+    // load listener's piece write is a write and marks its chunk; PR review)
+    bool installingPieces = false;
     Entity loadHookEntity;
     // False (and an assert) for a structural change a load hook may not make; refused in every build
     bool checkLoadHook(const char* operation, Entity e, ComponentId id) const;

@@ -780,7 +780,7 @@ SAIGA_UPDATE_CONTENT_HASHES=1 ./build/tests/test_engine_content --gtest_filter='
 # goldens (lavapipe, dedicated commits)
 SAIGA_UPDATE_GOLDEN=1 ./build/tests/test_engine_pieces --gtest_filter='PieceSave.Committed*'
 VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json SAIGA_UPDATE_GOLDEN=1 ./build/tests/test_engine_piece_render \
-  --gtest_filter='PieceGolden.*'
+  --gtest_filter='PieceRenderTest.PiecesWallGolden'
 # Clang with samples and SAIGA_CONTENT_UBSAN=ON (games compile, the content lint and hashes under UBSan)
 # games (local, headless), from a samples build:
 ./build/samples/games/game_world --scenarios
@@ -1032,6 +1032,19 @@ One Fable reviewer, no blocking bugs; fixed in the main session:
 - Apply-time refusals logged once per chunk.
 - `CounterOnlyAtApply` asserts the unchanged store instead of computing an unused hash; the `importChunkPieces`
   comment names the caller's checks; AGENTS.md's `test_engine_content` budget 6.7 s; World.h's comment placement.
+
+### CodeRabbit round 1 (S30a, #137)
+
+18 findings, all fixed: the stamped-piece cap per chunk (also from #138: bounds a snapshot's overrides); stamped piece
+centres on the far world edge rejected by the plan; reservations released when their placement settles
+(`SettledReservationsDoNotCount`); piece writes in configure / onLoad refused like `editTerrain`, and only the load's
+own installation skips the dirty mark (a load listener's write marks its chunk); `forEachPiece` safe against writes
+from its callback; the query box without overflow; a cell whose body could not be created marks the chunk incomplete
+(retried); the neighbours' wake after a pending piece build; the collider's own reach checked against
+`kMaxPieceRadius`; `set_piece_state` applies both fields or neither at the end of the sequence; `diffSaves` compares
+pieces by type name and state schema, not table codes; a piece state struct conflicting with another struct of its name
+is fatal; `place_piece`'s owner as integer or decimal string; Fort's `worldPoint` returns a `Vec3` (real Eigen); the
+pending-build test's gate owned by its jobs; the hash test with equal sequences; the golden's filter in the plan.
 
 ## Results (S30b)
 

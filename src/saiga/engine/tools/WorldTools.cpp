@@ -328,13 +328,15 @@ std::vector<ToolSpec> toolSpecs()
          "yaw_deg about +y, owner (a Player characterId, stored, not enforced). An error on a client, for an unknown "
          "type, an enclosed space, a position outside the space and a refused placement (4096 placed pieces in the "
          "chunk); S30a: also on a world with networking. Returns chunk, slot (253), counter and the sequence.",
-         S::ObjectSchema({{"space", S::IntegerProperty("Space (default 0)")},
-                          {"type", S::StringProperty("Piece type name")},
-                          {"position", S::Vec3Property("Position in metres")},
-                          {"rotation", quatProperty("Rotation quaternion [w,x,y,z] (identity)")},
-                          {"yaw_deg", S::NumberProperty("Yaw about +y in degrees (instead of rotation)")},
-                          {"owner", S::IntegerProperty("Owner characterId (0)")}},
-                         {"type", "position"})},
+         S::ObjectSchema(
+             {{"space", S::IntegerProperty("Space (default 0)")},
+              {"type", S::StringProperty("Piece type name")},
+              {"position", S::Vec3Property("Position in metres")},
+              {"rotation", quatProperty("Rotation quaternion [w,x,y,z] (identity)")},
+              {"yaw_deg", S::NumberProperty("Yaw about +y in degrees (instead of rotation)")},
+              {"owner", Json::object{{"type", Json::array{"integer", "string"}},
+                                     {"description", "Owner characterId (0); a decimal string for IDs above 2^53"}}}},
+             {"type", "position"})},
         {"remove_piece",
          "Removes a placed (slot 253) or stamped (slot 254, from a prefab) piece by chunk [x, z], slot and counter "
          "(host only, between steps; saved; changes the chunk's pieces and its sequence). Idempotent: changed false "

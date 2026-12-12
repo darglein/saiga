@@ -17,6 +17,7 @@
 
 #include <cstdint>
 #include <map>
+#include <set>
 #include <vector>
 
 namespace Saiga
@@ -102,17 +103,21 @@ class SAIGA_ENGINE_API PieceStore
     // The chunks of a space in ChunkId order
     std::vector<ChunkId> chunksOf(SpaceId space) const;
 
-    // Step-scoped reservations of placed counters (Q4): handed out by placePiece during a step, cleared at the end of
-    // every command flush and by an aborted step
+    // Step-scoped reservations of placed counters (Q4): handed out by placePiece during a step; each is released when
+    // its placement applies or is refused (PR review: a settled placement no longer counts against the cap), the rest
+    // at the end of every command flush and by an aborted step
     uint32_t reserved(const ChunkId& chunk) const;
-    void reserve(const ChunkId& chunk) { reservations[chunk]++; }
+    // The counter the next placement takes: above the chunk's next counter and every outstanding reservation
+    uint32_t nextCounter(const ChunkId& chunk) const;
+    void reserve(const ChunkId& chunk, uint32_t counter) { reservations[chunk].insert(counter); }
+    void release(const ChunkId& chunk, uint32_t counter);
     void clearReservations() { reservations.clear(); }
 
     PieceStats stats;
 
    private:
     Map map;
-    std::map<ChunkId, uint32_t> reservations;
+    std::map<ChunkId, std::set<uint32_t>> reservations;
 };
 
 }  // namespace Engine

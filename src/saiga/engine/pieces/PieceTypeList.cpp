@@ -20,6 +20,39 @@ namespace Engine
 {
 namespace
 {
+// The distance from the asset's origin that its geometry reaches at most (metres, conservative: every part's centre
+// plus its bounding radius)
+double colliderReach(const CollisionMeshData& data)
+{
+    auto len     = [](double x, double y, double z) { return std::sqrt(x * x + y * y + z * z); };
+    double reach = 0;
+    for (const CollisionPart& p : data.parts)
+    {
+        const double c = len(p.centre[0], p.centre[1], p.centre[2]);
+        double r       = 0;
+        switch (p.kind)
+        {
+            case CollisionPart::Kind::Box:
+                r = len(p.extents[0], p.extents[1], p.extents[2]);
+                break;
+            case CollisionPart::Kind::Sphere:
+                r = std::abs(double(p.extents[0]));
+                break;
+            case CollisionPart::Kind::Capsule:
+                r = std::abs(double(p.extents[0])) + std::abs(double(p.extents[1]));
+                break;
+            case CollisionPart::Kind::Cylinder:
+                r = len(p.extents[0], p.extents[1], 0);
+                break;
+            case CollisionPart::Kind::ConvexHull:
+            case CollisionPart::Kind::TriangleMesh:
+                for (const auto& v : p.vertices) r = std::max(r, len(v[0], v[1], v[2]));
+                break;
+        }
+        reach = std::max(reach, (c + r) / 1024.0);
+    }
+    return reach;
+}
 bool finite3(const Vec3& v)
 {
     return std::isfinite(v(0)) && std::isfinite(v(1)) && std::isfinite(v(2));
@@ -127,9 +160,15 @@ void PieceTypeList::validate(const CollisionAssetList& assets, const PhysicsConf
                              std::to_string(int(kMaxPieceRadius)) + " m: |boxOffset| + |halfExtents|)");
         if (!e.info.collider.empty())
         {
-            if (!assets.find(e.info.collider))
+            const CollisionAssetList::Asset* asset = assets.find(e.info.collider);
+            if (!asset)
                 SAIGA_EXIT_ERROR("WorldSetup::pieceTypes: " + where + ": the collider '" + e.info.collider +
                                  "' is not a collision asset (WorldSetup::collisionAssets)");
+            // The collider's own reach, not only the box's (a small box with a 40 m collider would overhang a
+            // neighbouring chunk beyond the collision sets' margin; PR review)
+            if (!(colliderReach(asset->data) <= kMaxPieceRadius))
+                SAIGA_EXIT_ERROR("WorldSetup::pieceTypes: " + where + ": the collider '" + e.info.collider +
+                                 "' reaches beyond kMaxPieceRadius (16 m from the piece's position)");
             if (!(kMaxPieceRadius <= physics.requiredMargin))
                 SAIGA_EXIT_ERROR("WorldSetup::pieceTypes: " + where +
                                  ": piece colliders need PhysicsConfig::requiredMargin >= kMaxPieceRadius (16 m)");
