@@ -84,9 +84,10 @@ std::string chunkText(const ChunkId& c)
     return "chunk (" + std::to_string(c.x) + ", " + std::to_string(c.z) + ") of space " + std::to_string(c.space);
 }
 
+// In double (no conversion of an unbounded value to int) with the height bound (review S30)
 bool insideChunk(const Vec3& p, const ChunkId& c)
 {
-    return int32_t(std::floor(p.x() / chunkSize)) == c.x && int32_t(std::floor(p.z() / chunkSize)) == c.z;
+    return pieceInsideChunk(p, c, chunkSize);
 }
 
 // S30b (Q6, Q16): a snapshot's pieces against the client's world: registered type IDs, positions inside the chunk,
@@ -115,6 +116,9 @@ bool checkSnapshotPieces(const World& w, const ChunkId& c, const ChunkPieces& p,
         if (!t) return (error = at + "an unregistered type", false);
         std::string e;
         if (!t->state.valid(o.state.data(), o.state.size(), &e)) return (error = at + e, false);
+        // The store's invariant (as a load's import): no override equal to the type's defaults
+        if (o.lightOn == t->defaultLightOn() && o.state == t->state.defaultBytes)
+            return (error = at + "equal to the type's defaults", false);
     }
     return true;
 }
@@ -328,8 +332,8 @@ ClientChunkSync::PieceApply ClientChunkSync::applyPiece(SpaceId space, const Pie
     bool lightChanged = false, stateChanged = false;
     if (e.op == PieceOp::Place)
     {
-        // A placed counter the chunk has is a desync
-        if (now && now->findPlaced(e.counter)) return PieceApply::Desync;
+        // A placed counter the chunk has, or a placement beyond the host's cap, is a desync
+        if (now && (now->findPlaced(e.counter) || now->placed.size() >= kMaxChunkPieces)) return PieceApply::Desync;
         PlacedPiece p;
         p.counter  = e.counter;
         p.type     = e.type;

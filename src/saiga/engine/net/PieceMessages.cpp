@@ -92,6 +92,7 @@ bool decodePieceModification(const uint8_t* data, size_t size, PieceModification
             if (!r.ok) return (error = at + "truncated", false);
             for (double x : v)
                 if (!std::isfinite(x)) return (error = at + "a non-finite pose", false);
+            if (!(std::abs(v[1]) <= kMaxPieceHeight)) return (error = at + "a height beyond kMaxPieceHeight", false);
             e.position = Vec3(v[0], v[1], v[2]);
             e.rotation = Quat(v[3], v[4], v[5], v[6]);
             if (!(std::abs(e.rotation.coeffs().norm() - 1) < 1e-6)) return (error = at + "not a unit rotation", false);

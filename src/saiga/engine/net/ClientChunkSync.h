@@ -111,7 +111,9 @@ class SAIGA_ENGINE_API ClientChunkSync
     void onTerrainModification(uint8_t from, const uint8_t* data, size_t size);
     void onTombstoneModification(uint8_t from, const uint8_t* data, size_t size);
     // S30b: the host's piece writes (validated as a whole; per entry by the chunk's state; a Synced chunk's place of an
-    // existing counter or a removal / update of a piece it does not have is a desync: counted as a gap, re-requested)
+    // existing counter or a removal / update of a piece it does not have is a desync: counted as a gap, re-requested).
+    // Exception: the state bytes of an update of a placed piece are checked at the apply (the piece's type may come
+    // from an earlier entry or the queue), so a message can apply some entries before such an entry re-requests
     void onPieceModification(uint8_t from, const uint8_t* data, size_t size);
 
     // ---- phase 8 (Replication::extract, also stepNetworkOnly) and the step end

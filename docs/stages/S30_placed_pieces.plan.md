@@ -1099,3 +1099,19 @@ list kind, `ChunkSnapshot` bit 4, protocol 6, `ClientChunkSync`, the pieces sche
 the gate gap, pillars) with the torch lights lighting the walls and the ground, as the local run of S30a.
 
 **Benchmarks**: not run (Q2; no benchmark world has pieces or clients that receive pieces).
+
+### Local review round 2 (S30a + S30b, one combined reviewer)
+
+No blocking bug; fixed in the main session:
+
+- A piece's height is bounded (`kMaxPieceHeight` = 10^6 m) at the call, in `PIEC` / `RPCE` / snapshot decoding and in
+  `PieceModification`; the chunk tests compare in double (`pieceInsideChunk`), without converting an unbounded value
+  to int (a finite huge y became inf in the float render data and the collider cells) (S30a commit).
+- The network schema's pieces section holds each type's default state bytes (another default initializer gave
+  stamped pieces another state on each peer).
+- A snapshot's override equal to the type's defaults is rejected (the store's invariant, as a load); a live placement
+  beyond the host's cap is a desync.
+- `ClientChunkSync.h` states the exception to "validated as a whole" (a placed piece's update state at the apply).
+- Tests: `QueuedEntriesApplyAfterTheSnapshot` (queued piece entries above the snapshot's sequence apply in order; a
+  queued desync re-requests), `SnapshotWithoutPiecesClearsModifications` (fails without the clearing),
+  `EntriesOnlyToSubscribers` (per-peer filtering with two clients), the decoder's pose / slot / counter cases.
