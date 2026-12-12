@@ -347,7 +347,7 @@ TEST_P(PieceScenario, Passes)
     options.varyThreads        = true;
     options.networkVariants    = true;
     options.strictContinuation = true;
-    options.maxSteps           = entry->name == "builds_a_wall" ? 200 : 300;
+    options.maxSteps           = entry->name == "builds_a_wall" ? 200 : 100;
     WorldSetup setup           = scenarioSetup(entry->name);
     setup.workerThreads        = 2;
     const ScenarioResult r     = runScenario(setup, *entry, GetParam().variant, options);
