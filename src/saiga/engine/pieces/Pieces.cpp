@@ -116,6 +116,8 @@ bool World::placeChecks(SpaceId space, PieceTypeId type, const Vec3& position, c
                     "') is enclosed (piece modifications need an open-world space)");
     if (!pieceTypeList->find(type)) return fail("unknown piece type " + std::to_string(type));
     if (!finiteVec(position)) return fail("the position is not finite");
+    if (!(std::abs(position.y()) <= kMaxPieceHeight))
+        return fail("the height " + std::to_string(position.y()) + " is beyond kMaxPieceHeight");
     const double size = double(g.settings.sizeChunks) * chunkSize;
     if (!(position.x() >= 0 && position.x() < size && position.z() >= 0 && position.z() < size))
         return fail("the position (" + std::to_string(position.x()) + ", " + std::to_string(position.z()) +

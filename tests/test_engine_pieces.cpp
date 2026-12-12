@@ -338,6 +338,20 @@ TEST(PiecesDeathTest, RefusedCalls)
     EXPECT_NE(error.find("S30b"), std::string::npos) << error;
 }
 
+// Review S30: a finite but huge height passed every check and became inf in the float render data and the collider
+// cells
+TEST(Pieces, HeightIsBounded)
+{
+    World w(pieceTestSetup());
+    std::string error;
+    EXPECT_FALSE(w.checkPlacePiece(0, kBlock, Vec3(10, 1e300, 10), Quat::Identity(), &error));
+    EXPECT_NE(error.find("kMaxPieceHeight"), std::string::npos) << error;
+    EXPECT_TRUE(w.checkPlacePiece(0, kBlock, Vec3(10, -1e5, 10), Quat::Identity(), &error)) << error;
+    EXPECT_FALSE(pieceInsideChunk(Vec3(1e300, 0, 10), ChunkId{0, 0, 0}, 256));
+    EXPECT_FALSE(pieceInsideChunk(Vec3(10, 2e6, 10), ChunkId{0, 0, 0}, 256));
+    EXPECT_TRUE(pieceInsideChunk(Vec3(10, 2, 255.5), ChunkId{0, 0, 0}, 256));
+}
+
 TEST(Pieces, Caps)
 {
     World w(pieceTestSetup());

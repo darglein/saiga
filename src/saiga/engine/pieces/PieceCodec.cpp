@@ -120,6 +120,8 @@ bool decodeChunkPieces(BinaryReader& r, DecodedChunkPieces& out, std::string& er
         if (!readBool(q.lightOn) || !readState(r, q.state, error)) return error.empty() ? fail(r.error()) : false;
         for (double x : v)
             if (!std::isfinite(x)) return fail("placed piece " + std::to_string(q.counter) + ": a non-finite pose");
+        if (!(std::abs(v[1]) <= kMaxPieceHeight))
+            return fail("placed piece " + std::to_string(q.counter) + ": a height beyond kMaxPieceHeight");
         q.position        = Vec3(v[0], v[1], v[2]);
         q.rotation        = Quat(v[3], v[4], v[5], v[6]);
         const double norm = q.rotation.coeffs().norm();
@@ -318,8 +320,7 @@ bool importChunkPieces(const World& world, const ChunkId& chunk, const PieceType
         const PieceTypeList::Entry* t = world.pieceTypes().find(row.name);
         if (!t) return fail("the piece type '" + row.name + "' is not registered");
         q.type = t->id;
-        if (int32_t(std::floor(q.position.x() / chunkSize)) != chunk.x ||
-            int32_t(std::floor(q.position.z() / chunkSize)) != chunk.z)
+        if (!pieceInsideChunk(q.position, chunk, chunkSize))
             return fail("placed piece " + std::to_string(q.counter) + " lies outside its chunk");
         std::string e;
         if (!importState(*t, row, saved, current, migrations, q.state, e))
