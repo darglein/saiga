@@ -422,10 +422,26 @@ void Replication::appendPiece(SpaceId space, PieceEntry&& entry)
         return;
     }
     HostStateEntry n;
-    n.kind  = HostStateEntry::Kind::PieceModification;
-    n.space = space;
+    n.kind      = HostStateEntry::Kind::PieceModification;
+    n.space     = space;
+    n.pieces    = std::move(sparePieces);
+    sparePieces = {};
     n.pieces.push_back(std::move(entry));
     hostStates.push_back(std::move(n));
+}
+
+void Replication::reservePiece(SpaceId space)
+{
+    SAIGA_ASSERT(w.isHost(), "reservePiece on a client");
+    if (hostStates.size() > hostStatesSent && hostStates.back().kind == HostStateEntry::Kind::PieceModification &&
+        hostStates.back().space == space && hostStates.back().pieces.size() < kMaxPieceEntries)
+    {
+        std::vector<PieceEntry>& v = hostStates.back().pieces;
+        if (v.size() == v.capacity()) v.reserve(2 * v.size() + 1);
+        return;
+    }
+    reserveHostState();
+    if (sparePieces.capacity() == 0) sparePieces.reserve(16);
 }
 
 void Replication::commit()

@@ -225,7 +225,7 @@ bool World::applyPlacePiece(const PieceKey& key, PieceTypeId type, const Vec3& p
     // Reserve: S22's entry of a chunk without one, the host state list (S30b)
     TerrainEditStore::EntryNode entry;
     if (!st.entry(chunk)) entry = st.makeEntry(chunk);
-    repl->reserveHostState();
+    repl->reservePiece(chunk.space);
     PlacedPiece p;
     p.counter  = key.key.counter;
     p.type     = type;
@@ -291,7 +291,7 @@ void World::applyRemovePiece(const PieceKey& key)
     }
     TerrainEditStore::EntryNode entry;
     if (!st.entry(chunk)) entry = st.makeEntry(chunk);
-    repl->reserveHostState();
+    repl->reservePiece(chunk.space);
     pieceStore->remove(key);
     if (!entry.empty()) st.insertEntry(std::move(entry));
     st.bumpSequence(chunk);
@@ -400,7 +400,7 @@ void World::applyPieceUpdate(const PieceKey& key, const std::optional<bool>& lig
     const std::vector<uint8_t> newState = stateChanged ? *state : oldSt;
     TerrainEditStore::EntryNode entry;
     if (!st.entry(chunk)) entry = st.makeEntry(chunk);
-    repl->reserveHostState();
+    repl->reservePiece(chunk.space);
     const PieceTypeList::Entry* t = pieceTypeList->find(view->type);
     PieceEntry e;
     e.op      = PieceOp::Update;
