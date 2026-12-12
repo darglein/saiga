@@ -29,7 +29,7 @@
  * --headless runs without a window (agents, servers).
  * --fort (S30a) places a small fort of placed pieces (walls, pillars, torches; Fort.h) 40 m in front of the start
  * camera and moves the camera to look at it; the MCP tools place_piece / remove_piece / set_piece_state change it at
- * run time. Not with --coop until S30b.
+ * run time. With --coop the fort is placed in the hidden host world and reaches the rendered client (S30b).
  */
 
 #include "saiga/core/imgui/imgui.h"
@@ -231,8 +231,9 @@ void initWorld(EngineApp& app)
         g.lampsSpawned = spawned;
     }
 
-    // S30a: the fort of --fort (placed pieces on the host world) in front of the start camera on the terrain, its gate
-    // towards the camera; the camera moves closer and looks at it
+    // S30a: the fort of --fort (placed pieces on the host world; S30b: with --coop they replicate to the rendered
+    // client) in front of the start camera on the terrain, its gate towards the camera; the camera moves closer and
+    // looks at it
     if (g.fort)
     {
         World& host   = app.startWorld();
@@ -741,11 +742,9 @@ int main(int argc, char* argv[])
                   << std::endl;
         return 1;
     };
-    bool coop = false;
     for (int i = 0; i < argc; ++i)
     {
         const std::string a = argv[i];
-        if (a == "--coop") coop = true;
         if (a == "--fort")
         {
             game.fort = true;
@@ -772,8 +771,6 @@ int main(int argc, char* argv[])
         }
         args.push_back(argv[i]);
     }
-    // S30a (Q1): piece writes are refused on a networked World until S30b
-    if (game.fort && coop) return flagError("--fort with --coop comes with S30b (pieces over the network)");
 
     EngineAppSetup setup;
     setup.name = "world";
@@ -806,7 +803,9 @@ int main(int argc, char* argv[])
         Game::lampScenarios(list);
         Game::fortScenarios(list);
     };
-    setup.world.systems = [](SystemList& l)
+    // S30b: the host + client variants too (fort_is_built checks the clients' pieces, sets and lights)
+    setup.networkVariants = true;
+    setup.world.systems   = [](SystemList& l)
     { l.add(Phase::Gameplay, "lampPolicy", Game::lampPolicySystem, RunOn::Host); };
     // S36: the environment (data/world/environment.json), ACES; the time is 10:00, frozen (the benchmark keeps it)
     Game::enableEnvironment(setup, "world");

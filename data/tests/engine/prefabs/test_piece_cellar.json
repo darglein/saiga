@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "footprint": [-6, -6, 6, 6],
+  "static_geometry": [
+    {
+      "mesh": "test/pillar",
+      "position": [-3, 0, 0]
+    }
+  ],
+  "pieces": [
+    {
+      "type": "test/block",
+      "position": [-1, 0, 0]
+    },
+    {
+      "type": "test/block",
+      "position": [0, 0, 0]
+    },
+    {
+      "type": "test/block",
+      "position": [1, 0, 0]
+    },
+    {
+      "type": "test/block",
+      "position": [0, 1, 0]
+    },
+    {
+      "type": "test/torch",
+      "position": [2.5, 0, 0.5],
+      "yaw_deg": 90
+    }
+  ]
+}

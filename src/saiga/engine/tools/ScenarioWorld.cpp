@@ -12,6 +12,7 @@
 #include "saiga/engine/core/Log.h"
 #include "saiga/engine/net/NetOwner.h"
 #include "saiga/engine/net/Replication.h"
+#include "saiga/engine/pieces/PieceStore.h"
 #include "saiga/engine/save/MemorySaveFileSystem.h"
 #include "saiga/engine/save/SaveDiff.h"
 #include "saiga/engine/sync/RecordingRenderSink.h"
@@ -592,6 +593,9 @@ void ScenarioWorld::compareChunks()
             }
             for (const auto& kv : w->contentRecords().records()) chunks.insert(kv.first);
             for (const auto& kv : cw.contentRecords().records()) chunks.insert(kv.first);
+            // S30b: the chunks with piece modifications
+            for (const auto& kv : w->pieces().chunks()) chunks.insert(kv.first);
+            for (const auto& kv : cw.pieces().chunks()) chunks.insert(kv.first);
         }
         else
         {
@@ -608,6 +612,10 @@ void ScenarioWorld::compareChunks()
                 if (!sync.chunks().count(kv.first))
                     fail(peer + ": space " + std::to_string(kv.first.space) + " chunk (" + std::to_string(kv.first.x) +
                          ", " + std::to_string(kv.first.z) + ") has a record but is not subscribed");
+            for (const auto& kv : cw.pieces().chunks())
+                if (!sync.chunks().count(kv.first))
+                    fail(peer + ": space " + std::to_string(kv.first.space) + " chunk (" + std::to_string(kv.first.x) +
+                         ", " + std::to_string(kv.first.z) + ") has piece modifications but is not subscribed");
         }
         for (const ChunkId& c : chunks)
         {
@@ -624,6 +632,24 @@ void ScenarioWorld::compareChunks()
                 fail(what + ": placement version " + std::to_string(rb.placementVersion) + " with " +
                      std::to_string(rb.tombstones.size()) + " tombstones, the host's " +
                      std::to_string(ra.placementVersion) + " with " + std::to_string(ra.tombstones.size()));
+            // S30b: the piece modifications (placed pieces with their exact poses, owners, lights and states, the
+            // removed stamped pieces, the overrides and the next counter)
+            {
+                const ChunkPieces* pa = w->pieces().find(c);
+                const ChunkPieces* pb = cw.pieces().find(c);
+                const ChunkPieces none;
+                const ChunkPieces& a = pa ? *pa : none;
+                const ChunkPieces& b = pb ? *pb : none;
+                if (a.nextCounter != b.nextCounter)
+                    fail(what + ": the next piece counter " + std::to_string(b.nextCounter) + ", the host's " +
+                         std::to_string(a.nextCounter));
+                else if (a != b)
+                    fail(what + ": " + std::to_string(b.placed.size()) + " placed pieces, " +
+                         std::to_string(b.removedStamped.size()) + " removed stamped, " +
+                         std::to_string(b.overrides.size()) + " overrides; the host's " +
+                         std::to_string(a.placed.size()) + ", " + std::to_string(a.removedStamped.size()) + ", " +
+                         std::to_string(a.overrides.size()) + " (or their values differ)");
+            }
             if (w->spaceTemplate(c.space).kind != SpaceKind::OpenWorld || (!h.hasDeltas(c) && !s.hasDeltas(c)))
                 continue;
             h.denseDelta(c, da);

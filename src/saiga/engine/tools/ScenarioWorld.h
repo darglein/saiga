@@ -246,8 +246,9 @@ class SAIGA_ENGINE_API ScenarioWorld
     // without streaming), the host has no queued snapshot, every Synced chunk's sequence equals the host's
     bool chunksSynced();
     // S26: per client and space over its Synced chunks the sequence, the dense delta of the closed range and the
-    // effective record equal the host's; a chunk that is not subscribed has no entry and no record on the client;
-    // no gaps, re-requests or queue overflows
+    // effective record equal the host's, S30b: the piece modifications too (incl. the next counter); a chunk that is
+    // not subscribed has no entry, no record and no piece modifications on the client; no gaps, re-requests or queue
+    // overflows
     void compareChunks();
     void attach();
     // The step observation is two listeners: the counter first (listeners see steps() including the current step) and
