@@ -28,6 +28,7 @@ using Vulkan::InstanceHandle;
 using Vulkan::InstanceSetHandle;
 using Vulkan::LightData;
 using Vulkan::LightHandle;
+using Vulkan::LightListHandle;
 using Vulkan::MaterialData;
 using Vulkan::MaterialId;
 using Vulkan::MeshId;
@@ -78,6 +79,10 @@ class RenderSink
     virtual LightHandle addLight(const ChunkId& chunk, const LightData& light)         = 0;
     virtual void setLight(LightHandle h, const ChunkId& chunk, const LightData& light) = 0;
     virtual void removeLight(LightHandle h)                                            = 0;
+    // The bulk path (S30: the piece lights of a chunk, one list per chunk, no entities): the positions relative to the
+    // chunk's origin; a list is removed as a whole, a removed handle is not used again
+    virtual LightListHandle addLights(const ChunkId& chunk, const std::vector<LightData>& lights) = 0;
+    virtual void removeLights(LightListHandle list)                                               = 0;
     // The far rules of the GPU (S27a, §10.4): sent by the World's FarContentSystem when they change (fullDistance 0:
     // off); RenderScene::setFarParameters from the next frame
     virtual void setFarParameters(const Vulkan::FarRenderParameters& parameters) = 0;

@@ -82,6 +82,19 @@ struct StaticPart
     uint16_t yaw = 0;
 };
 
+// A stamped piece of a prefab (plan only; S30 Q9), as StaticPart: the piece type by name, x, z in 1/256 m and y in
+// height units (site.baseHeight + prefab y) in space coordinates; yaw = prefab yaw + quarterTurns * 16384. Its counter
+// (the key 254 / counter) is its index in the chunk's list
+struct StampedPiece
+{
+    uint32_t siteIndex = 0, siteKey = 0;
+    uint32_t piece = 0;  // the prefab's piece index
+    std::string type;
+    int64_t x = 0, z = 0;
+    int32_t y    = 0;
+    uint16_t yaw = 0;
+};
+
 // ---- far content (S27a, docs/engine_design.md §10.4)
 
 // A run of chunks of a far node at one effective placement version (the node's chunks inside the space in row-major

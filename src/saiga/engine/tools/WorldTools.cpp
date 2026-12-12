@@ -110,7 +110,8 @@ std::vector<ToolSpec> toolSpecs()
          "pending chunks, stalls, islands, simulated entities}, stored_bases {count, bytes, converted, remaining: the "
          "stored bases of retired placement versions and their background conversion}, physics {bodies, active, "
          "frozen, held, spaces, terrain_colliders, cells, patches, rebuilds, cell_rebuilds, contacts, overflows, "
-         "step_ms}; in an app with --coop (the "
+         "step_ms}, pieces {chunks with piece modifications, placed, live render sets, light_lists, stats}; in an "
+         "app with --coop (the "
          "tools see the client world) also host: the hidden host world's step, time, paused, time scale, counts, "
          "dropped steps and hash. Changes nothing.",
          S::ObjectSchema({})},
@@ -225,7 +226,8 @@ std::vector<ToolSpec> toolSpecs()
          "[{slot, counter}] (at most 200, truncated), tombstone_count, instances per slot (the accepted tier-1 "
          "instances of the placement), the site keys of the chunk, the content_hash (generated on demand) and its "
          "residency on this peer {state none / requested / resident, parts, requested}, the stored_base {version, "
-         "bytes} of a record at a retired placement version (null: none). The chunk by chunk [x, z] or by position "
+         "bytes} of a record at a retired placement version (null: none), pieces {placed, stamped, removed_stamped, "
+         "overrides, next_counter}. The chunk by chunk [x, z] or by position "
          "[x, z] in metres. Changes nothing.",
          S::ObjectSchema(
              {{"space", S::IntegerProperty("Space (default 0)")},
@@ -319,6 +321,50 @@ std::vector<ToolSpec> toolSpecs()
                           {"slot", S::StringProperty("Slot name of the space's generator")},
                           {"counter", S::IntegerProperty("Candidate index in the slot")}},
                          {"chunk", "slot", "counter"})},
+        {"place_piece",
+         "Places a piece (tier 1p: walls, floors, torches; not an entity) of a registered type in an open-world space "
+         "(host only, between steps; saved; changes the chunk's pieces and its sequence): type by name, position [x, "
+         "y, z] in metres (it keys the piece to the chunk containing it for its life), rotation [w, x, y, z] or "
+         "yaw_deg about +y, owner (a Player characterId, stored, not enforced). An error on a client, for an unknown "
+         "type, an enclosed space, a position outside the space and a refused placement (4096 placed pieces in the "
+         "chunk); S30a: also on a world with networking. Returns chunk, slot (253), counter and the sequence.",
+         S::ObjectSchema(
+             {{"space", S::IntegerProperty("Space (default 0)")},
+              {"type", S::StringProperty("Piece type name")},
+              {"position", S::Vec3Property("Position in metres")},
+              {"rotation", quatProperty("Rotation quaternion [w,x,y,z] (identity)")},
+              {"yaw_deg", S::NumberProperty("Yaw about +y in degrees (instead of rotation)")},
+              {"owner", Json::object{{"type", Json::array{"integer", "string"}},
+                                     {"description", "Owner characterId (0); a decimal string for IDs above 2^53"}}}},
+             {"type", "position"})},
+        {"remove_piece",
+         "Removes a placed (slot 253) or stamped (slot 254, from a prefab) piece by chunk [x, z], slot and counter "
+         "(host only, between steps; saved; changes the chunk's pieces and its sequence). Idempotent: changed false "
+         "for a missing or removed piece. Returns changed and the sequence.",
+         S::ObjectSchema({{"space", S::IntegerProperty("Space (default 0)")},
+                          {"chunk", chunkProperty("Chunk [x, z]")},
+                          {"slot", S::IntegerProperty("253 (placed) or 254 (stamped)")},
+                          {"counter", S::IntegerProperty("The piece's counter in the chunk")}},
+                         {"chunk", "slot", "counter"})},
+        {"set_piece_state",
+         "Writes a piece's state (the fields of its type's state struct, merged into the current values) and / or "
+         "its light switch (host only, between steps; saved; an unchanged value changes nothing). Changes the "
+         "chunk's pieces and its sequence. Returns changed, the sequence, the state and light.",
+         S::ObjectSchema({{"space", S::IntegerProperty("Space (default 0)")},
+                          {"chunk", chunkProperty("Chunk [x, z]")},
+                          {"slot", S::IntegerProperty("253 (placed) or 254 (stamped)")},
+                          {"counter", S::IntegerProperty("The piece's counter in the chunk")},
+                          {"state", Json::object{{"type", "object"}, {"description", "State fields {name: value}"}}},
+                          {"light", S::BooleanProperty("The light switch of a piece with a light")}},
+                         {"chunk", "slot", "counter"})},
+        {"list_pieces",
+         "Reads the pieces whose box overlaps the box [min, max] (metres) of a space: at most 200 {chunk, slot, "
+         "counter, type, position, rotation [w,x,y,z], owner (a string), stamped, light, state}, sorted by chunk and "
+         "key, the count and truncated. Changes nothing.",
+         S::ObjectSchema({{"space", S::IntegerProperty("Space (default 0)")},
+                          {"min", S::Vec3Property("Box minimum [x, y, z] in metres")},
+                          {"max", S::Vec3Property("Box maximum [x, y, z] in metres")}},
+                         {"min", "max"})},
         {"spawn",
          "Creates an entity at position with rotation [w,x,y,z] and scale: with class a game object (configure and "
          "onSpawn run), else a plain entity. components {name: fields} are checked before anything is created and "

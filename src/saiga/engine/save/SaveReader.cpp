@@ -278,6 +278,58 @@ bool parseStoredBaseSection(const uint8_t* data, size_t size, uint32_t version, 
     return true;
 }
 
+bool parsePieceSection(const uint8_t* data, size_t size, uint32_t version, PieceSection& out, std::string& error)
+{
+    out = PieceSection();
+    if (version != kPieceSectionVersion)
+    {
+        error = "PIEC: format version " + std::to_string(version);
+        return false;
+    }
+    BinaryReader r(data, size);
+    auto fail = [&](const std::string& m)
+    {
+        error = "PIEC: " + m;
+        return false;
+    };
+    std::string e;
+    if (!readPieceTypeTable(r, out.types, e)) return fail(e);
+    uint32_t spaces = 0;
+    r.read(spaces);
+    if (!r.ok()) return fail(r.error());
+    if (spaces > 65536) return fail(std::to_string(spaces) + " spaces");
+    int64_t lastSpace = -1;
+    for (uint32_t si = 0; si < spaces; ++si)
+    {
+        SpaceId space   = 0;
+        uint32_t chunks = 0;
+        r.read(space);
+        r.read(chunks);
+        if (!r.ok()) return fail(r.error());
+        if (int64_t(space) <= lastSpace) return fail("the spaces must ascend");
+        lastSpace = space;
+        if (chunks == 0 || chunks > r.remaining() / 20)
+            return fail("space " + std::to_string(space) + ": " + std::to_string(chunks) + " chunks");
+        for (uint32_t k = 0; k < chunks; ++k)
+        {
+            PieceSection::Chunk c;
+            c.chunk.space = space;
+            r.read(c.chunk.x);
+            r.read(c.chunk.z);
+            if (!r.ok()) return fail(r.error());
+            if (!out.chunks.empty() && !(out.chunks.back().chunk < c.chunk)) return fail("the chunks must ascend");
+            const std::string where = "space " + std::to_string(space) + " chunk (" + std::to_string(c.chunk.x) + ", " +
+                                      std::to_string(c.chunk.z) + "): ";
+            if (!decodeChunkPieces(r, c.pieces, e)) return fail(where + e);
+            for (const PlacedPiece& q : c.pieces.pieces.placed)
+                if (q.type >= out.types.size()) return fail(where + "a type code beyond the type table");
+            out.chunks.push_back(std::move(c));
+        }
+    }
+    if (!r.atEnd()) return fail(std::to_string(r.remaining()) + " bytes left over");
+    return true;
+}
+
 bool parseChunkRecordSection(BinaryReader& r, uint32_t version, ChunkRecordSection& out, std::string& error)
 {
     out = ChunkRecordSection();
@@ -545,6 +597,17 @@ bool parseSave(const std::vector<uint8_t>& data, ParsedSave& out, std::string& e
                         range.end       = base + size_t(length);
                         out.storedBases = range;
                         ok              = r.ok() && r.skip(r.remaining());
+                        break;
+                    }
+                case kTagPieces:
+                    // S30: a raw range, parsed by the loader (parsePieceSection) and diffSaves
+                    {
+                        ParsedSave::Range range;
+                        range.version = version;
+                        range.begin   = base + r.position();
+                        range.end     = base + size_t(length);
+                        out.pieces    = range;
+                        ok            = r.ok() && r.skip(r.remaining());
                         break;
                     }
                 case kTagStoredGroups:

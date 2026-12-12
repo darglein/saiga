@@ -333,6 +333,50 @@
         }
       },
       "seed": "12345"
+    },
+    {
+      "chunks": {
+        "0:5:4": {
+          "grass": "0xc3c1a305bc3e2c28",
+          "heights": "0xa2aff525d4cb9ed8",
+          "pieces": "0x03e97b9ba81ec12b",
+          "stamps": "0xdb8986f0691576b6",
+          "statics": "0x79712aa3ffda396f",
+          "tier1": "0x7f950084da329c02",
+          "total": "0xfccf2d61dac2f711"
+        }
+      },
+      "combined_plan_hash": "0x9052ebbabafd2118",
+      "digest": "0x0dd18c517a8e0dc3",
+      "digest_block": [0, 0, 1, 1],
+      "generators": {
+        "test_dungeon": {
+          "placement_version": 1,
+          "plan_version": 1,
+          "slots": []
+        },
+        "test_terrain": {
+          "placement_version": 4,
+          "plan_version": 4,
+          "slots": ["test_tree", "test_rock"]
+        }
+      },
+      "name": "test",
+      "plans": {
+        "0": {
+          "generator": "test_terrain",
+          "hash": "0xf893c0f52b693a4f"
+        },
+        "1": {
+          "generator": "test_terrain",
+          "hash": "0xec6b1d7070c0d7c7"
+        },
+        "2": {
+          "generator": "test_dungeon",
+          "hash": "0x0b61a11673919e3b"
+        }
+      },
+      "seed": "12345"
     }
   ],
   "toolkit": {

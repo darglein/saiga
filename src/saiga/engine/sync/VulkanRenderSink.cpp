@@ -266,6 +266,16 @@ void VulkanRenderSink::removeLight(LightHandle h)
     renderScene.removeLight(h);
 }
 
+LightListHandle VulkanRenderSink::addLights(const ChunkId& chunk, const std::vector<LightData>& lights)
+{
+    return renderScene.addLights(chunk, lights);
+}
+
+void VulkanRenderSink::removeLights(LightListHandle list)
+{
+    renderScene.removeLights(list);
+}
+
 void VulkanRenderSink::clearTerrain()
 {
     renderScene.clearTerrain();

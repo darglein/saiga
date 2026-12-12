@@ -23,7 +23,10 @@
 // - version 3 (S27a, H2 of docs/stages/S27_far_content.plan.md) = v2 with the hierarchical counter order
 //   (hierarchicalCell, seeded per chunk and slot: test_tree 128 x 128 cells (bits 7), test_rock 32 x 32 (bits 5)) and
 //   thinning curves (test_tree kDefaultFarThinning, test_rock keep 0.7 with the default minimum); v1 and v2 are
-//   row-ordered and keep every candidate at every far level.
+//   row-ordered and keep every candidate at every far level;
+// - version 4 (S30, Q9 of docs/stages/S30_placed_pieces.plan.md) = v3 plus one site of test_piece_wall (stamped pieces
+//   and a static part with a collision asset) on the overworld, key 1000, at the first of a few fixed points where it
+//   fits (after the test_shrine grid); placement as v3.
 // The variants (tests only, never in the committed file): PlanChangeV2 moves site 1 by 256 m in v2 (the same space
 // table, other heights), TableChangeV2 lists a second test_valley instance in v2, ReleasedChangeV1 moves site 1 in v1,
 // FarCurveV3 (S27b) thins test_rock of v3 faster (keep 0.6: another far hash, the same content).
@@ -112,6 +115,17 @@ class TestTerrainGenerator final : public Generator
                     if (fits(plan, x, z, 8))
                         addSite(version, plan, uint32_t(2 + gz * cells + gx), "test_shrine", x, z, q, 8);
                 }
+            // S30: the stamped pieces of test_piece_wall (v4 only: v1-v3 keep their plans)
+            if (version >= 4)
+            {
+                static const int64_t points[][2] = {{1300, 1100}, {1700, 1100}, {900, 900}, {2100, 700}};
+                for (const auto& pt : points)
+                    if (fits(plan, pt[0], pt[1], 6))
+                    {
+                        addSite(version, plan, 1000, "test_piece_wall", pt[0], pt[1], 0, 6);
+                        break;
+                    }
+            }
             SpaceInstance valley;
             valley.templateIndex = 1;
             valley.seed          = hashCombine(hashCombine(plan.seed, fnv1a64("listed")), 0);

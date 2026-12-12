@@ -14,7 +14,10 @@
 
 #include "saiga/core/math/ChunkId.h"
 #include "saiga/engine/physics/internal/JoltIncludes.h"
+#include "saiga/engine/pieces/PieceTypes.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <vector>
@@ -54,7 +57,16 @@ struct CellInputs
         uint32_t part = 0;  // the index in the chunk's static list
     };
     std::vector<Static> statics;
-    bool any() const { return !statics.empty() || !slots.empty(); }
+    // S30 (Q12): the chunk's pieces with a collider (the effective set: stamped by counter, then placed by counter)
+    struct Piece
+    {
+        JPH::RefConst<JPH::Shape> shape;
+        Vec3 position = Vec3::Zero();  // relative to the chunk's origin
+        Quat rotation = Quat::Identity();
+        PieceKey key;
+    };
+    std::vector<Piece> pieces;
+    bool any() const { return !statics.empty() || !slots.empty() || !pieces.empty(); }
 };
 
 struct CellBuild
@@ -64,7 +76,19 @@ struct CellBuild
     std::vector<InstanceKey> keys;  // the tier-1 instances in it, sorted
     bool hasReSnap   = false;
     uint32_t members = 0;  // sub-shapes
+    // S30: the pieces in it; a piece's sub-shape has the user data 1 + its index here (others 0)
+    std::vector<PieceKey> pieceKeys;
 };
+
+// The cell of a chunk-relative position in 1/256 m (clamped into the chunk): the one binning rule of the cells' members
+// (tier 1, static parts, pieces) and their rebuilds
+inline uint32_t cellOf(int cellsPerSide, double x256, double z256)
+{
+    const int K  = cellsPerSide;
+    const int cx = std::min(K - 1, std::max(0, int(std::floor(x256 * double(K) / 65536.0))));
+    const int cz = std::min(K - 1, std::max(0, int(std::floor(z256 * double(K) / 65536.0))));
+    return uint32_t(cz * K + cx);
+}
 
 // The cells of a chunk (only: build these cell indices; empty: all). sample(i, k): the space's terrain sample (the
 // re-snapped instances)

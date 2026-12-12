@@ -1,0 +1,93 @@
+/**
+ * Copyright (c) 2021 Darius Rückert
+ * Licensed under the MIT License.
+ * See LICENSE file for more information.
+ */
+
+#include "saiga/engine/pieces/PieceStore.h"
+
+#include <algorithm>
+#include <cstdint>
+
+namespace Saiga
+{
+namespace Engine
+{
+const PlacedPiece* ChunkPieces::findPlaced(uint32_t counter) const
+{
+    auto it = std::lower_bound(placed.begin(), placed.end(), counter,
+                               [](const PlacedPiece& p, uint32_t c) { return p.counter < c; });
+    return it != placed.end() && it->counter == counter ? &*it : nullptr;
+}
+
+PlacedPiece* ChunkPieces::findPlaced(uint32_t counter)
+{
+    return const_cast<PlacedPiece*>(static_cast<const ChunkPieces*>(this)->findPlaced(counter));
+}
+
+bool ChunkPieces::stampedRemoved(uint32_t counter) const
+{
+    return std::binary_search(removedStamped.begin(), removedStamped.end(), counter);
+}
+
+const PieceOverride* ChunkPieces::findOverride(uint32_t counter) const
+{
+    auto it = std::lower_bound(overrides.begin(), overrides.end(), counter,
+                               [](const PieceOverride& p, uint32_t c) { return p.counter < c; });
+    return it != overrides.end() && it->counter == counter ? &*it : nullptr;
+}
+
+const ChunkPieces* PieceStore::find(const ChunkId& chunk) const
+{
+    auto it = map.find(chunk);
+    return it == map.end() ? nullptr : &it->second;
+}
+
+void PieceStore::eraseIfEmpty(const ChunkId& chunk)
+{
+    auto it = map.find(chunk);
+    if (it != map.end() && it->second.empty()) map.erase(it);
+}
+
+void PieceStore::set(const ChunkId& chunk, ChunkPieces pieces)
+{
+    if (pieces.empty())
+        map.erase(chunk);
+    else
+        map[chunk] = std::move(pieces);
+}
+
+std::vector<ChunkId> PieceStore::chunksOf(SpaceId space) const
+{
+    std::vector<ChunkId> out;
+    for (auto it = map.lower_bound(ChunkId{space, INT32_MIN, INT32_MIN}); it != map.end() && it->first.space == space;
+         ++it)
+        out.push_back(it->first);
+    return out;
+}
+
+uint32_t PieceStore::reserved(const ChunkId& chunk) const
+{
+    auto it = reservations.find(chunk);
+    return it == reservations.end() ? 0 : uint32_t(it->second.size());
+}
+
+uint32_t PieceStore::nextCounter(const ChunkId& chunk) const
+{
+    const ChunkPieces* cp = find(chunk);
+    uint32_t next         = cp ? cp->nextCounter : 0;
+    auto it               = reservations.find(chunk);
+    if (it != reservations.end() && !it->second.empty()) next = std::max(next, *it->second.rbegin() + 1);
+    return next;
+}
+
+void PieceStore::release(const ChunkId& chunk, uint32_t counter)
+{
+    auto it = reservations.find(chunk);
+    if (it == reservations.end()) return;
+    it->second.erase(counter);
+    if (it->second.empty()) reservations.erase(it);
+}
+
+}  // namespace Engine
+}  // namespace Saiga

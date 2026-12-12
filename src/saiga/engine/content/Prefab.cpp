@@ -142,11 +142,6 @@ bool parsePrefab(const Json& json, const std::string& file, Prefab& out, std::st
             json, "",
             {"format", "footprint", "terrain_patch", "exclusion", "entities", "static_geometry", "spaces", "pieces"}))
         return done();
-    if (!json["pieces"].is_null())
-    {
-        p.fail("pieces", "placed pieces in prefabs come with S30");
-        return done();
-    }
     int64_t format = 0;
     if (json["format"].is_null())
     {
@@ -371,6 +366,37 @@ bool parsePrefab(const Json& json, const std::string& file, Prefab& out, std::st
             r.statics.push_back(std::move(ps));
         }
     }
+    const Json& pieces = json["pieces"];
+    if (!pieces.is_null())
+    {
+        if (!pieces.is_array())
+        {
+            p.fail("pieces", "expected an array");
+            return done();
+        }
+        for (size_t i = 0; i < pieces.array_items().size(); ++i)
+        {
+            const Json& e         = pieces[i];
+            const std::string key = "pieces[" + std::to_string(i) + "]";
+            if (!p.keys(e, key, {"type", "position", "yaw_deg"})) return done();
+            PrefabPiece pp;
+            if (!e["type"].is_string() || e["type"].string_value().empty())
+            {
+                p.fail(key + ".type", "expected a piece type name");
+                return done();
+            }
+            pp.type = e["type"].string_value();
+            if (!e["position"].is_null() && !p.position(e["position"], key + ".position", pp.x, pp.y, pp.z))
+                return done();
+            if (!insidePoint(pp.x, pp.z, r.footprint))
+            {
+                p.fail(key + ".position", "outside the footprint");
+                return done();
+            }
+            if (!p.yaw(e, "yaw_deg", key + ".yaw_deg", pp.yaw)) return done();
+            r.pieces.push_back(std::move(pp));
+        }
+    }
     r.contentHash = prefabContentHash(r);
     out           = std::move(r);
     return true;
@@ -439,6 +465,13 @@ uint64_t prefabContentHash(const Prefab& p)
     for (const PrefabStatic& s : p.statics) h.addString(s.mesh).addI64(s.x).addI32(s.y).addI64(s.z).addU32(s.yaw);
     h.addU32(uint32_t(p.spaces.size()));
     for (const std::string& s : p.spaces) h.addString(s);
+    // S30 (Q9): only with pieces, so the plan hashes of every prefab without pieces (and the GENR pins of saves and
+    // the committed hash files) stay those of S23a
+    if (!p.pieces.empty())
+    {
+        h.addU32(uint32_t(p.pieces.size()));
+        for (const PrefabPiece& s : p.pieces) h.addString(s.type).addI64(s.x).addI32(s.y).addI64(s.z).addU32(s.yaw);
+    }
     return h.value();
 }
 

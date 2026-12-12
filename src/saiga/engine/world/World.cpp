@@ -32,6 +32,9 @@
 #include "saiga/engine/net/Replication.h"
 #include "saiga/engine/net/Varint.h"
 #include "saiga/engine/physics/CpuCheck.h"
+#include "saiga/engine/pieces/PieceRenderSystem.h"
+#include "saiga/engine/pieces/PieceStore.h"
+#include "saiga/engine/pieces/PieceTypeList.h"
 #include "saiga/engine/save/ChunkStore.h"
 #include "saiga/engine/save/EntityUnloading.h"
 #include "saiga/engine/save/SaveDirectory.h"
@@ -90,7 +93,10 @@ World::World(const WorldSetup& setup)
                  "invalid WorldConfig");
     reg.setJobPool(&pool);
     parallelFlag = setup.parallelSchedule;
-    envSetup     = setup.environment;
+    // S30: the piece store and the (filled after the collision assets) type list exist before anything reads them
+    pieceTypeList = std::make_unique<PieceTypeList>();
+    pieceStore    = std::make_unique<PieceStore>();
+    envSetup      = setup.environment;
     // The spaces (S20) and their content generation (S23a, phase A of the pipeline): the templates are checked first (a
     // template error is a setup error, fatal in every build, D1), then the generators, the space list and every plan
     {
@@ -136,9 +142,12 @@ World::World(const WorldSetup& setup)
         contentRenderSys = std::make_unique<ContentRenderSystem>(*this);
         // S27a: the far nodes after the content sets (both run)
         farContentSys = std::make_unique<FarContentSystem>(*this);
+        // S30: the piece sets (synchronous, also in far-content spaces and spaces without tier-1 content)
+        pieceRenderSys = std::make_unique<PieceRenderSystem>(*this);
         terrainSys->setContentView(
             [this](SpaceId space, const Vec3& camera, bool complete, double deadline)
             {
+                pieceRenderSys->viewUpdate(space, camera);
                 const bool content  = contentRenderSys->viewUpdate(space, camera, complete, deadline);
                 const bool farNodes = farContentSys->viewUpdate(space, camera, complete, deadline);
                 return content && farNodes;
@@ -262,6 +271,9 @@ World::World(const WorldSetup& setup)
         assets->validate(spaceCount());
         collisionAssetList = std::move(assets);
     }
+    // S30 (Q5): the piece types, validated (fatal in every build) before phase B checks the prefabs' piece type names
+    if (setup.pieceTypes) setup.pieceTypes(*pieceTypeList);
+    pieceTypeList->validate(*collisionAssetList, config.physics);
     // Phase B of the content generation (S23a): the prefab entities against the classes, components and meshes
     const std::string contentError = GenerationPipeline::validateEntities(*this, pipeline->plans());
     if (!contentError.empty()) SAIGA_EXIT_ERROR("content generation: " + contentError);
@@ -299,6 +311,8 @@ void World::replaceGeneration(GenerationPlans&& plans)
     // belong to the old plans, the next update requests every chunk again
     contentRenderSys->dropAll();
     farContentSys->dropAll();
+    // S30: the piece sets (the stamped pieces belong to the plans)
+    pieceRenderSys->dropAll();
     residencyPtr->dropAll();
 }
 
@@ -1158,8 +1172,9 @@ void World::setContentRenderSettings(const ContentRenderSettings& settings)
     SAIGA_ASSERT(!inStep(), "World::setContentRenderSettings inside a step");
     const bool changed = settings.centres != contentRenderSys->settings().centres;
     contentRenderSys->setSettings(settings);
-    // S27a: the far nodes follow the View centres
+    // S27a: the far nodes follow the View centres; S30: the piece sets follow the centres
     if (changed) farContentSys->dropAll();
+    if (changed) pieceRenderSys->dropAll();
 }
 
 void World::setFarContentSettings(const FarContentSettings& settings)
@@ -1761,6 +1776,8 @@ void World::abortStep()
     // The extract's staged pairs too (S19b)
     extractor->abort();
     pendingPersistent.clear();
+    // S30 (Q4): the reserved piece counters of the lost commands are handed out again
+    pieceStore->clearReservations();
     for (Entity e : pendingReserved)
         if (reg.reserved(e)) reg.release(e);
     pendingReserved.clear();
@@ -1783,6 +1800,8 @@ void World::flushCommands()
     commands.clear();
     pendingReserved.clear();
     pendingPersistent.clear();
+    // S30 (Q4): every reserved piece counter of the phase is applied or refused now
+    pieceStore->clearReservations();
     flushing = false;
     releaseRetired();
 }
@@ -2048,6 +2067,8 @@ void World::runStep()
                 extractor->run();
                 // S23b: the content render sets around the players (ScenarioWorld's Players centres)
                 contentRenderSys->playersPass();
+                // S30: the piece sets around the players
+                pieceRenderSys->playersPass();
             }
         }
         // Children whose parent was teleported after their last update (phase 8) follow in the next phase 6
@@ -2355,6 +2376,36 @@ uint64_t World::hash() const
         {
             const ChunkEntry* e = store->entry(spaceRecordKey(s));
             h.addU32(s).addU64(e && !e->groups.empty() ? e->groups[0].hash : 0);
+        }
+    }
+    // S30 (Q15): the piece modifications per chunk in (space, chunk) order; nothing without them (worlds without
+    // pieces hash as before)
+    if (!pieceStore->empty())
+    {
+        h.addU32(uint32_t(pieceStore->chunks().size()));
+        for (const auto& [c, p] : pieceStore->chunks())
+        {
+            h.addU32(c.space).addI32(c.x).addI32(c.z).addU32(p.nextCounter);
+            h.addU32(uint32_t(p.placed.size()));
+            for (const PlacedPiece& q : p.placed)
+            {
+                h.addU32(q.counter).addU32(q.type);
+                for (int i = 0; i < 3; ++i) h.addDouble(q.position(i));
+                h.addDouble(q.rotation.w())
+                    .addDouble(q.rotation.x())
+                    .addDouble(q.rotation.y())
+                    .addDouble(q.rotation.z());
+                h.addU64(q.owner).addU8(q.lightOn ? 1 : 0).addU32(uint32_t(q.state.size()));
+                for (uint8_t b : q.state) h.addU8(b);
+            }
+            h.addU32(uint32_t(p.removedStamped.size()));
+            for (uint32_t r : p.removedStamped) h.addU32(r);
+            h.addU32(uint32_t(p.overrides.size()));
+            for (const PieceOverride& o : p.overrides)
+            {
+                h.addU32(o.counter).addU8(o.lightOn ? 1 : 0).addU32(uint32_t(o.state.size()));
+                for (uint8_t b : o.state) h.addU8(b);
+            }
         }
     }
     return h.value();
@@ -2837,6 +2888,8 @@ void World::setRenderSink(RenderSink* sink)
     // S23b: the content sets are built again on the new sink
     contentRenderSys->setSink(sink);
     farContentSys->setSink(sink);
+    // S30: the piece sets and light lists are built again on the new sink
+    pieceRenderSys->setSink(sink);
 }
 
 RenderSink* World::renderSink() const

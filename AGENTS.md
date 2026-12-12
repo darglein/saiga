@@ -236,7 +236,16 @@ src/
                         in the layer CharacterInner, objectLayerOf, the per-space character list, the phase-5 mover
                         characterPhysicsSystem with holds and the write-back), SpaceTemplate::floorPlane;
                         tests/test_engine_character.cpp, _character_scenarios.cpp, tests/character_test_setup.h,
-                        tests/test_engine_host_step_benchmark.cpp; S29b: client proxies (Proxies.cpp,
+                        tests/test_engine_host_step_benchmark.cpp; pieces/ (S30a, §12.5, simplified: placed pieces in one
+                        world): PieceTypes.h (PieceKey, PieceView, PieceTypeInfo, the slots 253 / 254, the caps),
+                        PieceTypeList (WorldSetup::pieceTypes, the state structs), PieceStore (World::pieces: per chunk
+                        the placed pieces, removed stamped pieces, overrides; the step-scoped counter reservations,
+                        PieceStats), Pieces.cpp (the World's writes and reads, onPiecesChanged), PieceQueries.cpp
+                        (piecesInBox, pieceNeighbours: the SAT), PieceRenderSystem (one set and one light list per chunk
+                        near the content centres), PieceCodec (the per-chunk form of PIEC, RPCE and S30b's snapshot);
+                        the pieces in the compound cells (ColliderCells.cpp, PhysicsWorld::piecesChanged, RayHit::piece);
+                        tests/test_engine_pieces.cpp, _piece_scenarios.cpp, _piece_render.cpp, tests/piece_test_setup.h;
+                        S29b: client proxies (Proxies.cpp,
                         physics/internal/Proxies.h: kinematic bodies of the replicated roots around the client's
                         players and characters on the interpolation timeline, InterpolationBuffer::peek,
                         SpaceTemplate::clientPhysicsRadius; the client's collision sets centred on them), PushImpulse
@@ -340,11 +349,16 @@ data/                   Sample assets (textures, models); test goldens in data/t
                         a new BASE / RBAS / CIDX format version or a new engine component (their re-save carries the
                         engine schema table; S28a) with SAIGA_UPDATE_GOLDEN=1
                         ./build/tests/test_engine_retired_versions --gtest_filter='Retirement.Committed*', in a
-                        dedicated commit
+                        dedicated commit; S30a: save_s30.bin (PIEC) and save_dir_s30/ (RPCE, CIDX format 3): the content
+                        test world v4 with placed pieces, a removed stamped piece and an override, rewritten only for a
+                        new PIEC / RPCE / CIDX format version with SAIGA_UPDATE_GOLDEN=1 ./build/tests/test_engine_pieces
+                        --gtest_filter='PieceSave.Committed*', in a dedicated commit; the test prefab
+                        prefabs/test_piece_wall.json (stamped pieces, the test generator v4)
 samples/<module>/       One sample executable per sample_<module>_*.cpp/.cu
 samples/games/          Games on saiga_engine, one executable per samples/games/<name>/ (game_<name>, built with samples,
                         the engine and GLFW): the world game world/ (the world prototype on
-                        EngineApp: game_world, --benchmark, --lamps (S36b: Lamps.*), --scenarios (the lamp policy), MCP of .mcp.json), the tech demos flight/, platformer/, racing/
+                        EngineApp: game_world, --benchmark, --lamps (S36b: Lamps.*), --fort (S30a: Fort.*, a fort of
+                        placed pieces), --scenarios (the lamp policy, fort_is_built), MCP of .mcp.json), the tech demos flight/, platformer/, racing/
                         (on EngineApp: simulation in a World, <Game>World.* and <Game>Render.*; data in data/<game>/;
                         S23c: flight's integer OverworldGenerator in flight/content/ (linted), its prefab
                         data/flight/prefabs/ruin.json and hash file data/flight/content_hashes.json; S27e: v2 with
@@ -458,7 +472,7 @@ cmake --build build --parallel -- -k 0
 
 The configure prints `Module enabled: <Name>` and `Test enabled: <name>` lines — check them to see
 what is actually built. With the CI options on a plain Ubuntu 24.04, that is **Core + Opengl + Vulkan + Engine** and
-113 tests (incl. 10 compile-fail cases of the ECS field rules, `tests/compile_fail/`; a test binary whose tests all skip, e.g. the Vulkan tests without a driver, is reported by ctest as skipped). The Vision module and its tests need `-DSAIGA_WITH_TINY_EIGEN=OFF` (real Eigen); the Ceres-based vision tests (`test_vision_bundle_adjustment*`, `test_vision_pose_*`,
+116 tests (incl. 10 compile-fail cases of the ECS field rules, `tests/compile_fail/`; a test binary whose tests all skip, e.g. the Vulkan tests without a driver, is reported by ctest as skipped). The Vision module and its tests need `-DSAIGA_WITH_TINY_EIGEN=OFF` (real Eigen); the Ceres-based vision tests (`test_vision_bundle_adjustment*`, `test_vision_pose_*`,
 `test_vision_imu_decoupled_solver`) are only built when Ceres is installed.
 
 ## Tests
@@ -535,8 +549,8 @@ ctest -R test_core_ini --output-on-failure             # one test
     (78 tests; measured 6.4-6.6 s alone after the removal of the wall-clock tests (the MCP deadline tests had waited
     ~3 s of real time); S24: the streaming app tests 0.6 s, an app whose complete
     point and arrival generate the residency of a terrain space; measured 8.1-8.3 s alone after S26, 6.9 s before S24; S19d: 8.8 s, +0.2 s for the inspector, camera and freeze tests, the sixth tab's render test at 2 frames per tab), `test_engine_terrain_render` 6 s (goldens at 512 x 512 in
-    the S36 golden mode: cascades at 1024, the horizon map, ACES), `test_engine_content` 6 s (the test generator's
-    pyramids and the committed hashes), `test_vulkan_scene` 5.5 s, `test_vulkan_terrain` 5 s, the S36 lighting
+    the S36 golden mode: cascades at 1024, the horizon map, ACES), `test_engine_content` 6.7 s (the test generator's
+    pyramids and the committed hashes; S30a's v4 entry generates its 79 site chunks: +0.3 s), `test_vulkan_scene` 5.5 s, `test_vulkan_terrain` 5 s, the S36 lighting
     binaries `test_vulkan_shadows` 4 s (39 tests: cascade and horizon maps rendered per test), `test_engine_lighting_tools`
     4.7 s (34 tests: an EngineApp per test, the tab tests drive ImGui; measured 4.6-4.75 s after S36's UI rounds, the
     earlier 3.5 s line was stale), `test_engine_lighting_render` 3 s (goldens),
@@ -564,8 +578,10 @@ ctest -R test_core_ini --output-on-failure             # one test
     host and a client per test), `test_engine_host_step_benchmark` 0.3 s (0.13 s, the quick form), `test_engine_terrain_benchmark` 2 s (1.23 s: S28b's `ColliderPatches` 0.57 s, the
     600-edit schedule with and without colliders); the residency part PartColliders made the streaming binaries slower (measured before /
     after: `test_engine_streaming` 1.34 / 1.67 s, `test_engine_streaming_scenarios` 0.47 / 0.74 s,
-    `test_engine_world_net` 0.99 / 1.08 s, `test_engine_scenarios` 1.19 / 1.37 s; within their budgets), every other
-    binary <= 2 s. These
+    `test_engine_world_net` 0.99 / 1.08 s, `test_engine_scenarios` 1.19 / 1.37 s; within their budgets), S30a's
+    `test_engine_pieces` 1.5 s (measured 0.1 s: flat worlds of 16 chunks, the v4 content world on one shared cache),
+    `test_engine_piece_scenarios` 1.5 s (0.15 s: 3 scenarios in the single-world variants) and
+    `test_engine_piece_render` 1.5 s (0.3 s on lavapipe: the 128 x 96 golden), every other binary <= 2 s. These
     are ceilings: a change that makes a binary slower than its budget makes it
     faster again or explains why. `ctest --parallel 4` on lavapipe: 14 s (before: 60 s, 30 s after the first pass); the
     10 compile-fail cases run one at a time (one build directory) and cost ~0.75 s each with Makefiles (most of it the
@@ -626,7 +642,9 @@ ctest -R test_core_ini --output-on-failure             # one test
   `impostor_kinds`, the test tree as the mesh | billboard | octahedral impostor; `far_forest`, the far test world's
   far nodes as impostors with their shadows; both ACES at a fixed EV100 in golden mode, the impostors baked in process)
   with `./build/tests/test_vulkan_impostors --gtest_filter='ImpostorGolden.*'` and
-  `./build/tests/test_engine_far_render --gtest_filter='FarGolden.*'`.
+  `./build/tests/test_engine_far_render --gtest_filter='FarGolden.*'`. The piece golden (S30a: `pieces_wall`, clay,
+  128 x 96: a wall of blocks and slabs with a removed block through a VulkanRenderSink) with
+  `./build/tests/test_engine_piece_render --gtest_filter='PieceRenderTest.PiecesWallGolden'`.
   If CI fails after a Mesa update, take the actual images of the failed run (the artifact exists only for a run
   whose comparison failed; the actual images are saved like goldens):
   `gh run download <run-id> -n golden-failed-ubuntu -D /tmp/golden`, then
@@ -658,6 +676,9 @@ ctest -R test_core_ini --output-on-failure             # one test
   an unreleased version's `candidate()` (its key holds the far hash and the plan hash, not the candidate code; flight's
   default `~/.cache/saiga/flight/far`). S27e: flight's v2 entry carries a far block too; `flight_content_hashes` checks
   both entries and the far block and rewrites both with the variable above.
+  S30a: stamped pieces (a prefab's `"pieces"`) have their own section `pieces` per chunk, **outside** the chunk total
+  (stored bases pin the total's formula), listed only for chunks with stamped pieces; the engine file's v4 entry (the
+  test generator v4 with the site of `test_piece_wall`) covers it, v1-v3 are unchanged.
 - **Benchmarks** (local, GPU and display; `docs/engine_design.md` §17.7). Baselines are measured in a separate release
   build without asserts (§17.10) and without `-march=native` (§17.7):
   ```shell
@@ -780,7 +801,10 @@ shadows sections and `set_lighting` change them at run time. S36b: local point a
 scene lights; clustered, the most important shadowed ones in the cached shadow atlas): `game_world --lamps N` (default
 400 lamps in front of the start camera; on while the sun is below 4 degrees: `--time-of-day 22` shows them),
 `--benchmark night`; the flight demo's navigation and landing lights below 5 degrees sun elevation
-(`SAIGA_SCREENSHOT=/tmp/flight_night.png ./build/samples/games/game_flight --demo --time-of-day 23`).
+(`SAIGA_SCREENSHOT=/tmp/flight_night.png ./build/samples/games/game_flight --demo --time-of-day 23`). S30a: placed
+pieces (tier 1p): `game_world --fort` places a fort of walls, pillars and torches in front of the start camera
+(`SAIGA_SCREENSHOT=/tmp/fort_noon.png ./build/samples/games/game_world --headless --fort --time-of-day 12`, at night the
+torches: `--time-of-day 22`); not with `--coop` until S30b (piece writes are refused on a networked World).
 
 ## Code Conventions
 

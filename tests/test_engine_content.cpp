@@ -749,8 +749,11 @@ TEST(Prefab, ErrorsNameFileAndKey)
     expectError(replaced(kMinimal, "[[-2, -2, 2, 2]]", "[[-2, -2, 5, 2]]"), "exclusion[0]: outside the footprint");
     expectError(replaced(kMinimal, "\"origin\": [-1, -1]", "\"origin\": [3, 3]"),
                 "terrain_patch: the patch lies outside the footprint");
-    expectError(replaced(kMinimal, "\"format\": 1,", "\"format\": 1, \"pieces\": [],"),
-                "pieces: placed pieces in prefabs come with S30");
+    // S30: stamped pieces (the parse; the types are checked in phase B)
+    expectError(replaced(kMinimal, "\"format\": 1,", "\"format\": 1, \"pieces\": 3,"), "pieces: expected an array");
+    expectError(replaced(kMinimal, "\"format\": 1,",
+                         "\"format\": 1, \"pieces\": [{\"type\": \"a\", \"position\": [9, 0, 0]}],"),
+                "pieces[0].position: outside the footprint");
     expectError(replaced(kMinimal, "\"format\": 1,", "\"format\": 2,"), "format: out of range");
     expectError(replaced(kMinimal, "\"yaw_deg\": 90", "\"yaw_deg\": 22.5"), "entities[0].yaw_deg: expected an integer");
     expectError(
@@ -1412,7 +1415,7 @@ std::string contentHashFile()
 // The content cache of the hash checks of contentTestSetup(3), one per process: the committed file's second entry and
 // UpdateAndMismatch's small file have the same pins and seed (plan v1, placement v2), so their chunks are generated
 // once (each check still compares every value; the first to run generates them). S27a: the setup of the newest test
-// generator (v3) checks every entry (a build generates every older version)
+// generator (S30: v4) checks every entry (a build generates every older version)
 std::shared_ptr<ContentCache> hashCheckCache()
 {
     static const std::shared_ptr<ContentCache> cache = std::make_shared<ContentCache>();
@@ -1441,11 +1444,11 @@ TEST(ContentHash, CommittedHashesReproduce)
     const auto env    = GetEnvIfSet("SAIGA_UPDATE_CONTENT_HASHES");
     const bool update = env && *env == "1";
     const ContentHashReport report =
-        checkContentHashes(ContentTest::contentTestSetup(3), contentHashFile(), update, hashCheckCache());
+        checkContentHashes(ContentTest::contentTestSetup(4), contentHashFile(), update, hashCheckCache());
     std::cout << report.summary() << std::endl;
     EXPECT_TRUE(report.ok) << report.summary();
-    // v1, v2 and S27a's v3 (the hierarchical order)
-    EXPECT_EQ(report.entries, 3);
+    // v1, v2, S27a's v3 (the hierarchical order) and S30's v4 (the stamped pieces of test_piece_wall)
+    EXPECT_EQ(report.entries, 4);
     // The toolkit section is optional for checkContentHashes, the engine's file has it (PR review)
     json11::Json file;
     std::string error;
@@ -1485,8 +1488,8 @@ TEST(ContentHash, PlacementVersionsCoexist)
     std::set<double> placements;
     for (const auto& e : file["setups"].array_items())
         placements.insert(e["generators"]["test_terrain"]["placement_version"].number_value());
-    // S27a: and v3 (the hierarchical order)
-    EXPECT_EQ(placements, (std::set<double>{1, 2, 3}));
+    // S27a: and v3 (the hierarchical order); S30: v4 (the stamped pieces)
+    EXPECT_EQ(placements, (std::set<double>{1, 2, 3, 4}));
 }
 
 TEST(ContentHashFile, ParseU64)
@@ -1513,7 +1516,7 @@ TEST(ContentHashFile, ParseU64)
 // section
 TEST(ContentHashFile, UpdateAndMismatch)
 {
-    const WorldSetup setup = ContentTest::contentTestSetup(3);
+    const WorldSetup setup = ContentTest::contentTestSetup(4);
     TempPrefabs tmp;
     const std::string missing = (tmp.dir / "nope.json").string();
     for (bool update : {false, true})
@@ -1681,8 +1684,10 @@ TEST(PrefabDeathTest, PlanErrorsAreFatal)
     EXPECT_DEATH(with("test_dungeon_rooms", R"({"format": 1, "footprint": [-8, -8, 8, 8],
         "spaces": [{"template": "test_dungeon"}]})"),
                  "no nested instances");
-    EXPECT_DEATH(with("test_shrine", R"({"format": 1, "footprint": [-8, -8, 8, 8], "pieces": []})"),
-                 "pieces: placed pieces in prefabs come with S30");
+    // S30: a stamped piece of a type the setup does not register (phase B)
+    EXPECT_DEATH(
+        with("test_shrine", R"({"format": 1, "footprint": [-8, -8, 8, 8], "pieces": [{"type": "test/nope"}]})"),
+        "piece 0: unknown piece type \"test/nope\"");
     EXPECT_DEATH(with("test_shrine", R"({"format": 1, "footprint": [-8, -8, 8, 8], "entities": [{"class": "TestMarker",
         "position": [0.1, 0, 0]}]})"),
                  "test_shrine.json: entities\\[0\\].position\\[0\\]: not an exact");

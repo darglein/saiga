@@ -18,6 +18,9 @@
 //   statics  u32 count; per part in (site index, part index) order: u32 site key, u32 part index, string mesh, i64 x,
 //            i64 z, i32 y, u32 yaw
 //   total    u32 space, i32 chunk x, i32 chunk z, u32 pinned version, u32 placement version, the five section hashes
+//   pieces   (S30, saiga.content.pieces.v1; not part of total: stored bases pin total's formula, S27d) u32 count; per
+//            stamped piece in (site index, piece index) order: u32 site key, u32 piece index, string type, i64 x,
+//            i64 z, i32 y, u32 yaw
 
 #pragma once
 
@@ -35,6 +38,7 @@ namespace Engine
 struct TierOneInstance;
 struct StampRecord;
 struct StaticPart;
+struct StampedPiece;
 struct GrassMask;
 
 struct ContentHashes
@@ -49,6 +53,7 @@ SAIGA_ENGINE_API uint64_t hashTierOne(const std::vector<TierOneInstance>& instan
 SAIGA_ENGINE_API uint64_t hashGrass(const GrassMask& mask);
 SAIGA_ENGINE_API uint64_t hashStamps(const std::vector<StampRecord>& records);
 SAIGA_ENGINE_API uint64_t hashStatics(const std::vector<StaticPart>& parts);
+SAIGA_ENGINE_API uint64_t hashPieces(const std::vector<StampedPiece>& pieces);
 SAIGA_ENGINE_API uint64_t hashTotal(const ChunkId& chunk, uint16_t pinnedVersion, uint16_t placementVersion,
                                     const ContentHashes& sections);
 

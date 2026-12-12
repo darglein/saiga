@@ -27,6 +27,7 @@ namespace Engine
 {
 class World;
 class Profiler;
+struct PieceView;
 
 // The result of a world API call: ok with a value, or an error message (never an assert: an agent's mistake must not
 // stop the game). A failed batch (apply) also carries the results of the operations that were applied.
@@ -87,6 +88,12 @@ struct ApiResult
  *   get_data:         type, name? -> entry values, or the entry names
  *   reload_data:      reconfigure? (true) -> types, entries, hook_errors (re-reads the data files; with reconfigure
  *                     the world is saved and loaded so every game object runs configure() again)
+ *   place_piece:      space? (0), type (name), position [x, y, z], rotation? [w, x, y, z] | yaw_deg?, owner? -> chunk,
+ *                     slot (253), counter, sequence (S30; host, an open-world space; a refused placement is an error)
+ *   remove_piece:     space?, chunk [x, z], slot (253 placed, 254 stamped), counter -> changed, sequence
+ *   set_piece_state:  space?, chunk, slot, counter, state? {fields}, light? -> changed, sequence, state, light
+ *   list_pieces:      space?, min [x, y, z], max [x, y, z] -> pieces [{chunk, slot, counter, type, position, rotation,
+ *                     owner, stamped, light, state}] (at most 200), count, truncated
  *   apply:            operations: [{op, ...arguments}] or [{op, args: {arguments}}] (needed for edit_terrain, whose
  *                     brush argument is named op too) -> one result per operation, applied in order; it stops at the
  *                     first failing operation (the earlier ones stay applied). Allowed read-only if every
@@ -193,6 +200,12 @@ class SAIGA_ENGINE_API WorldApi
     ApiResult commitSave(const json11::Json& a);
     ApiResult requestArrival(const json11::Json& a);
     ApiResult tombstone(const json11::Json& a);
+    // S30: placed pieces (place_piece, remove_piece, set_piece_state: host edits between steps; list_pieces)
+    ApiResult placePiece(const json11::Json& a);
+    ApiResult removePiece(const json11::Json& a);
+    ApiResult setPieceState(const json11::Json& a);
+    ApiResult listPieces(const json11::Json& a);
+    json11::Json pieceJson(const PieceView& v) const;
     ApiResult spawn(const json11::Json& a);
     ApiResult destroy(const json11::Json& a);
     ApiResult getGlobal(const json11::Json& a);
