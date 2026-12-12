@@ -901,6 +901,12 @@ test_engine_content.cpp, content_test_generator.h}`, `data/tests/engine/content_
    nodes (`FarContentSystem.cpp:516`): a site's walls built of pieces pop in at `fullRadius`. *Recommendation: accept
    for the simplified stage (the deferred far meshes fix it).*
 
+## User decisions (2026-12-12)
+
+All eight recommendations accepted: modifications refused in enclosed spaces (deferred); the additive content hash
+(Q9); the `game_world --fort` demo; the state API by value; two stacked PRs (S30a, S30b) with the S30a window of Q1;
+terrain edits do not move pieces; stamped pieces drawn near only.
+
 ## Design-doc amendments (R-DOC-2, with the implementation)
 
 - §22 row S30: "Placed pieces (simplified)": remove "merged far meshes per region and summary input" and the two
