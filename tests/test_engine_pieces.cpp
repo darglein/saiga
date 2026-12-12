@@ -10,6 +10,7 @@
 // stamped pieces on the content test setup v4 (its shared cache).
 
 #include "saiga/core/util/env.h"
+#include "saiga/core/util/mcp/McpServer.h"
 #include "saiga/core/util/string_to_path.h"
 #include "saiga/engine/content/ContentCache.h"
 #include "saiga/engine/content/GenerationPipeline.h"
@@ -24,6 +25,7 @@
 #include "saiga/engine/terrain/TerrainBrush.h"
 #include "saiga/engine/terrain/TerrainEditStore.h"
 #include "saiga/engine/terrain/TerrainSystem.h"
+#include "saiga/engine/tools/WorldTools.h"
 
 #include "gtest/gtest.h"
 
@@ -36,12 +38,14 @@
 #include <stdexcept>
 #include <thread>
 
+#include "mcp_test_helper.h"
 #include "physics_test_setup.h"
 #include "piece_test_setup.h"
 
 using namespace Saiga;
 using namespace Saiga::Engine;
 using namespace PieceTest;
+using Json = json11::Json;
 
 namespace
 {
@@ -1209,4 +1213,131 @@ TEST(PieceColliders, CollisionHashCoversPieceTypes)
     World b(s);
     EXPECT_NE(collisionHash(a), collisionHash(b));
     EXPECT_EQ(collisionHash(a), collisionHash(World(pieceTestSetup())));
+}
+
+// ---- the world API and the MCP tools (step 10)
+// -------------------------------------------------------------------------
+
+namespace
+{
+Json callTool(McpServer& server, const std::string& name, const Json& args)
+{
+    return server.handleMessage(McpRequest("tools/call", Json::object{{"name", name}, {"arguments", args}}));
+}
+bool toolError(const Json& response)
+{
+    return response["result"]["isError"].bool_value();
+}
+std::string toolText(const Json& response)
+{
+    return response["result"]["content"][0]["text"].string_value();
+}
+Json toolJson(const Json& response)
+{
+    std::string err;
+    return Json::parse(toolText(response), err);
+}
+Json obj(const char* text)
+{
+    std::string err;
+    return Json::parse(text, err);
+}
+}  // namespace
+
+TEST(PieceTools, PlaceRemoveStateList)
+{
+    World w(pieceTestSetup());
+    McpServer server("test");
+    auto api = registerWorldTools(server, w);
+    Poller poller(server);
+    // place_piece by type name with a yaw
+    Json r = callTool(server, "place_piece", obj(R"({"type": "test/block", "position": [10.5, 0, 20.5], "yaw_deg": 90,
+                                                     "owner": 42})"));
+    ASSERT_FALSE(toolError(r)) << toolText(r);
+    Json v = toolJson(r);
+    EXPECT_EQ(v["chunk"], Json(Json::array{0, 0}));
+    EXPECT_EQ(v["slot"].number_value(), 253);
+    EXPECT_EQ(v["counter"].number_value(), 0);
+    EXPECT_EQ(v["sequence"].number_value(), 1);
+    EXPECT_EQ(w.piece(placed(chunkAt(0, 0, 0), 0))->owner, 42u);
+    // An unknown type, an enclosed space, both rotation forms: errors (never a stop)
+    EXPECT_TRUE(toolError(callTool(server, "place_piece", obj(R"({"type": "test/nope", "position": [1, 0, 1]})"))));
+    r = callTool(server, "place_piece", obj(R"({"space": 1, "type": "test/block", "position": [1, 0, 1]})"));
+    EXPECT_TRUE(toolError(r));
+    EXPECT_NE(toolText(r).find("enclosed"), std::string::npos) << toolText(r);
+    EXPECT_TRUE(toolError(
+        callTool(server, "place_piece",
+                 obj(R"({"type": "test/block", "position": [1, 0, 1], "yaw_deg": 3, "rotation": [1, 0, 0, 0]})"))));
+    // set_piece_state: merged fields; a bad field is an error
+    r = callTool(server, "set_piece_state", obj(R"({"chunk": [0, 0], "slot": 253, "counter": 0,
+                                                    "state": {"health": 40}})"));
+    ASSERT_FALSE(toolError(r)) << toolText(r);
+    v = toolJson(r);
+    EXPECT_TRUE(v["changed"].bool_value());
+    EXPECT_EQ(v["state"]["health"].number_value(), 40);
+    EXPECT_EQ(w.pieceState<BlockState>(placed(chunkAt(0, 0, 0), 0)).health, 40);
+    r = callTool(server, "set_piece_state", obj(R"({"chunk": [0, 0], "slot": 253, "counter": 0,
+                                                    "state": {"hp": 1}})"));
+    EXPECT_TRUE(toolError(r));
+    EXPECT_NE(toolText(r).find("hp"), std::string::npos) << toolText(r);
+    // The light of a torch
+    callTool(server, "place_piece", obj(R"({"type": "test/torch", "position": [12, 0, 20]})"));
+    r = callTool(server, "set_piece_state", obj(R"({"chunk": [0, 0], "slot": 253, "counter": 1, "light": false})"));
+    ASSERT_FALSE(toolError(r)) << toolText(r);
+    EXPECT_FALSE(w.piece(placed(chunkAt(0, 0, 0), 1))->lightOn);
+    // list_pieces: with the state; truncated at 200
+    r = callTool(server, "list_pieces", obj(R"({"min": [0, -1, 0], "max": [100, 10, 100]})"));
+    ASSERT_FALSE(toolError(r)) << toolText(r);
+    v = toolJson(r);
+    ASSERT_EQ(v["pieces"].array_items().size(), 2u);
+    EXPECT_EQ(v["pieces"][0]["type"].string_value(), "test/block");
+    EXPECT_EQ(v["pieces"][0]["owner"].string_value(), "42");
+    EXPECT_EQ(v["pieces"][0]["state"]["health"].number_value(), 40);
+    EXPECT_FALSE(v["pieces"][1]["light"].bool_value());
+    EXPECT_FALSE(v["truncated"].bool_value());
+    for (int i = 0; i < 205; ++i) w.placePiece(0, kSlab, Vec3(30 + 0.1 * i, 0, 30), Quat::Identity(), 0);
+    v = toolJson(callTool(server, "list_pieces", obj(R"({"min": [0, -1, 0], "max": [100, 10, 100]})")));
+    EXPECT_EQ(v["pieces"].array_items().size(), 200u);
+    EXPECT_EQ(v["count"].number_value(), 207);
+    EXPECT_TRUE(v["truncated"].bool_value());
+    // remove_piece: idempotent
+    v = toolJson(callTool(server, "remove_piece", obj(R"({"chunk": [0, 0], "slot": 253, "counter": 0})")));
+    EXPECT_TRUE(v["changed"].bool_value());
+    v = toolJson(callTool(server, "remove_piece", obj(R"({"chunk": [0, 0], "slot": 253, "counter": 0})")));
+    EXPECT_FALSE(v["changed"].bool_value());
+    EXPECT_TRUE(toolError(callTool(server, "remove_piece", obj(R"({"chunk": [0, 0], "slot": 254, "counter": 0})"))));
+    // chunk_info and world_status report the pieces
+    v = toolJson(callTool(server, "chunk_info", obj(R"({"chunk": [0, 0]})")));
+    EXPECT_EQ(v["pieces"]["placed"].number_value(), 206);
+    EXPECT_EQ(v["pieces"]["next_counter"].number_value(), 207);
+    v = toolJson(callTool(server, "world_status", Json::object{}));
+    EXPECT_EQ(v["pieces"]["chunks"].number_value(), 1);
+    EXPECT_EQ(v["pieces"]["placed"].number_value(), 206);
+    EXPECT_EQ(v["pieces"]["stats"]["removed"].number_value(), 1);
+}
+
+TEST(PieceTools, ClientAndNetworkedHostAnswerErrors)
+{
+    auto net      = LoopbackTransport::createNetwork(2);
+    WorldSetup hs = pieceTestSetup();
+    hs.transport  = net[0].get();
+    World host(hs);
+    WorldSetup cs = pieceTestSetup();
+    cs.transport  = net[1].get();
+    cs.role       = NetRole::Client;
+    cs.localPeer  = 1;
+    World client(cs);
+    for (World* w : {&host, &client})
+    {
+        McpServer server("test");
+        auto api = registerWorldTools(server, *w);
+        Poller poller(server);
+        const Json r = callTool(server, "place_piece", obj(R"({"type": "test/block", "position": [10, 0, 10]})"));
+        EXPECT_TRUE(toolError(r));
+        EXPECT_NE(toolText(r).find(w == &host ? "S30b" : "on a client"), std::string::npos) << toolText(r);
+        EXPECT_TRUE(
+            toolError(callTool(server, "remove_piece", obj(R"({"chunk": [0, 0], "slot": 253, "counter": 0})"))));
+        // Reads work
+        EXPECT_FALSE(toolError(callTool(server, "list_pieces", obj(R"({"min": [0, 0, 0], "max": [1, 1, 1]})"))));
+    }
 }
