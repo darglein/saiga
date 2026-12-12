@@ -13,22 +13,30 @@
 #include "saiga/core/util/string_to_path.h"
 #include "saiga/engine/content/ContentCache.h"
 #include "saiga/engine/content/GenerationPipeline.h"
+#include "saiga/engine/core/StreamingPool.h"
 #include "saiga/engine/net/LoopbackTransport.h"
+#include "saiga/engine/physics/CollisionAssets.h"
 #include "saiga/engine/pieces/PieceRenderSystem.h"
 #include "saiga/engine/save/MemorySaveFileSystem.h"
 #include "saiga/engine/save/SaveReader.h"
 #include "saiga/engine/save/SchemaTable.h"
+#include "saiga/engine/sync/RecordingRenderSink.h"
 #include "saiga/engine/terrain/TerrainBrush.h"
 #include "saiga/engine/terrain/TerrainEditStore.h"
+#include "saiga/engine/terrain/TerrainSystem.h"
 
 #include "gtest/gtest.h"
 
+#include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <limits>
 #include <stdexcept>
+#include <thread>
 
+#include "physics_test_setup.h"
 #include "piece_test_setup.h"
 
 using namespace Saiga;
@@ -931,4 +939,274 @@ TEST(PieceSave, CommittedSaves)
     EXPECT_EQ(d.pieces().chunks(), expected->pieces().chunks());
     EXPECT_EQ(d.hash(), a.hash());
     d.closeSaveDirectory();
+}
+
+// ---- render sets and light lists (step 8)
+// ------------------------------------------------------------------------------
+
+namespace
+{
+constexpr PieceTypeId kGhost = 10;
+void ghostPieceTypes(PieceTypeList& l)
+{
+    ContentTest::registerContentTestPieceTypes(l);
+    l.add(kGhost, "test/ghost", "test/no_such_mesh", ContentTest::testSlabInfo());
+}
+
+RegionId regionOf(const ChunkId& c)
+{
+    RegionId r;
+    r.space = c.space;
+    r.x     = c.x;
+    r.z     = c.z;
+    return r;
+}
+}  // namespace
+
+TEST(PieceRender, RenderSetsAndLights)
+{
+    WorldSetup s = pieceTestSetup();
+    s.pieceTypes = ghostPieceTypes;
+    World w(s);
+    RecordingRenderSink sink;
+    w.setRenderSink(&sink);
+    ContentRenderSettings settings;
+    settings.centres = ContentCentres::Players;
+    w.setContentRenderSettings(settings);
+    const Entity player = addPlayer(w, Vec3(50, 0, 50));
+    const ChunkId c     = chunkAt(0, 0, 0);
+    const PieceKey a    = w.placePiece(0, kBlock, Vec3(10.5, 0, 20.5), Quat::Identity(), 1);
+    w.placePiece(0, kBlock, Vec3(11.5, 0, 20.5), Quat::Identity(), 1);
+    w.placePiece(0, kGhost, Vec3(13, 0, 20), Quat::Identity(), 1);
+    const PieceKey t = w.placePiece(0, kTorch, Vec3(14, 0, 20), Quat::Identity(), 1);
+    // Nothing before the first players pass
+    EXPECT_EQ(w.pieceRender().liveSets(), 0u);
+    w.step();
+    const PieceRenderSystem::ChunkEntry* e = w.pieceRender().setOf(c);
+    ASSERT_TRUE(e && e->live);
+    const RecordingRenderSink::InstanceSet* set = sink.pieceSetAt(regionOf(c));
+    ASSERT_TRUE(set);
+    ASSERT_EQ(set->instances.size(), 4u);
+    EXPECT_EQ(set->instances[0].key, (253u << 24) | 0u);
+    EXPECT_EQ(set->instances[3].key, (253u << 24) | 3u);
+    EXPECT_EQ(set->instances[0].mesh, w.findMesh("test/block"));
+    EXPECT_FLOAT_EQ(set->instances[0].position[0], 10.5f);
+    // An unknown mesh: drawn at scale 0
+    EXPECT_EQ(set->instances[2].scale, 0.0f);
+    EXPECT_EQ(set->instances[2].mesh, 0u);
+    // One light list with the torch's light, chunk relative (its offset applied)
+    ASSERT_EQ(sink.lightLists().size(), 1u);
+    const RecordingRenderSink::LightList& list = sink.lightLists().begin()->second;
+    EXPECT_EQ(list.chunk, c);
+    ASSERT_EQ(list.lights.size(), 1u);
+    EXPECT_NEAR(list.lights[0].position(0), 14.0f, 1e-5f);
+    EXPECT_NEAR(list.lights[0].position(1), 1.1f, 1e-5f);
+    EXPECT_NEAR(list.lights[0].position(2), 20.0f, 1e-5f);
+    // A removal rebuilds the set at once (between steps)
+    w.removePiece(a);
+    ASSERT_TRUE(sink.pieceSetAt(regionOf(c)));
+    EXPECT_EQ(sink.pieceSetAt(regionOf(c))->instances.size(), 3u);
+    // The light switch rebuilds the list only
+    const uint64_t setsBefore = sink.counters().addInstanceSet;
+    w.setPieceLight(t, false);
+    EXPECT_TRUE(sink.lightLists().empty());
+    EXPECT_EQ(sink.counters().addInstanceSet, setsBefore);
+    w.setPieceLight(t, true);
+    EXPECT_EQ(sink.lightLists().size(), 1u);
+    // A state change touches neither
+    const uint64_t lists = sink.counters().addLights;
+    BlockState bs;
+    bs.health = 1;
+    w.setPieceState(placed(c, 1), bs);
+    EXPECT_EQ(sink.counters().addLights, lists);
+    EXPECT_EQ(sink.counters().addInstanceSet, setsBefore);
+    // Beyond fullRadius + 256 m both go
+    w.get<Transform>(player).teleport(Vec3(3000, 0, 3000), Quat::Identity());
+    w.step();
+    EXPECT_FALSE(sink.pieceSetAt(regionOf(c)));
+    EXPECT_TRUE(sink.lightLists().empty());
+    EXPECT_EQ(w.pieceRender().liveSets(), 0u);
+    w.setRenderSink(nullptr);
+}
+
+TEST(PieceRender, FarContentSpaceGetsPieceSets)
+{
+    // The View centres in a space with far levels: the content sets are the far system's, the piece sets are built
+    WorldSetup s                         = pieceTestSetup();
+    s.config.spaceTemplates[0].farLevels = 2;
+    World w(s);
+    RecordingRenderSink sink;
+    w.setRenderSink(&sink);
+    ContentRenderSettings settings;
+    settings.centres = ContentCentres::View;
+    w.setContentRenderSettings(settings);
+    w.placePiece(0, kBlock, Vec3(10.5, 0, 20.5), Quat::Identity(), 1);
+    w.terrain().updateView(0, Vec3(20, 5, 20));
+    EXPECT_TRUE(sink.pieceSetAt(regionOf(chunkAt(0, 0, 0))));
+    w.setRenderSink(nullptr);
+}
+
+TEST(PieceRender, LoadIntoLiveWorld)
+{
+    // A blob load into a world with live piece sets, light lists and built cells: all replaced, none left over
+    World other(pieceTestSetup());
+    other.placePiece(0, kTorch, Vec3(40, 0, 40), Quat::Identity(), 1);
+    other.placePiece(0, kSlab, Vec3(42, 0, 40), Quat::Identity(), 1);
+    const std::vector<uint8_t> blob = other.save();
+
+    World w(pieceTestSetup());
+    RecordingRenderSink sink;
+    w.setRenderSink(&sink);
+    ContentRenderSettings settings;
+    settings.centres = ContentCentres::Players;
+    w.setContentRenderSettings(settings);
+    addPlayer(w, Vec3(50, 0, 50));
+    w.placePiece(0, kTorch, Vec3(10, 0, 10), Quat::Identity(), 1);
+    w.placePiece(0, kTorch, Vec3(300, 0, 10), Quat::Identity(), 1);
+    w.placePiece(0, kBlock, Vec3(12, 2, 10), Quat::Identity(), 1);
+    PhysicsTest::spawnBox(w, Vec3(12, 5, 10));
+    w.step(2);
+    EXPECT_EQ(sink.lightLists().size(), 2u);
+    EXPECT_GT(w.physics().cellMembers(chunkAt(0, 0, 0)), 0u);
+    ASSERT_TRUE(w.tryLoad(blob).ok());
+    addPlayer(w, Vec3(50, 0, 50));
+    PhysicsTest::spawnBox(w, Vec3(42, 5, 40));
+    w.step(2);
+    // The loaded state only: one torch light, one set in chunk (0, 0) with two pieces, the slab in the cells
+    EXPECT_EQ(sink.lightLists().size(), 1u);
+    EXPECT_EQ(sink.lightListLights(), 1u);
+    size_t pieceSets = 0;
+    for (const auto& [id, set] : sink.instanceSets()) pieceSets += RecordingRenderSink::isPieceSet(set) ? 1 : 0;
+    EXPECT_EQ(pieceSets, 1u);
+    ASSERT_TRUE(sink.pieceSetAt(regionOf(chunkAt(0, 0, 0))));
+    EXPECT_EQ(sink.pieceSetAt(regionOf(chunkAt(0, 0, 0)))->instances.size(), 2u);
+    EXPECT_EQ(w.physics().cellMembers(chunkAt(0, 0, 0)), 1u);
+    RayHit hit;
+    EXPECT_FALSE(w.physics().raycast(0, Vec3(12, 6, 10), Vec3(12, 2.5, 10), hit));
+    w.setRenderSink(nullptr);
+}
+
+// ---- colliders (step 9)
+// ------------------------------------------------------------------------------------------------
+
+namespace
+{
+// Steps until the body sleeps (bounded)
+bool stepUntilAsleep(World& w, Entity e, int maxSteps = 600)
+{
+    for (int i = 0; i < maxSteps; ++i)
+    {
+        w.step();
+        if (!w.physics().bodyActive(e)) return true;
+    }
+    return false;
+}
+}  // namespace
+
+TEST(PieceColliders, Colliders)
+{
+    World w(pieceTestSetup());
+    // A slab at y = 2 (top 2.1): a box falls onto it and rests there
+    const PieceKey slab = w.placePiece(0, kSlab, Vec3(20, 2, 20), Quat::Identity(), 0);
+    const Entity box    = PhysicsTest::spawnBox(w, Vec3(20, 4, 20), Vec3(0.3, 0.3, 0.3));
+    ASSERT_TRUE(stepUntilAsleep(w, box));
+    EXPECT_NEAR(w.read<Transform>(box).position().y(), 2.4, 0.05);
+    // A ray hits a block and names it
+    const PieceKey block = w.placePiece(0, kBlock, Vec3(30.5, 0, 20.5), Quat::Identity(), 0);
+    RayHit hit;
+    ASSERT_TRUE(w.physics().raycast(0, Vec3(30.5, 5, 20.5), Vec3(30.5, -1, 20.5), hit));
+    EXPECT_EQ(hit.kind, HitKind::Cell);
+    EXPECT_TRUE(hit.hasPiece);
+    EXPECT_EQ(hit.piece, block);
+    EXPECT_NEAR(hit.point.y(), 1.0, 1e-3);
+    // A state or light write rebuilds no cell and wakes no body (the placement above woke the chunk's bodies)
+    ASSERT_TRUE(stepUntilAsleep(w, box));
+    const uint64_t rebuilds = w.physics().stats().cellRebuilds;
+    BlockState s;
+    s.health = 3;
+    w.setPieceState(block, s);
+    w.step();
+    EXPECT_EQ(w.physics().stats().cellRebuilds, rebuilds);
+    EXPECT_FALSE(w.physics().bodyActive(box));
+    // A removal rebuilds one cell: the ray passes to the floor, the resting box falls
+    w.removePiece(block);
+    EXPECT_EQ(w.physics().stats().cellRebuilds, rebuilds + 1);
+    ASSERT_TRUE(w.physics().raycast(0, Vec3(30.5, 5, 20.5), Vec3(30.5, -1, 20.5), hit));
+    EXPECT_FALSE(hit.hasPiece);
+    EXPECT_NEAR(hit.point.y(), 0.0, 1e-3);
+    w.removePiece(slab);
+    EXPECT_EQ(w.physics().stats().cellRebuilds, rebuilds + 2);
+    ASSERT_TRUE(stepUntilAsleep(w, box));
+    EXPECT_NEAR(w.read<Transform>(box).position().y(), 0.3, 0.05);
+}
+
+TEST(PieceColliders, OverhangWakesTheNeighbour)
+{
+    World w(pieceTestSetup());
+    // A slab of chunk (0, 0) reaching 0.5 m into chunk (1, 0); a box rests on the overhang
+    w.placePiece(0, kSlab, Vec3(255.9, 2, 20), Quat::Identity(), 0);
+    const Entity box = PhysicsTest::spawnBox(w, Vec3(256.4, 4, 20), Vec3(0.2, 0.2, 0.2));
+    ASSERT_TRUE(stepUntilAsleep(w, box));
+    EXPECT_NEAR(w.read<Transform>(box).position().y(), 2.3, 0.05);
+    w.removePiece(placed(chunkAt(0, 0, 0), 0));
+    EXPECT_TRUE(w.physics().bodyActive(box));
+    ASSERT_TRUE(stepUntilAsleep(w, box));
+    EXPECT_NEAR(w.read<Transform>(box).position().y(), 0.2, 0.05);
+}
+
+TEST(PieceColliders, NoColliderWithoutTerrainCollidersInStreaming)
+{
+    // A streaming world with terrainColliders off builds no chunk colliders: its pieces do not collide (documented)
+    WorldSetup s                      = pieceTestSetup();
+    s.config.streaming                = true;
+    s.config.physics.terrainColliders = false;
+    World w(s);
+    w.placePiece(0, kSlab, Vec3(20, 2, 20), Quat::Identity(), 0);
+    addPlayer(w, Vec3(20, 0, 20));
+    w.step(2);
+    RayHit hit;
+    const bool any = w.physics().raycast(0, Vec3(20, 5, 20), Vec3(20, -1, 20), hit);
+    EXPECT_TRUE(!any || !hit.hasPiece);
+    EXPECT_EQ(w.physics().cellMembers(chunkAt(0, 0, 0)), 0u);
+}
+
+TEST(PieceColliders, PlacedWhileTheBuildIsPending)
+{
+    // A streaming world: the chunk's collider build is held on the pool (every worker blocked); a placement meanwhile
+    // is in the cells after the build applies
+    WorldSetup s       = pieceTestSetup();
+    s.config.streaming = true;
+    World w(s);
+    StreamingPool& pool = w.terrain().streamingPool();
+    std::atomic<bool> release{false};
+    for (int i = 0; i < pool.workers(); ++i)
+        pool.submit(
+            [&release](const std::atomic<bool>&)
+            {
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+                while (!release.load() && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+            },
+            std::numeric_limits<int>::min(), [](bool) {});
+    addPlayer(w, Vec3(20, 0, 20));
+    w.step();
+    EXPECT_FALSE(w.chunkReady(0, 20, 20));
+    w.placePiece(0, kSlab, Vec3(20, 2, 20), Quat::Identity(), 0);
+    release = true;
+    ASSERT_TRUE(w.completeResidency(30));
+    w.step();
+    EXPECT_EQ(w.physics().cellMembers(chunkAt(0, 0, 0)), 1u);
+    RayHit hit;
+    ASSERT_TRUE(w.physics().raycast(0, Vec3(20, 5, 20), Vec3(20, -1, 20), hit));
+    EXPECT_TRUE(hit.hasPiece) << int(hit.kind) << " " << hit.point.y();
+    EXPECT_NEAR(hit.point.y(), 2.1, 1e-3);
+}
+
+TEST(PieceColliders, CollisionHashCoversPieceTypes)
+{
+    World a(pieceTestSetup());
+    WorldSetup s = pieceTestSetup();
+    s.pieceTypes = ghostPieceTypes;
+    World b(s);
+    EXPECT_NE(collisionHash(a), collisionHash(b));
+    EXPECT_EQ(collisionHash(a), collisionHash(World(pieceTestSetup())));
 }

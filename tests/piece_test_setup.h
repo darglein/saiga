@@ -38,12 +38,13 @@ constexpr PieceTypeId kTorch = PieceTypeId(TestPieceType::Torch);
 inline std::vector<SpaceTemplate> pieceTestTemplates()
 {
     SpaceTemplate flat;
-    flat.name             = "flat";
-    flat.sizeChunks       = 16;
-    flat.fullRadius       = 300;
-    flat.simulationRadius = 128;
-    SpaceTemplate cellar  = SpaceTemplate::enclosed("cellar", 2);
-    cellar.fullRadius     = 300;
+    flat.name               = "flat";
+    flat.sizeChunks         = 16;
+    flat.fullRadius         = 300;
+    flat.simulationRadius   = 128;
+    SpaceTemplate cellar    = SpaceTemplate::enclosed("cellar", 2);
+    cellar.fullRadius       = 300;
+    cellar.simulationRadius = 128;
     return {flat, cellar};
 }
 
