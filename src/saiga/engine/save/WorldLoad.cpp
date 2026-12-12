@@ -21,6 +21,9 @@
 #include "saiga/engine/core/Log.h"
 #include "saiga/engine/gameplay/Behaviour.h"
 #include "saiga/engine/net/Replication.h"
+#include "saiga/engine/pieces/PieceCodec.h"
+#include "saiga/engine/pieces/PieceRenderSystem.h"
+#include "saiga/engine/pieces/PieceStore.h"
 #include "saiga/engine/save/ChunkStore.h"
 #include "saiga/engine/save/EntityGroup.h"
 #include "saiga/engine/save/EntityUnloading.h"
@@ -79,6 +82,12 @@ class WorldLoader : public StagingCore
     // a retired version, its version and pin equal to the record's and the space's, the codec's bounds and hashes;
     // every record below the build's callableFrom has one; the current versions are not retired
     bool stageStoredBases(const std::vector<uint8_t>& data);
+    // S30 (Q14): PIEC (or the directory's RPCE) against the world and the plans the load commits: open-world spaces
+    // with a TERR sequence > 0 per chunk, the chunks' pieces imported (types by name, the states through the saved
+    // schema, the stamped counters, the positions); S30a: refused on a World with a transport
+    bool stagePieces(const std::vector<uint8_t>& data);
+    // S30: the staged pieces replace the store; every chunk with pieces before or after is Replaced
+    void commitPieces();
     // S23a: other pins replace the plans and drop everything derived from the old ones; the records are replaced
     void commitGeneration();
     // S22: the staged terrain replaces the store; every chunk with deltas before or after goes through
@@ -103,6 +112,7 @@ class WorldLoader : public StagingCore
     std::map<ChunkId, ChunkRecord> stagedRecords;
     std::set<ChunkId> stagedStamped;
     std::map<ChunkId, StoredBase> stagedBases;
+    PieceStore::Map stagedPieces;
 };
 
 namespace
@@ -751,6 +761,7 @@ void WorldLoader::commit()
     // S23a: the generation state before the terrain (the loaded deltas lie on the loaded pins' base)
     commitGeneration();
     commitTerrain();
+    commitPieces();
     // S25: a blob load into a world with a save directory: every chunk with state is written by the next commit
     if (!directory && w.store->trackingDirty())
     {
@@ -760,6 +771,7 @@ void WorldLoader::commit()
         for (const auto& kv : w.chunkRecords->records()) w.store->markDirty(kv.first);
         for (const ChunkId& c : w.chunkRecords->stamped()) w.store->markDirty(c);
         for (const auto& kv : w.storedBaseStore->all()) w.store->markDirty(kv.first);
+        for (const auto& kv : w.pieceStore->chunks()) w.store->markDirty(kv.first);
     }
     w.afterStoreLoad(directory != nullptr);
 }
@@ -1176,6 +1188,62 @@ bool WorldLoader::stageStoredBases(const std::vector<uint8_t>& data)
     return true;
 }
 
+bool WorldLoader::stagePieces(const std::vector<uint8_t>& data)
+{
+    stagedPieces.clear();
+    const GenerationPlans& plans = stagedPlans ? *stagedPlans : w.pipeline->plans();
+    auto stageChunk =
+        [&](const ChunkId& c, const PieceTypeTable& types, const SchemaTable& schema, DecodedChunkPieces&& decoded)
+    {
+        const std::string where =
+            "space " + std::to_string(c.space) + " chunk (" + std::to_string(c.x) + ", " + std::to_string(c.z) + ")";
+        // S30a (Q1): until S30b a client never learns of piece modifications
+        if (w.transport()) return fail("pieces over the network come with S30b");
+        if (c.space >= plans.spaces.size()) return fail("pieces: " + where + ": not a space of this world");
+        const SpaceGeneration& g = *plans.spaces[c.space];
+        if (!g.openWorld) return fail("pieces: " + where + ": not an open-world space");
+        if (c.x < 0 || c.z < 0 || c.x >= g.settings.sizeChunks || c.z >= g.settings.sizeChunks)
+            return fail("pieces: " + where + ": outside the space");
+        // Every piece modification bumped the chunk's sequence (Q3)
+        if (stagedTerrain->sequence(c) == 0) return fail("pieces: " + where + ": no TERR sequence");
+        ChunkPieces out;
+        std::string e;
+        if (!importChunkPieces(w, c, types, schema, current, w.migrationList, computeStampedPieceList(g, c),
+                               std::move(decoded), out, e))
+            return fail("pieces: " + e);
+        if (!out.empty()) stagedPieces[c] = std::move(out);
+        return true;
+    };
+    if (p.pieces)
+    {
+        PieceSection section;
+        std::string e;
+        if (!parsePieceSection(data.data() + p.pieces->begin, p.pieces->end - p.pieces->begin, p.pieces->version,
+                               section, e))
+            return fail(e);
+        for (PieceSection::Chunk& c : section.chunks)
+            if (!stageChunk(c.chunk, section.types, p.schema, std::move(c.pieces))) return false;
+    }
+    if (directory)
+        for (auto& [c, rec] : directory->pieces)
+            if (!stageChunk(c, rec.types, rec.schema ? *rec.schema : p.schema, std::move(rec.pieces))) return false;
+    return true;
+}
+
+void WorldLoader::commitPieces()
+{
+    std::set<ChunkId> changed;
+    for (const auto& kv : w.pieceStore->chunks()) changed.insert(kv.first);
+    for (const auto& kv : stagedPieces) changed.insert(kv.first);
+    w.pieceStore->clear();
+    for (auto& [c, pieces] : stagedPieces) w.pieceStore->set(c, std::move(pieces));
+    stagedPieces.clear();
+    w.pieceStore->clearReservations();
+    // The sets of the replaced state (stamped pieces of other plans included) are built again by the next pass
+    w.pieceRenderSys->dropAll();
+    for (const ChunkId& c : changed) w.onPiecesChanged(c, PieceChange::Replaced, Vec3::Zero());
+}
+
 void WorldLoader::rebuildStreaming()
 {
     if (!w.config.streaming)
@@ -1405,9 +1473,9 @@ LoadResult WorldLoader::run(const std::vector<uint8_t>& data, DirectoryLoad* dir
     if (directory)
     {
         // S25: the world-state form carries no store state (it comes from the records and the index)
-        if (p.terrain || p.chunkRecords || p.storedGroups || p.storedBases)
+        if (p.terrain || p.chunkRecords || p.storedGroups || p.storedBases || p.pieces)
         {
-            result.error = "the world-state blob of a save directory contains TERR, CREC, BASE or EGRP";
+            result.error = "the world-state blob of a save directory contains TERR, CREC, BASE, PIEC or EGRP";
             return result;
         }
         if (directory->records) p.chunkRecords = std::move(directory->records);
@@ -1415,7 +1483,7 @@ LoadResult WorldLoader::run(const std::vector<uint8_t>& data, DirectoryLoad* dir
     current = SchemaTable::fromWorld(w);
     if (!stageComponents(data) || !stageEvents(data) || !mapClasses() || !dropEntities() || !checkHierarchy() ||
         !checkSpaces() || !checkPersistent(p.persistentCounter) || !checkFreedStateEntities() || !checkRenderMeshes() ||
-        !stageTerrain(data) || !stageGeneration() || !stageStoredBases(data) || !stageStore(data))
+        !stageTerrain(data) || !stageGeneration() || !stageStoredBases(data) || !stagePieces(data) || !stageStore(data))
     {
         result.error = error;
         return result;

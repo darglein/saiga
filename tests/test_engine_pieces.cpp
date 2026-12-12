@@ -9,15 +9,22 @@
 // the colliders in the compound cells, the world API and the MCP tools. Small flat worlds (piece_test_setup.h); the
 // stamped pieces on the content test setup v4 (its shared cache).
 
+#include "saiga/core/util/env.h"
+#include "saiga/core/util/string_to_path.h"
 #include "saiga/engine/content/ContentCache.h"
 #include "saiga/engine/content/GenerationPipeline.h"
 #include "saiga/engine/net/LoopbackTransport.h"
 #include "saiga/engine/pieces/PieceRenderSystem.h"
+#include "saiga/engine/save/MemorySaveFileSystem.h"
+#include "saiga/engine/save/SaveReader.h"
 #include "saiga/engine/save/SchemaTable.h"
+#include "saiga/engine/terrain/TerrainBrush.h"
 #include "saiga/engine/terrain/TerrainEditStore.h"
 
 #include "gtest/gtest.h"
 
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <limits>
 #include <stdexcept>
@@ -153,6 +160,14 @@ std::shared_ptr<ContentCache> v4Cache()
 {
     static const std::shared_ptr<ContentCache> cache = std::make_shared<ContentCache>();
     return cache;
+}
+
+// The origin of test_piece_wall's site in the v4 plan
+Vec3 wallSite(const World& w)
+{
+    for (const Site& s : w.generation().space(0).plan->sites)
+        if (s.prefab == "test_piece_wall") return Vec3(double(s.x), 0, double(s.z));
+    return Vec3::Zero();
 }
 
 // The chunk of test_piece_wall's site in the v4 plan (its stamped pieces)
@@ -547,4 +562,373 @@ TEST(Pieces, HashCoversPieces)
     World w(pieceTestSetup());
     w.removePiece(w.placePiece(0, kBlock, Vec3(10, 0, 10), Quat::Identity(), 0));
     EXPECT_NE(w.hash(), World(pieceTestSetup()).hash());
+}
+
+// ---- saves (steps 5-7)
+// --------------------------------------------------------------------------------------------------
+
+namespace
+{
+// BlockState version 2 (health renamed to hp) with its migration
+struct BlockStateV2
+{
+    static constexpr const char* name = "BlockState";
+    static constexpr uint32_t version = 2;
+    int32_t hp                        = 100;
+    uint8_t marks                     = 0;
+    template <class V>
+    void visit(V& v)
+    {
+        v("hp", hp);
+        v("marks", marks);
+    }
+};
+void v2PieceTypes(PieceTypeList& l)
+{
+    l.add<BlockStateV2>(kBlock, "test/block", "test/block", ContentTest::testBlockInfo());
+    l.add(kSlab, "test/slab", "test/slab", ContentTest::testSlabInfo());
+    l.add(kTorch, "test/torch", "test/torch", ContentTest::testTorchInfo());
+}
+void v2Migrations(MigrationList& m)
+{
+    m.add("BlockState", 1, [](FieldMap& f) { f.rename("health", "hp"); });
+}
+WorldSetup v2Setup()
+{
+    WorldSetup s = pieceTestSetup();
+    s.pieceTypes = v2PieceTypes;
+    s.migrations = v2Migrations;
+    return s;
+}
+
+// A state with a bool and an enum (the decode of untrusted state bytes, Q6)
+struct FlagState
+{
+    static constexpr const char* name = "FlagState";
+    static constexpr uint32_t version = 1;
+    enum class Mode : uint8_t
+    {
+        A,
+        B
+    };
+    static constexpr const char* modeNames[] = {"a", "b"};
+    bool lit                                 = false;
+    Mode mode                                = Mode::A;
+    template <class V>
+    void visit(V& v)
+    {
+        v("lit", lit);
+        v("mode", mode, EnumNames{modeNames});
+    }
+};
+constexpr PieceTypeId kFlagged = 9;
+void flaggedPieceTypes(PieceTypeList& l)
+{
+    ContentTest::registerContentTestPieceTypes(l);
+    l.add<FlagState>(kFlagged, "test/flagged", "test/block", ContentTest::testBlockInfo());
+}
+WorldSetup flaggedSetup()
+{
+    WorldSetup s = pieceTestSetup();
+    s.pieceTypes = flaggedPieceTypes;
+    return s;
+}
+
+// A few pieces of every kind in chunk (0, 0) and (1, 0)
+void fillPieces(World& w)
+{
+    const PieceKey a = w.placePiece(0, kBlock, Vec3(10.5, 0, 20.5), Quat::Identity(), 3);
+    w.placePiece(0, kSlab, Vec3(12, 0, 20), yawDeg(30), 3);
+    const PieceKey t = w.placePiece(0, kTorch, Vec3(14, 0, 20), Quat::Identity(), 4);
+    w.placePiece(0, kBlock, Vec3(300.25, 1, 20), yawDeg(90), 5);
+    BlockState s;
+    s.health = 60;
+    s.marks  = 2;
+    w.setPieceState(a, s);
+    w.setPieceLight(t, false);
+}
+
+std::string readText(const std::string& path)
+{
+    std::ifstream in(string_to_path(path), std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+std::vector<uint8_t> readBytes(const std::string& path)
+{
+    const std::string s = readText(path);
+    return std::vector<uint8_t>(s.begin(), s.end());
+}
+
+SaveDirectoryOptions memOptions(std::shared_ptr<SaveFileSystem> fs)
+{
+    SaveDirectoryOptions o;
+    o.fileSystem            = std::move(fs);
+    o.synchronousIo         = true;
+    o.zstdLevel             = 1;
+    o.commitIntervalSeconds = 0;
+    return o;
+}
+}  // namespace
+
+TEST(PieceSave, SaveLoadBlob)
+{
+    World a(pieceTestSetup());
+    fillPieces(a);
+    const std::vector<uint8_t> blob = a.save();
+    World b(pieceTestSetup());
+    const LoadResult r = b.tryLoad(blob);
+    ASSERT_TRUE(r.ok()) << r.error;
+    EXPECT_EQ(b.save(), blob);
+    EXPECT_EQ(b.hash(), a.hash());
+    EXPECT_EQ(b.pieces().chunks(), a.pieces().chunks());
+    EXPECT_EQ(World::diff(a, b), "");
+    // The next key continues
+    EXPECT_EQ(b.placePiece(0, kBlock, Vec3(1, 0, 1), Quat::Identity(), 0),
+              a.placePiece(0, kBlock, Vec3(1, 0, 1), Quat::Identity(), 0));
+    // A difference names the chunk
+    a.setPieceLight(placed(chunkAt(0, 0, 0), 2), true);
+    EXPECT_NE(World::diff(a, b).find("pieces space 0 chunk (0, 0)"), std::string::npos) << World::diff(a, b);
+    // Through a changed schema: BlockState v2 (health renamed to hp) with its migration
+    World c(v2Setup());
+    const LoadResult rc = c.tryLoad(blob);
+    ASSERT_TRUE(rc.ok()) << rc.error;
+    const BlockStateV2 s = c.pieceState<BlockStateV2>(placed(chunkAt(0, 0, 0), 0));
+    EXPECT_EQ(s.hp, 60);
+    EXPECT_EQ(s.marks, 2);
+    // A world without pieces writes no PIEC (its save is unchanged by S30)
+    World plain(pieceTestSetup());
+    ParsedSave parsed;
+    std::string error;
+    ASSERT_TRUE(parseSave(plain.save(), parsed, error)) << error;
+    EXPECT_FALSE(parsed.pieces.has_value());
+    ASSERT_TRUE(parseSave(blob, parsed, error)) << error;
+    EXPECT_TRUE(parsed.pieces.has_value());
+}
+
+TEST(PieceSave, LoadErrors)
+{
+    auto expectError = [](const std::vector<uint8_t>& blob, const std::string& part, WorldSetup setup)
+    {
+        World w(setup);
+        const uint64_t hash = w.hash();
+        const LoadResult r  = w.tryLoad(blob);
+        EXPECT_FALSE(r.ok());
+        EXPECT_NE(r.error.find(part), std::string::npos) << "expected '" << part << "' in: " << r.error;
+        EXPECT_EQ(w.hash(), hash);
+    };
+    // An unknown type name
+    {
+        World a(flaggedSetup());
+        a.placePiece(0, kFlagged, Vec3(10, 0, 10), Quat::Identity(), 0);
+        expectError(a.save(), "space 0 chunk (0, 0): the piece type 'test/flagged' is not registered",
+                    pieceTestSetup());
+    }
+    // A placed piece outside its chunk
+    {
+        World a(pieceTestSetup());
+        a.placePiece(0, kBlock, Vec3(10, 0, 10), Quat::Identity(), 0);
+        a.piecesForUpdate().get(chunkAt(0, 0, 0)).placed[0].position = Vec3(300, 0, 10);
+        expectError(a.save(), "placed piece 0 lies outside its chunk", pieceTestSetup());
+    }
+    // A stamped counter beyond the chunk's list (a flat world has none)
+    {
+        World a(pieceTestSetup());
+        a.placePiece(0, kBlock, Vec3(10, 0, 10), Quat::Identity(), 0);
+        a.piecesForUpdate().get(chunkAt(0, 0, 0)).removedStamped.push_back(5);
+        expectError(a.save(), "the removed stamped piece 5 does not exist", pieceTestSetup());
+    }
+    // A chunk without its TERR sequence
+    {
+        World a(pieceTestSetup());
+        a.piecesForUpdate().get(chunkAt(0, 2, 0)).nextCounter = 1;
+        expectError(a.save(), "space 0 chunk (2, 0): no TERR sequence", pieceTestSetup());
+    }
+    // S30a (Q1): a World with a transport refuses a save with pieces
+    {
+        World a(pieceTestSetup());
+        a.placePiece(0, kBlock, Vec3(10, 0, 10), Quat::Identity(), 0);
+        auto net      = LoopbackTransport::createNetwork(2);
+        WorldSetup hs = pieceTestSetup();
+        hs.transport  = net[0].get();
+        expectError(a.save(), "pieces over the network come with S30b", hs);
+    }
+}
+
+TEST(PieceSave, StateBytesDecoded)
+{
+    // The binary visit form rejects bool bytes other than 0 / 1 and enum values without a name: such state bytes in
+    // PIEC and RPCE are load errors (Q6)
+    for (int variant = 0; variant < 2; ++variant)
+    {
+        World a(flaggedSetup());
+        const PieceKey k            = a.placePiece(0, kFlagged, Vec3(10, 0, 10), Quat::Identity(), 0);
+        std::vector<uint8_t>& state = a.piecesForUpdate().get(k.chunk).placed[0].state;
+        ASSERT_EQ(state.size(), 9u);
+        if (variant == 0)
+            state[0] = 2;  // bool
+        else
+            state[1] = 7;  // enum (int64 little endian)
+        const std::string part = variant == 0 ? "bool byte 2" : "enum value 7";
+        World b(flaggedSetup());
+        const LoadResult r = b.tryLoad(a.save());
+        EXPECT_FALSE(r.ok());
+        EXPECT_NE(r.error.find(part), std::string::npos) << r.error;
+        // RPCE: the same through a directory
+        auto fs = std::make_shared<MemorySaveFileSystem>();
+        ASSERT_TRUE(a.openSaveDirectory("mem", memOptions(fs)).ok);
+        a.closeSaveDirectory();
+        World c(flaggedSetup());
+        const SaveOpenResult o = c.openSaveDirectory("mem", memOptions(fs));
+        EXPECT_FALSE(o.ok);
+        EXPECT_NE(o.error.find(part), std::string::npos) << o.error << " | " << part;
+    }
+}
+
+TEST(PieceSave, SaveDirectoryRoundTrip)
+{
+    auto fs = std::make_shared<MemorySaveFileSystem>();
+    World a(pieceTestSetup());
+    fillPieces(a);
+    const SaveOpenResult r = a.openSaveDirectory("mem", memOptions(fs));
+    ASSERT_TRUE(r.ok) << r.error;
+    EXPECT_TRUE(r.created);
+    // A counter-only chunk: placed and removed (its RPCE keeps the next counter)
+    const PieceKey gone = a.placePiece(0, kBlock, Vec3(600, 0, 600), Quat::Identity(), 0);
+    a.removePiece(gone);
+    a.removePiece(placed(chunkAt(0, 0, 0), 1));
+    ASSERT_GT(a.commit(), 0u);
+    ASSERT_TRUE(a.waitForCommits());
+    a.closeSaveDirectory();
+
+    World b(pieceTestSetup());
+    const SaveOpenResult o = b.openSaveDirectory("mem", memOptions(fs));
+    ASSERT_TRUE(o.ok) << o.error;
+    EXPECT_FALSE(o.created);
+    EXPECT_EQ(b.hash(), a.hash());
+    EXPECT_EQ(b.pieces().chunks(), a.pieces().chunks());
+    EXPECT_EQ(b.placePiece(0, kBlock, Vec3(601, 0, 600), Quat::Identity(), 0), placed(gone.chunk, 1));
+    EXPECT_EQ(b.placePiece(0, kBlock, Vec3(11, 0, 11), Quat::Identity(), 0), placed(chunkAt(0, 0, 0), 3));
+    b.closeSaveDirectory();
+}
+
+TEST(PieceSave, RpceUnderOlderSchema)
+{
+    // An RPCE written with BlockState v1 under the directory's older schema table, opened after the v2 migration
+    auto fs = std::make_shared<MemorySaveFileSystem>();
+    {
+        World a(pieceTestSetup());
+        fillPieces(a);
+        ASSERT_TRUE(a.openSaveDirectory("mem", memOptions(fs)).ok);
+        a.closeSaveDirectory();
+    }
+    World b(v2Setup());
+    const SaveOpenResult o = b.openSaveDirectory("mem", memOptions(fs));
+    ASSERT_TRUE(o.ok) << o.error << o.load.error;
+    EXPECT_EQ(b.pieceState<BlockStateV2>(placed(chunkAt(0, 0, 0), 0)).hp, 60);
+    // A new commit writes the chunk with the v2 table; it opens again
+    BlockStateV2 s;
+    s.hp = 5;
+    b.setPieceState(placed(chunkAt(0, 0, 0), 0), s);
+    ASSERT_GT(b.commit(), 0u);
+    ASSERT_TRUE(b.waitForCommits());
+    b.closeSaveDirectory();
+    World c(v2Setup());
+    ASSERT_TRUE(c.openSaveDirectory("mem", memOptions(fs)).ok);
+    EXPECT_EQ(c.pieceState<BlockStateV2>(placed(chunkAt(0, 0, 0), 0)).hp, 5);
+    EXPECT_EQ(c.pieceState<BlockStateV2>(placed(chunkAt(1, 0, 0), 0)).hp, 100);
+    c.closeSaveDirectory();
+}
+
+TEST(PieceSave, MixedModificationsInOneChunk)
+{
+    HookReset reset;
+    // The content test setup (v4: a tier-1 instance to tombstone) with the hook systems
+    WorldSetup s = ContentTest::contentTestSetup(4, v4Cache());
+    s.systems    = hookSystems;
+    World w(s);
+    const ChunkId c                               = wallChunk(w);
+    const std::shared_ptr<const ChunkPlacement> p = w.generation().chunkPlacement(c, w.effectivePlacementVersion(c));
+    ASSERT_FALSE(p->instances.empty());
+    const InstanceKey key = p->instances.back().key;
+    const uint32_t before = sequenceOf(w, c);
+    gameplayHook          = [&](World& world)
+    {
+        TerrainBrush b;
+        b.op = TerrainBrush::Add;
+        // At the site (its exclusion area: no tier-1 instance there is tombstoned by the edit)
+        b.center   = wallSite(world);
+        b.radius   = 2;
+        b.strength = 0.5;
+        world.editTerrain(0, b);
+        world.tombstone(c, key);
+        world.placePiece(0, kBlock, chunkOrigin(c) + Vec3(100, 0, 100), Quat::Identity(), 0);
+    };
+    w.step();
+    gameplayHook = nullptr;
+    EXPECT_EQ(sequenceOf(w, c), before + 3);
+    World l(s);
+    ASSERT_TRUE(l.tryLoad(w.save()).ok());
+    EXPECT_EQ(l.hash(), w.hash());
+    EXPECT_EQ(sequenceOf(l, c), before + 3);
+}
+
+TEST(PieceSave, CommittedSaves)
+{
+    // save_s30.bin and save_dir_s30/: the v4 content world with placed pieces, a removed stamped piece, an override;
+    // rewritten only for a new PIEC / RPCE / CIDX format version (SAIGA_UPDATE_GOLDEN=1, a dedicated commit)
+    const std::string root = std::string(SAIGA_PROJECT_SOURCE_DIR) + "/data/tests/engine/";
+    auto build             = []()
+    {
+        auto w          = std::make_unique<World>(ContentTest::contentTestSetup(4, v4Cache()));
+        const ChunkId c = wallChunk(*w);
+        w->placePiece(0, kBlock, chunkOrigin(c) + Vec3(20.5, 0, 30.5), Quat::Identity(), 11);
+        w->placePiece(0, kTorch, chunkOrigin(c) + Vec3(22, 0, 30), yawDeg(45), 11);
+        w->removePiece(stamped(c, 1));
+        BlockState s;
+        s.health = 33;
+        w->setPieceState(stamped(c, 0), s);
+        return w;
+    };
+    const auto update = GetEnvIfSet("SAIGA_UPDATE_GOLDEN");
+    if (update && *update == "1")
+    {
+        std::unique_ptr<World> w        = build();
+        const std::vector<uint8_t> blob = w->save();
+        std::ofstream out(string_to_path(root + "save_s30.bin"), std::ios::binary);
+        out.write(reinterpret_cast<const char*>(blob.data()), std::streamsize(blob.size()));
+        out.close();
+        ASSERT_TRUE(out);
+        std::filesystem::remove_all(string_to_path(root + "save_dir_s30"));
+        SaveDirectoryOptions o = memOptions(nullptr);
+        o.fileSystem           = nullptr;
+        ASSERT_TRUE(w->openSaveDirectory(root + "save_dir_s30", o).ok);
+        w->closeSaveDirectory();
+        std::filesystem::remove(string_to_path(root + "save_dir_s30/lock"));
+        GTEST_SKIP() << "wrote save_s30.bin and save_dir_s30/";
+    }
+    const std::unique_ptr<World> expected = build();
+    const std::vector<uint8_t> blob       = readBytes(root + "save_s30.bin");
+    ASSERT_FALSE(blob.empty());
+    World a(ContentTest::contentTestSetup(4, v4Cache()));
+    const LoadResult r = a.tryLoad(blob);
+    ASSERT_TRUE(r.ok()) << r.error;
+    EXPECT_EQ(a.pieces().chunks(), expected->pieces().chunks());
+    const ChunkId c = wallChunk(a);
+    EXPECT_FALSE(a.piece(stamped(c, 1)));
+    EXPECT_EQ(a.pieceState<BlockState>(stamped(c, 0)).health, 33);
+    auto fs = std::make_shared<MemorySaveFileSystem>();
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(string_to_path(root + "save_dir_s30")))
+    {
+        if (!entry.is_regular_file()) continue;
+        const std::vector<uint8_t> bytes = readBytes(entry.path().generic_u8string());
+        fs->putFile(std::filesystem::relative(entry.path(), string_to_path(root + "save_dir_s30")).generic_u8string(),
+                    bytes);
+    }
+    World d(ContentTest::contentTestSetup(4, v4Cache()));
+    const SaveOpenResult o = d.openSaveDirectory("mem", memOptions(fs));
+    ASSERT_TRUE(o.ok) << o.error;
+    EXPECT_EQ(d.pieces().chunks(), expected->pieces().chunks());
+    EXPECT_EQ(d.hash(), a.hash());
+    d.closeSaveDirectory();
 }

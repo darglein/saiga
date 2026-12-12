@@ -25,9 +25,11 @@
 // A record (ChunkRecordCodec): a 32-byte header (magic SGCR u32, record format u16, kind u8 (0 chunk, 1 space), flags
 // u8, space u16, reserved u16, x, z i32, commit u64, payload length u32), the payload (one zstd frame) and an FNV-1a 64
 // over header and payload. The uncompressed payload is sections in a fixed order (tag u32, format version u32, length
-// u64, bytes): RTER, RREC, RBAS, RGRP (chunk records), RSPC (space records). S27d: RBAS (format 1, a chunk with a
-// stored base) is one zstd frame of the stored base codec; CIDX format 2 adds the summary's storedBase (u8 after the
-// tombstone count; format 1 reads as 0).
+// u64, bytes): RTER, RREC, RBAS, RPCE, RGRP (chunk records), RSPC (space records). S27d: RBAS (format 1, a chunk with
+// a stored base) is one zstd frame of the stored base codec; CIDX format 2 adds the summary's storedBase (u8 after the
+// tombstone count; format 1 reads as 0). S30: RPCE (format 1, a chunk with piece modifications: u32 schema table
+// number as RGRP, the piece type table and the per-chunk form of PieceCodec.h); CIDX format 3 adds the summary's
+// pieces flag (u8 after storedBase; formats 1 and 2 read as 0).
 
 #pragma once
 
@@ -52,17 +54,19 @@ constexpr uint32_t kTagChunkIndex    = saveTag("CIDX");
 constexpr uint32_t kTagRecTerrain    = saveTag("RTER");
 constexpr uint32_t kTagRecRecord     = saveTag("RREC");
 constexpr uint32_t kTagRecStoredBase = saveTag("RBAS");
+constexpr uint32_t kTagRecPieces     = saveTag("RPCE");
 constexpr uint32_t kTagRecGroups     = saveTag("RGRP");
 constexpr uint32_t kTagRecSpace      = saveTag("RSPC");
 constexpr uint32_t kDirHeaderFormat  = 1;
 constexpr uint32_t kWorldFileFormat  = 1;
 constexpr uint32_t kRegionFormat     = 1;
 constexpr uint16_t kRecordFormat     = 1;
-constexpr uint32_t kChunkIndexFormat = 2;
+constexpr uint32_t kChunkIndexFormat = 3;
 // The format version of each record section (an unknown tag or a higher version is an error naming the chunk)
 constexpr uint32_t kRecTerrainVersion = 1;
 constexpr uint32_t kRecRecordVersion  = 1;
 constexpr uint32_t kRecBaseVersion    = 1;
+constexpr uint32_t kRecPiecesVersion  = 1;
 constexpr uint32_t kRecGroupsVersion  = 1;
 constexpr uint32_t kRecSpaceVersion   = 1;
 // The header sizes

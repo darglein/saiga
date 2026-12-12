@@ -11,6 +11,8 @@
 #include "saiga/engine/core/EngineVersion.h"
 #include "saiga/engine/core/Log.h"
 #include "saiga/engine/ecs/VisitBinary.h"
+#include "saiga/engine/pieces/PieceCodec.h"
+#include "saiga/engine/pieces/PieceStore.h"
 #include "saiga/engine/streaming/ChunkResidency.h"
 #include "saiga/engine/terrain/TerrainEditStore.h"
 #include "saiga/engine/terrain/TerrainSystem.h"
@@ -177,6 +179,11 @@ struct SaveDirectory::FrozenChunk
     std::vector<InstanceKey> tombstones;
     // S27d: the chunk's stored base (the shared frame; null: none)
     GroupBytes storedBase;
+    // S30: the chunk's piece modifications in the record form (RPCE)
+    bool hasPieces       = false;
+    uint32_t pieceSchema = 0;
+    PieceTypeTable pieceTypes;
+    DecodedChunkPieces pieces;
     std::vector<FrozenGroup> groups;
     std::optional<RecordLocation> oldRecord;
     bool spaceUnloaded = false;
@@ -351,12 +358,14 @@ bool SaveDirectory::readRecordGroups(const ChunkId& chunk, std::vector<RecordGro
 
 std::shared_ptr<SaveDirectory::Snapshot> SaveDirectory::freeze(uint64_t c, bool)
 {
-    ChunkStore& store               = w.chunkStore();
-    auto snap                       = std::make_shared<Snapshot>();
-    snap->commit                    = c;
-    snap->storeGeneration           = store.generation();
-    snap->zstdLevel                 = options.zstdLevel;
-    snap->blob                      = w.saveWorldState();
+    ChunkStore& store     = w.chunkStore();
+    auto snap             = std::make_shared<Snapshot>();
+    snap->commit          = c;
+    snap->storeGeneration = store.generation();
+    snap->zstdLevel       = options.zstdLevel;
+    snap->blob            = w.saveWorldState();
+    // S30: the RPCE records name the current schema table (interned before the tables are copied)
+    const uint32_t pieceSchema      = w.pieces().empty() ? 0 : store.currentTable(w);
     snap->tables                    = store.tables();
     snap->writeHeader               = !headerWritten || snap->tables.size() > headerTables;
     snap->engineVersion             = engineVersion();
@@ -399,6 +408,18 @@ std::shared_ptr<SaveDirectory::Snapshot> SaveDirectory::freeze(uint64_t c, bool)
                     if (b->version == r->placementVersion) f.storedBase = b->frame;
             }
             f.stamped = records.isStamped(key);
+            // S30: the pieces with their type table (the type names and the stamped lists are read here, on the main
+            // thread)
+            if (const ChunkPieces* p = w.pieces().find(key))
+            {
+                PieceTypeTableBuilder types(w);
+                f.hasPieces                       = true;
+                f.pieceSchema                     = pieceSchema;
+                f.pieces.pieces                   = *p;
+                const std::vector<uint16_t> codes = types.add(key, *p);
+                for (size_t i = 0; i < codes.size(); ++i) f.pieces.pieces.placed[i].type = codes[i];
+                f.pieceTypes = types.table();
+            }
         }
         for (const StoredGroup& g : e.groups)
         {
@@ -666,6 +687,11 @@ void SaveDirectory::writeCommit(const Snapshot& snap, SaveFileSystem& fs, Result
             rc.tombstones            = f.tombstones;
             rc.storedBase            = f.storedBase;
             summary.storedBase       = f.storedBase != nullptr;
+            rc.hasPieces             = f.hasPieces;
+            rc.pieceSchema           = f.pieceSchema;
+            rc.pieceTypes            = f.pieceTypes;
+            rc.pieces                = f.pieces;
+            summary.pieces           = f.hasPieces;
             summary.record           = f.hasRecord;
             summary.stamped          = f.stamped;
             summary.placementVersion = f.placementVersion;
@@ -1054,6 +1080,7 @@ SaveOpenResult SaveDirectory::open()
         for (const auto& kv : w.contentRecords().records()) store.markDirty(kv.first);
         for (const ChunkId& c : w.contentRecords().stamped()) store.markDirty(c);
         for (const auto& kv : w.storedBases().all()) store.markDirty(kv.first);
+        for (const auto& kv : w.pieces().chunks()) store.markDirty(kv.first);
         for (auto& [c, en] : store.entriesForUpdate())
             if (!en.groups.empty()) en.dirty = true;
         for (SpaceId s : store.unloadedSpaces()) store.markDirty(spaceRecordKey(s));
@@ -1261,6 +1288,21 @@ SaveOpenResult SaveDirectory::open()
             else if (rc.storedBase)
                 // CodeRabbit: a record read for its terrain only dropped its stored base without the presence check
                 return fail(where + ": the record has a stored base, its index entry has none");
+            // S30: the piece modifications (imported and checked by the loader)
+            if (ie.summary.pieces)
+            {
+                if (!rc.hasPieces) return fail(where + ": the record has no pieces, its index entry has");
+                if (rc.pieceSchema >= tables.size())
+                    return fail(where + ": the pieces use schema table " + std::to_string(rc.pieceSchema) +
+                                ", the header has " + std::to_string(tables.size()));
+                DirectoryLoad::Pieces pieces;
+                pieces.types       = std::move(rc.pieceTypes);
+                pieces.schema      = tables[rc.pieceSchema];
+                pieces.pieces      = std::move(rc.pieces);
+                dir.pieces[ie.key] = std::move(pieces);
+            }
+            else if (rc.hasPieces)
+                return fail(where + ": the record has pieces, its index entry has none");
             dir.store.indexEntries[ie.key] = std::move(ce);
         }
         if (corrupt)

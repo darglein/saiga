@@ -12,6 +12,7 @@
 #pragma once
 
 #include "saiga/core/math/ChunkId.h"
+#include "saiga/engine/pieces/PieceCodec.h"
 #include "saiga/engine/save/SaveDirectoryFormat.h"
 #include "saiga/engine/save/SchemaTable.h"
 #include "saiga/export.h"
@@ -57,6 +58,12 @@ struct RecordContent
     std::vector<InstanceKey> tombstones;
     // RBAS (S27d; a chunk with a stored base): the zstd frame of the stored base codec (null: none)
     GroupBytes storedBase;
+    // RPCE (S30): the chunk's piece modifications: the schema table number of the state structs, the type table and
+    // the decoded per-chunk form (placed pieces' types are codes into pieceTypes)
+    bool hasPieces       = false;
+    uint32_t pieceSchema = 0;
+    PieceTypeTable pieceTypes;
+    DecodedChunkPieces pieces;
     // RGRP: the groups in stored order (oldest first)
     std::vector<RecordGroup> groups;
     // RSPC (kind 1): the space-state entity as one group (absent: the world has no space-state components)
@@ -92,6 +99,9 @@ struct IndexSummary
     uint32_t tombstones       = 0;
     // S27d (CIDX format 2): the record holds the chunk's stored base (RBAS)
     bool storedBase = false;
+    // S30 (CIDX format 3): the record holds the chunk's piece modifications (RPCE; a flag, not a count: a chunk whose
+    // placed pieces were all removed keeps its next counter)
+    bool pieces = false;
     struct Group
     {
         uint32_t schema = 0;
@@ -99,8 +109,8 @@ struct IndexSummary
     };
     std::vector<Group> groups;
     // The record is needed to load the chunk's state
-    bool needsRecord() const { return deltas || tombstones > 0 || storedBase; }
-    bool empty() const { return sequence == 0 && !record && !stamped && groups.empty(); }
+    bool needsRecord() const { return deltas || tombstones > 0 || storedBase || pieces; }
+    bool empty() const { return sequence == 0 && !record && !stamped && !pieces && groups.empty(); }
 };
 struct IndexEntry
 {

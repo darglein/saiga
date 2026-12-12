@@ -280,6 +280,42 @@ void diffStoredBases(const StoredBaseSection& a, const StoredBaseSection& b, Add
     }
 }
 
+// PIEC (S30): the first chunk whose pieces differ (no per-piece detail), the placed pieces' types compared by name
+template <class Add>
+void diffPieces(const PieceSection& a, const PieceSection& b, Add& add)
+{
+    auto named = [](const PieceSection& s, const PieceSection::Chunk& c)
+    {
+        // The per-chunk form with the type names (the codes index each side's own table)
+        std::vector<uint8_t> bytes;
+        BinaryWriter w(bytes);
+        std::vector<uint16_t> codes;
+        for (const PlacedPiece& q : c.pieces.pieces.placed) codes.push_back(q.type);
+        encodeChunkPieces(c.pieces.pieces, codes, w);
+        for (uint16_t code : codes) w.write(code < s.types.size() ? s.types[code].name : std::string());
+        return bytes;
+    };
+    std::map<ChunkId, std::vector<uint8_t>> ca, cb;
+    for (const auto& c : a.chunks) ca[c.chunk] = named(a, c);
+    for (const auto& c : b.chunks) cb[c.chunk] = named(b, c);
+    std::set<ChunkId> keys;
+    for (const auto& kv : ca) keys.insert(kv.first);
+    for (const auto& kv : cb) keys.insert(kv.first);
+    for (const ChunkId& k : keys)
+    {
+        auto x = ca.find(k), y = cb.find(k);
+        if (x != ca.end() && y != cb.end() && x->second == y->second) continue;
+        SaveDifference d;
+        d.kind = "pieces";
+        d.component =
+            "space " + std::to_string(k.space) + " chunk (" + std::to_string(k.x) + ", " + std::to_string(k.z) + ")";
+        d.a = x == ca.end() ? Json() : Json(double(x->second.size()));
+        d.b = y == cb.end() ? Json() : Json(double(y->second.size()));
+        add(std::move(d));
+        return;
+    }
+}
+
 // EGRP (S25): per chunk with groups the group count and per differing group (by bytes) its position, root class and
 // entity count ("stored_group space 0 chunk (4, 5) group 0: ..."); the unloaded spaces
 template <class Add>
@@ -589,6 +625,26 @@ SaveDiff diffSaves(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b,
             return result;
         }
         diffStoredBases(ba, bb, add);
+    }
+    // PIEC (S30): the first chunk whose pieces differ
+    section(kTagPieces, pa.pieces.has_value(), pb.pieces.has_value());
+    if (pa.pieces || pb.pieces)
+    {
+        PieceSection sa, sb;
+        std::string e;
+        if (pa.pieces && !parsePieceSection(a.data() + pa.pieces->begin, pa.pieces->end - pa.pieces->begin,
+                                            pa.pieces->version, sa, e))
+        {
+            result.error = "a: " + e;
+            return result;
+        }
+        if (pb.pieces && !parsePieceSection(b.data() + pb.pieces->begin, pb.pieces->end - pb.pieces->begin,
+                                            pb.pieces->version, sb, e))
+        {
+            result.error = "b: " + e;
+            return result;
+        }
+        diffPieces(sa, sb, add);
     }
     // EGRP (S25): chunks with groups on one side, group count differences, per differing group its position, root class
     // and entity count; unloaded space differences

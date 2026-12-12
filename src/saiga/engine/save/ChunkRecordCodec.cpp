@@ -138,6 +138,17 @@ bool encodeRecord(const RecordContent& c, int zstdLevel, std::vector<uint8_t>& o
         if (c.storedBase)
             section(payload, kTagRecStoredBase, kRecBaseVersion,
                     [&](BinaryWriter&) { payload.insert(payload.end(), c.storedBase->begin(), c.storedBase->end()); });
+        // S30: the piece modifications
+        if (c.hasPieces)
+            section(payload, kTagRecPieces, kRecPiecesVersion,
+                    [&](BinaryWriter& w)
+                    {
+                        w.write(c.pieceSchema);
+                        writePieceTypeTable(c.pieceTypes, w);
+                        std::vector<uint16_t> codes;
+                        for (const PlacedPiece& q : c.pieces.pieces.placed) codes.push_back(q.type);
+                        encodeChunkPieces(c.pieces.pieces, codes, w);
+                    });
         if (!c.groups.empty())
             section(payload, kTagRecGroups, kRecGroupsVersion,
                     [&](BinaryWriter& w)
@@ -254,10 +265,11 @@ bool decodeRecord(const uint8_t* data, size_t size, RecordContent& out, std::str
         return false;
     }
     BinaryReader r(payload.data(), payload.size());
-    // The fixed order: RTER, RREC, RBAS, RGRP (kind 0) or RSPC (kind 1); each at most once
-    const uint32_t order[]      = {kTagRecTerrain, kTagRecRecord, kTagRecStoredBase, kTagRecGroups, kTagRecSpace};
-    const uint32_t maxVersion[] = {kRecTerrainVersion, kRecRecordVersion, kRecBaseVersion, kRecGroupsVersion,
-                                   kRecSpaceVersion};
+    // The fixed order: RTER, RREC, RBAS, RPCE, RGRP (kind 0) or RSPC (kind 1); each at most once
+    const uint32_t order[]      = {kTagRecTerrain, kTagRecRecord, kTagRecStoredBase,
+                                   kTagRecPieces,  kTagRecGroups, kTagRecSpace};
+    const uint32_t maxVersion[] = {kRecTerrainVersion, kRecRecordVersion, kRecBaseVersion,
+                                   kRecPiecesVersion,  kRecGroupsVersion, kRecSpaceVersion};
     int next                    = 0;
     while (!r.atEnd())
     {
@@ -272,14 +284,14 @@ bool decodeRecord(const uint8_t* data, size_t size, RecordContent& out, std::str
             return false;
         }
         int slot = -1;
-        for (int i = 0; i < 5; ++i)
+        for (int i = 0; i < 6; ++i)
             if (order[i] == tag) slot = i;
         if (slot < 0)
         {
             error = where + ": the unknown section " + tagName(tag);
             return false;
         }
-        const bool kindOk = h.kind == kRecordKindSpace ? slot == 4 : slot < 4;
+        const bool kindOk = h.kind == kRecordKindSpace ? slot == 5 : slot < 5;
         if (!kindOk || slot < next)
         {
             error = where + ": the section " + tagName(tag) + " is out of order, repeated or of the other record kind";
@@ -357,6 +369,18 @@ bool decodeRecord(const uint8_t* data, size_t size, RecordContent& out, std::str
             if (length == 0) return sectionFail("an empty stored base");
             out.storedBase = std::make_shared<const std::vector<uint8_t>>(sbase, sbase + length);
             s.skip(length);
+        }
+        else if (tag == kTagRecPieces)
+        {
+            // S30: the structure (the loader imports the chunk against the world); a pieces chunk has a sequence
+            if (!out.hasTerrain) return sectionFail("pieces without a terrain sequence");
+            out.hasPieces = true;
+            s.read(out.pieceSchema);
+            std::string pe;
+            if (!s.ok() || !readPieceTypeTable(s, out.pieceTypes, pe) || !decodeChunkPieces(s, out.pieces, pe))
+                return sectionFail(pe.empty() ? s.error() : pe);
+            for (const PlacedPiece& q : out.pieces.pieces.placed)
+                if (q.type >= out.pieceTypes.size()) return sectionFail("a type code beyond the type table");
         }
         else if (tag == kTagRecGroups)
         {
@@ -440,6 +464,8 @@ void encodeIndex(const ChunkIndex& index, std::vector<uint8_t>& out)
         w.write(s.tombstones);
         // Format 2 (S27d)
         w.write(uint8_t(s.storedBase ? 1 : 0));
+        // Format 3 (S30)
+        w.write(uint8_t(s.pieces ? 1 : 0));
         w.write(uint32_t(s.groups.size()));
         for (const IndexSummary::Group& g : s.groups)
         {
@@ -538,10 +564,22 @@ bool decodeIndex(const uint8_t* data, size_t size, ChunkIndex& out, std::string&
             }
             e.summary.storedBase = base == 1;
         }
+        // Format 3 (S30): the pieces flag (formats 1 and 2: none)
+        if (format >= 3)
+        {
+            uint8_t pieces = 0;
+            r.read(pieces);
+            if (r.ok() && pieces > 1)
+            {
+                error = "CIDX: entry " + std::to_string(i) + " has an unknown pieces flag";
+                return false;
+            }
+            e.summary.pieces = pieces == 1;
+        }
         r.read(groups);
         // Summaries the writer never produces (the open would skip state they name): deltas without a sequence,
         // tombstones without a record
-        if ((e.summary.deltas && e.summary.sequence == 0) ||
+        if ((e.summary.deltas && e.summary.sequence == 0) || (e.summary.pieces && e.summary.sequence == 0) ||
             ((e.summary.tombstones > 0 || e.summary.storedBase) && !e.summary.record))
         {
             error = "CIDX: entry " + std::to_string(i) + " has an inconsistent summary";
