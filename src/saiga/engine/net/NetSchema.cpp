@@ -126,6 +126,8 @@ NetSchema NetSchema::fromWorld(const World& world)
         if (t.info.light) p.light = toBytes(*t.info.light);
         p.stateName    = t.state.name;
         p.stateVersion = t.state.version;
+        // Another default initializer gives stamped pieces another state on each peer (review S30)
+        p.stateDefault = t.state.defaultBytes;
         if (t.state.hasState())
         {
             p.stateTypes.push_back(t.state.type);
@@ -237,6 +239,8 @@ void NetSchema::encodeSection(NetSchemaSection section, std::vector<uint8_t>& ou
                 out.insert(out.end(), p.light.begin(), p.light.end());
                 putString(out, p.stateName);
                 putU32(out, p.stateVersion);
+                writeVarint(out, p.stateDefault.size());
+                out.insert(out.end(), p.stateDefault.begin(), p.stateDefault.end());
                 writeVarint(out, p.stateTypes.size());
                 for (const SchemaType& t : p.stateTypes)
                 {

@@ -22,6 +22,7 @@
 #include "gtest/gtest.h"
 
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -203,6 +204,28 @@ TEST(PieceNetCodec, MalformedInputs)
     // A count of 0
     std::vector<uint8_t> none{1, 0, 0, 0, 0, 0, 0, 0};
     rejects(none, "entry count");
+    // Review S30: poses and counters through the encoder (non-finite, a huge height, a non-unit rotation, a counter
+    // beyond 2^24, slot 255)
+    auto rejectsEntry = [&](PieceEntry e, const char* part)
+    {
+        std::vector<uint8_t> b;
+        encodePieceModification(1, 0, {e}, b);
+        rejects(b, part);
+    };
+    PieceEntry e = good[0];
+    e.position   = Vec3(1, std::numeric_limits<double>::quiet_NaN(), 1);
+    rejectsEntry(e, "non-finite");
+    e.position = Vec3(1, 1e300, 1);
+    rejectsEntry(e, "kMaxPieceHeight");
+    e          = good[0];
+    e.rotation = Quat(2, 0, 0, 0);
+    rejectsEntry(e, "unit rotation");
+    std::vector<uint8_t> slot = bytes;
+    slot[21]                  = 255;
+    rejects(slot, "slot");
+    std::vector<uint8_t> counter = bytes;
+    counter[25]                  = 1;  // the counter's high byte (u32 after the slot): 2^24
+    rejects(counter, "2^24");
 }
 
 TEST(PieceNetCodec, SnapshotAtTheCapFitsTheBody)
@@ -416,6 +439,98 @@ TEST(PieceNet, QueueBehindPendingSnapshot)
     EXPECT_EQ(s.stats().partsDroppedOld, old + 2);
     expectPiecesEqual(h, c);
     EXPECT_EQ(c.pieces().find(k)->nextCounter, 3u);
+}
+
+// Review S30: queued piece entries above the snapshot's sequence apply after it, in order (the snapshot travels on
+// ChunkData, the live entries on State: an entry at S + 1 can arrive before the snapshot at S); a queued desync
+// re-requests the chunk
+TEST(PieceNet, QueuedEntriesApplyAfterTheSnapshot)
+{
+    NetPeers n(pieceTestSetup());
+    World& h           = *n.host;
+    World& c           = n.client();
+    ClientChunkSync& s = c.replication().chunkSync();
+    ASSERT_TRUE(joined(n));
+    const PieceKey a = h.placePiece(0, kBlock, Vec3(10.5, 0, 10.5), Quat::Identity(), 0);
+    const ChunkId k  = a.chunk;
+    ASSERT_TRUE(n.stepUntil([&] { return c.piece(a).has_value(); }));
+    const uint32_t seq = h.terrainEdits().sequence(k);
+    // A gap makes the chunk Pending; then entries at seq + 1 and seq + 2 (the host makes no write: its snapshot is at
+    // seq) queue behind the snapshot
+    inject(c, 0, {placeEntry(k, seq + 5, 30, kBlock, Vec3(20.5, 0, 10.5))});
+    ASSERT_EQ(s.state(k), ClientChunkSync::State::Pending);
+    PieceEntry update = placeEntry(k, seq + 2, 20, kBlock, Vec3(15.5, 0, 10.5));
+    update.op         = PieceOp::Update;
+    update.lightOn    = false;
+    inject(c, 0, {placeEntry(k, seq + 1, 20, kBlock, Vec3(15.5, 0, 10.5)), update});
+    EXPECT_EQ(s.queuedParts(k), 2u);
+    ASSERT_TRUE(n.stepUntil([&] { return c.chunkSynced(k); }));
+    // Applied after the snapshot, in order (the client now differs from the host: the entries were injected)
+    EXPECT_EQ(c.terrainEdits().sequence(k), seq + 2);
+    const std::optional<PieceView> v = c.piece(keyOf(k, kPlacedPieceSlot, 20));
+    ASSERT_TRUE(v.has_value());
+    EXPECT_FALSE(v->lightOn);
+    EXPECT_EQ(c.pieces().find(k)->nextCounter, 21u);
+    // A queued removal of a piece the snapshot does not have: a desync, re-requested after the snapshot
+    const uint64_t rerequests = c.netStats().chunkRerequests;
+    const uint32_t cseq       = c.terrainEdits().sequence(k);
+    inject(c, 0, {placeEntry(k, cseq + 5, 31, kBlock, Vec3(21.5, 0, 10.5))});
+    ASSERT_EQ(s.state(k), ClientChunkSync::State::Pending);
+    PieceEntry removal = placeEntry(k, seq + 1, 77, kBlock, Vec3(15.5, 0, 10.5));
+    removal.op         = PieceOp::Remove;
+    inject(c, 0, {removal});
+    ASSERT_TRUE(n.stepUntil([&] { return c.netStats().chunkRerequests >= rerequests + 2; }));
+    // The second snapshot is the host's again
+    ASSERT_TRUE(n.stepUntil([&] { return c.chunkSynced(k) && c.terrainEdits().sequence(k) == seq; }));
+    expectPiecesEqual(h, c);
+}
+
+// Review S30: a snapshot without the pieces bit clears the client's modifications of the chunk (the host has none)
+TEST(PieceNet, SnapshotWithoutPiecesClearsModifications)
+{
+    NetPeers n(pieceTestSetup());
+    World& h           = *n.host;
+    World& c           = n.client();
+    ClientChunkSync& s = c.replication().chunkSync();
+    ASSERT_TRUE(joined(n));
+    // A chunk the host never touched (sequence 0, Synced through the index)
+    const ChunkId k = chunkAt(0, 3, 3);
+    ASSERT_EQ(h.terrainEdits().sequence(k), 0u);
+    ASSERT_EQ(s.state(k), ClientChunkSync::State::Synced);
+    // A client-only placement (injected at sequence 1), then a gap: the host's snapshot has no pieces
+    inject(c, 0, {placeEntry(k, 1, 0, kBlock, chunkOrigin(k) + Vec3(10.5, 0, 10.5))});
+    ASSERT_TRUE(c.piece(keyOf(k, kPlacedPieceSlot, 0)).has_value());
+    inject(c, 0, {placeEntry(k, 5, 1, kBlock, chunkOrigin(k) + Vec3(11.5, 0, 10.5))});
+    ASSERT_EQ(s.state(k), ClientChunkSync::State::Pending);
+    ASSERT_TRUE(n.stepUntil([&] { return c.chunkSynced(k); }));
+    EXPECT_FALSE(c.piece(keyOf(k, kPlacedPieceSlot, 0)).has_value());
+    EXPECT_EQ(c.pieces().find(k), nullptr);
+    expectPiecesEqual(h, c);
+}
+
+// Review S30: piece entries are filtered per peer by subscription (a streaming world: each client subscribes its
+// own chunks)
+TEST(PieceNet, EntriesOnlyToSubscribers)
+{
+    WorldSetup setup      = WorldNetTest::worldNetTestSetup(true);
+    setup.pieceTypes      = ContentTest::registerContentTestPieceTypes;
+    setup.collisionAssets = ContentTest::contentTestCollisionAssets;
+    NetPeers n(setup, 2);
+    ASSERT_TRUE(n.stepUntil([&] { return n.allJoined(); }));
+    const ChunkId kc = chunkAt(0, 4, 5), kd = chunkAt(0, 5, 5);
+    n.client(1).replication().chunkSync().hold(kc);
+    n.client(2).replication().chunkSync().hold(kd);
+    ASSERT_TRUE(n.stepUntil([&] { return n.client(1).chunkSynced(kc) && n.client(2).chunkSynced(kd); }));
+    const uint64_t filtered = n.host->replication().subscriptions().stats().entriesFiltered;
+    // One message with an entry of each chunk
+    const PieceKey a = n.host->placePiece(0, kBlock, chunkOrigin(kc) + Vec3(10.5, 40, 10.5), Quat::Identity(), 0);
+    const PieceKey b = n.host->placePiece(0, kBlock, chunkOrigin(kd) + Vec3(10.5, 40, 10.5), Quat::Identity(), 0);
+    n.step(2);
+    EXPECT_EQ(n.host->replication().subscriptions().stats().entriesFiltered - filtered, 2u);
+    EXPECT_TRUE(n.client(1).piece(a).has_value());
+    EXPECT_FALSE(n.client(1).piece(b).has_value());
+    EXPECT_TRUE(n.client(2).piece(b).has_value());
+    EXPECT_FALSE(n.client(2).piece(a).has_value());
 }
 
 TEST(PieceNet, MixedEntriesOfOneChunkInSequenceOrder)

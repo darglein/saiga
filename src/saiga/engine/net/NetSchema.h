@@ -93,6 +93,7 @@ struct SAIGA_ENGINE_API NetSchema
         std::vector<uint8_t> light;
         std::string stateName;
         uint32_t stateVersion = 0;
+        std::vector<uint8_t> stateDefault;   // the default value's binary form (stamped pieces start with it)
         std::vector<SchemaType> stateTypes;  // the struct, then its nested structs
     };
     std::vector<PieceType> pieceTypes;
