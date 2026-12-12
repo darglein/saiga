@@ -230,7 +230,8 @@ TEST(PieceNetCodec, MalformedInputs)
 
 TEST(PieceNetCodec, SnapshotAtTheCapFitsTheBody)
 {
-    // A chunk at kMaxChunkPieces placed pieces with full states: within the 8 MB body limit (Q3), exact round trip
+    // A chunk at kMaxChunkPieces placed pieces and kMaxChunkPieces stamped overrides (the stamped list is capped at
+    // kMaxChunkPieces per chunk, PR review), all with full states: within the 8 MB body limit (Q3), exact round trip
     ChunkSnapshotMessage m;
     m.epoch     = 1;
     m.ticket    = 2;
@@ -248,8 +249,15 @@ TEST(PieceNetCodec, SnapshotAtTheCapFitsTheBody)
         for (size_t k = 0; k < p.state.size(); ++k) p.state[k] = uint8_t((i * 131 + k * 17) & 0xFF);
         m.pieces.placed.push_back(std::move(p));
     }
-    m.pieces.nextCounter    = kMaxChunkPieces + 5;
-    m.pieces.removedStamped = {1, 3};
+    m.pieces.nextCounter = kMaxChunkPieces + 5;
+    for (uint32_t i = 0; i < kMaxChunkPieces; ++i)
+    {
+        PieceOverride o;
+        o.counter = i;
+        o.lightOn = (i & 1) != 0;
+        o.state.assign(kMaxPieceStateBytes, uint8_t(i & 0xFF));
+        m.pieces.overrides.push_back(std::move(o));
+    }
     std::vector<uint8_t> bytes;
     encodeChunkSnapshot(m, bytes);
     EXPECT_LT(bytes.size(), kMaxChunkSnapshotBody);
