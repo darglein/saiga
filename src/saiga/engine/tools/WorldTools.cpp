@@ -327,7 +327,7 @@ std::vector<ToolSpec> toolSpecs()
          "y, z] in metres (it keys the piece to the chunk containing it for its life), rotation [w, x, y, z] or "
          "yaw_deg about +y, owner (a Player characterId, stored, not enforced). An error on a client, for an unknown "
          "type, an enclosed space, a position outside the space and a refused placement (4096 placed pieces in the "
-         "chunk); S30a: also on a world with networking. Returns chunk, slot (253), counter and the sequence.",
+         "chunk). Replicated to the clients. Returns chunk, slot (253), counter and the sequence.",
          S::ObjectSchema(
              {{"space", S::IntegerProperty("Space (default 0)")},
               {"type", S::StringProperty("Piece type name")},
