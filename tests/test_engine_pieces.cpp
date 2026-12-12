@@ -16,6 +16,7 @@
 #include "saiga/engine/content/GenerationPipeline.h"
 #include "saiga/engine/core/StreamingPool.h"
 #include "saiga/engine/net/LoopbackTransport.h"
+#include "saiga/engine/net/Replication.h"
 #include "saiga/engine/physics/CollisionAssets.h"
 #include "saiga/engine/pieces/PieceRenderSystem.h"
 #include "saiga/engine/save/MemorySaveFileSystem.h"
@@ -328,15 +329,15 @@ TEST(PiecesDeathTest, RefusedCalls)
     cs.localPeer  = 1;
     World client(cs);
     EXPECT_DEATH(client.placePiece(0, kBlock, Vec3(10, 0, 10), Quat::Identity(), 0), "on a client");
-    // S30a (Q1): a host with a transport
+    // S30b: a host with a transport writes pieces (the S30a window is lifted); they go into its host state list
     WorldSetup hs = pieceTestSetup();
     hs.transport  = net[0].get();
     World host(hs);
-    EXPECT_DEATH(host.placePiece(0, kBlock, Vec3(10, 0, 10), Quat::Identity(), 0),
-                 "piece writes over the network come with S30b");
     std::string error;
-    EXPECT_FALSE(host.checkPlacePiece(0, kBlock, Vec3(10, 0, 10), Quat::Identity(), &error));
-    EXPECT_NE(error.find("S30b"), std::string::npos) << error;
+    EXPECT_TRUE(host.checkPlacePiece(0, kBlock, Vec3(10, 0, 10), Quat::Identity(), &error)) << error;
+    EXPECT_TRUE(host.placePiece(0, kBlock, Vec3(10, 0, 10), Quat::Identity(), 0).valid());
+    ASSERT_EQ(host.replication().hostStateList().size(), 1u);
+    EXPECT_EQ(host.replication().hostStateList()[0].pieces.size(), 1u);
 }
 
 // Review S30: a finite but huge height passed every check and became inf in the float render data and the collider
@@ -809,14 +810,17 @@ TEST(PieceSave, LoadErrors)
         a.piecesForUpdate().get(chunkAt(0, 2, 0)).nextCounter = 1;
         expectError(a.save(), "space 0 chunk (2, 0): no TERR sequence", pieceTestSetup());
     }
-    // S30a (Q1): a World with a transport refuses a save with pieces
+    // S30b: a World with a transport loads a save with pieces (the S30a window is lifted)
     {
         World a(pieceTestSetup());
         a.placePiece(0, kBlock, Vec3(10, 0, 10), Quat::Identity(), 0);
         auto net      = LoopbackTransport::createNetwork(2);
         WorldSetup hs = pieceTestSetup();
         hs.transport  = net[0].get();
-        expectError(a.save(), "pieces over the network come with S30b", hs);
+        World host(hs);
+        const LoadResult r = host.tryLoad(a.save());
+        EXPECT_TRUE(r.ok()) << r.error;
+        EXPECT_EQ(host.hash(), a.hash());
     }
 }
 
@@ -1413,7 +1417,7 @@ TEST(PieceTools, PlaceRemoveStateList)
     EXPECT_EQ(v["pieces"]["stats"]["removed"].number_value(), 1);
 }
 
-TEST(PieceTools, ClientAndNetworkedHostAnswerErrors)
+TEST(PieceTools, ClientAnswersErrorsNetworkedHostWrites)
 {
     auto net      = LoopbackTransport::createNetwork(2);
     WorldSetup hs = pieceTestSetup();
@@ -1429,11 +1433,16 @@ TEST(PieceTools, ClientAndNetworkedHostAnswerErrors)
         McpServer server("test");
         auto api = registerWorldTools(server, *w);
         Poller poller(server);
-        const Json r = callTool(server, "place_piece", obj(R"({"type": "test/block", "position": [10, 0, 10]})"));
-        EXPECT_TRUE(toolError(r));
-        EXPECT_NE(toolText(r).find(w == &host ? "S30b" : "on a client"), std::string::npos) << toolText(r);
-        EXPECT_TRUE(
-            toolError(callTool(server, "remove_piece", obj(R"({"chunk": [0, 0], "slot": 253, "counter": 0})"))));
+        // S30b: a networked host writes (the S30a window is lifted); a client answers with the client error
+        const bool isHost = w == &host;
+        const Json r      = callTool(server, "place_piece", obj(R"({"type": "test/block", "position": [10, 0, 10]})"));
+        EXPECT_EQ(toolError(r), !isHost) << toolText(r);
+        if (!isHost)
+        {
+            EXPECT_NE(toolText(r).find("on a client"), std::string::npos) << toolText(r);
+        }
+        EXPECT_EQ(toolError(callTool(server, "remove_piece", obj(R"({"chunk": [0, 0], "slot": 253, "counter": 0})"))),
+                  !isHost);
         // Reads work
         EXPECT_FALSE(toolError(callTool(server, "list_pieces", obj(R"({"min": [0, 0, 0], "max": [1, 1, 1]})"))));
     }

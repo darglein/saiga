@@ -5,7 +5,8 @@
  */
 
 // The wire primitives of the S26 messages (docs/engine_design.md §13.2, §13.6): little-endian fixed-width integers,
-// varints of Varint.h and strings as varint length + bytes. WireReader treats its input as untrusted: every error is
+// varints of Varint.h, doubles as their IEEE 754 bits (u64; S30b: exact, as the saves) and strings as varint length +
+// bytes. WireReader treats its input as untrusted: every error is
 // remembered (ok false), never asserted, and nothing is read past the end.
 
 #pragma once
@@ -14,6 +15,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -41,6 +43,12 @@ inline void putU64(std::vector<uint8_t>& out, uint64_t v)
 inline void putI32(std::vector<uint8_t>& out, int32_t v)
 {
     putU32(out, uint32_t(v));
+}
+inline void putF64(std::vector<uint8_t>& out, double v)
+{
+    uint64_t bits = 0;
+    std::memcpy(&bits, &v, sizeof(bits));
+    putU64(out, bits);
 }
 inline void putString(std::vector<uint8_t>& out, const std::string& s)
 {
@@ -71,6 +79,14 @@ struct WireReader
     uint32_t u32() { return uint32_t(le(4)); }
     uint64_t u64() { return le(8); }
     int32_t i32() { return int32_t(u32()); }
+    // The bits of a double (any value, also NaN: the caller checks finiteness)
+    double f64()
+    {
+        const uint64_t bits = u64();
+        double v            = 0;
+        std::memcpy(&v, &bits, sizeof(v));
+        return v;
+    }
     uint64_t varint()
     {
         uint64_t v = 0;

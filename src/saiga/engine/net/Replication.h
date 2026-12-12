@@ -25,6 +25,7 @@
 #include "saiga/engine/net/InterpolationSystem.h"
 #include "saiga/engine/net/NetIds.h"
 #include "saiga/engine/net/NetVisitors.h"
+#include "saiga/engine/net/PieceMessages.h"
 #include "saiga/engine/terrain/TerrainEdit.h"
 #include "saiga/engine/world/Phase.h"
 #include "saiga/export.h"
@@ -74,6 +75,10 @@ class SAIGA_ENGINE_API Replication final : public NetIdResolver
         // as duplicates, messages of another epoch (client)
         uint64_t tombstoneMessagesSent = 0, recordMessagesApplied = 0;
         uint64_t tombstonesApplied = 0, tombstonesDuplicate = 0, recordsDroppedEpoch = 0;
+        // S30b: PieceModification messages sent (host; per peer) and applied, piece entries applied and dropped as
+        // duplicates, messages of another epoch (client)
+        uint64_t pieceMessagesSent = 0, pieceMessagesApplied = 0;
+        uint64_t piecesApplied = 0, piecesDuplicate = 0, piecesDroppedEpoch = 0;
     };
 
     explicit Replication(World& world);
@@ -173,19 +178,21 @@ class SAIGA_ENGINE_API Replication final : public NetIdResolver
     // ---- the host state list (S22, §13.2): ordered host state messages, unencoded, sent by extract to every regular
     // peer after the component changes (also by stepNetworkOnly's extract), the sent ones removed when the step commits
     // (also without peers; entries appended after the send stay for the next extract), kept by an aborted step (the
-    // edits of its finished phases stay applied). S23b appends its tombstones, so the messages that bump one chunk's
-    // sequence reach the client in application order
+    // edits of its finished phases stay applied). S23b appends its tombstones and S30b its piece entries, so the
+    // messages that bump one chunk's sequence reach the client in application order
     struct HostStateEntry
     {
         enum class Kind : uint8_t
         {
             TerrainModification,
-            TombstoneModification  // S23b
+            TombstoneModification,  // S23b
+            PieceModification       // S30b
         };
         Kind kind     = Kind::TerrainModification;
         SpaceId space = 0;
         std::vector<TerrainPart> parts;
         std::vector<TombstoneEntry> tombstones;
+        std::vector<PieceEntry> pieces;
     };
     // Reserve: capacity for one more entry (the edit's reserve step; the append then allocates nothing). Grows
     // geometrically (an exact reserve would reallocate on every edit of a batch)
@@ -201,6 +208,13 @@ class SAIGA_ENGINE_API Replication final : public NetIdResolver
     // Host (S23b): one tombstone, appended to the last entry if that is an unsent TombstoneModification of the space
     // with fewer than 4096 entries, else as a new entry (the list order is application order)
     void appendTombstone(const ChunkId& chunk, uint16_t placementVersion, uint32_t sequence, const InstanceKey& key);
+    // Host (S30b): one piece entry of an applied piece write, appended to the last entry if that is an unsent
+    // PieceModification of the space with fewer than kMaxPieceEntries entries, else as a new entry (the list order is
+    // application order)
+    void appendPiece(SpaceId space, PieceEntry&& entry);
+    // Reserve (S30b): capacity for one more piece entry of a space, so the appendPiece after the store changed
+    // allocates nothing (the outer list, the last entry's pieces or a spare vector for a new entry; PR review)
+    void reservePiece(SpaceId space);
     const std::vector<HostStateEntry>& hostStateList() const { return hostStates; }
     // A committed host load: the entries describe the replaced state (the load's snapshot follows from onHostLoad)
     void clearHostStates()
@@ -267,6 +281,7 @@ class SAIGA_ENGINE_API Replication final : public NetIdResolver
     size_t hostStatesSent = 0;
     // Entry buffers of reserveTombstones (capacity reserved), taken by appendTombstone for new entries
     std::vector<std::vector<TombstoneEntry>> spareTombstones;
+    std::vector<PieceEntry> sparePieces;  // reservePiece's vector of a new PieceModification entry
     // S23b, client Resync: S22's store and the chunk records together, then onTerrainChanged per cleared chunk with
     // deltas and onRecordChanged per cleared record
     void clearReplicatedChunkState();

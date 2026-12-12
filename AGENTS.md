@@ -242,9 +242,12 @@ src/
                         the placed pieces, removed stamped pieces, overrides; the step-scoped counter reservations,
                         PieceStats), Pieces.cpp (the World's writes and reads, onPiecesChanged), PieceQueries.cpp
                         (piecesInBox, pieceNeighbours: the SAT), PieceRenderSystem (one set and one light list per chunk
-                        near the content centres), PieceCodec (the per-chunk form of PIEC, RPCE and S30b's snapshot);
+                        near the content centres), PieceCodec (the per-chunk form of PIEC, RPCE and the snapshot);
                         the pieces in the compound cells (ColliderCells.cpp, PhysicsWorld::piecesChanged, RayHit::piece);
-                        tests/test_engine_pieces.cpp, _piece_scenarios.cpp, _piece_render.cpp, tests/piece_test_setup.h;
+                        S30b: pieces over the network (net/PieceMessages: PieceModification; ChunkSnapshot bit 4, the
+                        client's sync in ClientChunkSync, the network schema's pieces section, protocol 6);
+                        tests/test_engine_pieces.cpp, _piece_scenarios.cpp, _piece_render.cpp, _piece_net.cpp,
+                        tests/piece_test_setup.h;
                         S29b: client proxies (Proxies.cpp,
                         physics/internal/Proxies.h: kinematic bodies of the replicated roots around the client's
                         players and characters on the interpolation timeline, InterpolationBuffer::peek,
@@ -295,7 +298,7 @@ src/
                         snapshots, resends), ClientRegionSync (the far system's interest, the holds of level-0 chunks,
                         the received summaries, the FarDeltaSource of the coarse terrain); tests/test_engine_far_net.cpp;
                         S27d protocol 3: storeBelow in the handshake, ChunkSnapshot bit 3 (stored bases), the far bases
-                        of RegionSnapshot bit 2);
+                        of RegionSnapshot bit 2; S30b protocol 6: PieceModification, ChunkSnapshot bit 4 (pieces));
                         sync/ (S19b, depends on saiga_vulkan): RenderSink, VulkanRenderSink (over RenderScene),
                         RecordingRenderSink (tests, every scenario world), ExtractSystem (render instances from the
                         structural log, pose pairs from Transform or RenderPose, the catch-up between steps,
@@ -353,12 +356,14 @@ data/                   Sample assets (textures, models); test goldens in data/t
                         test world v4 with placed pieces, a removed stamped piece and an override, rewritten only for a
                         new PIEC / RPCE / CIDX format version with SAIGA_UPDATE_GOLDEN=1 ./build/tests/test_engine_pieces
                         --gtest_filter='PieceSave.Committed*', in a dedicated commit; the test prefab
-                        prefabs/test_piece_wall.json (stamped pieces, the test generator v4)
+                        prefabs/test_piece_wall.json (stamped pieces, the test generator v4); S30b: prefabs/
+                        test_piece_cellar.json (its pieces without the terrain patch: the enclosed authored space of
+                        the scenario enclosed_stamped_pieces, not in the committed hash file)
 samples/<module>/       One sample executable per sample_<module>_*.cpp/.cu
 samples/games/          Games on saiga_engine, one executable per samples/games/<name>/ (game_<name>, built with samples,
                         the engine and GLFW): the world game world/ (the world prototype on
                         EngineApp: game_world, --benchmark, --lamps (S36b: Lamps.*), --fort (S30a: Fort.*, a fort of
-                        placed pieces), --scenarios (the lamp policy, fort_is_built), MCP of .mcp.json), the tech demos flight/, platformer/, racing/
+                        placed pieces; S30b: also with --coop), --scenarios (the lamp policy, fort_is_built), MCP of .mcp.json), the tech demos flight/, platformer/, racing/
                         (on EngineApp: simulation in a World, <Game>World.* and <Game>Render.*; data in data/<game>/;
                         S23c: flight's integer OverworldGenerator in flight/content/ (linted), its prefab
                         data/flight/prefabs/ruin.json and hash file data/flight/content_hashes.json; S27e: v2 with
@@ -472,7 +477,7 @@ cmake --build build --parallel -- -k 0
 
 The configure prints `Module enabled: <Name>` and `Test enabled: <name>` lines — check them to see
 what is actually built. With the CI options on a plain Ubuntu 24.04, that is **Core + Opengl + Vulkan + Engine** and
-116 tests (incl. 10 compile-fail cases of the ECS field rules, `tests/compile_fail/`; a test binary whose tests all skip, e.g. the Vulkan tests without a driver, is reported by ctest as skipped). The Vision module and its tests need `-DSAIGA_WITH_TINY_EIGEN=OFF` (real Eigen); the Ceres-based vision tests (`test_vision_bundle_adjustment*`, `test_vision_pose_*`,
+117 tests (incl. 10 compile-fail cases of the ECS field rules, `tests/compile_fail/`; a test binary whose tests all skip, e.g. the Vulkan tests without a driver, is reported by ctest as skipped). The Vision module and its tests need `-DSAIGA_WITH_TINY_EIGEN=OFF` (real Eigen); the Ceres-based vision tests (`test_vision_bundle_adjustment*`, `test_vision_pose_*`,
 `test_vision_imu_decoupled_solver`) are only built when Ceres is installed.
 
 ## Tests
@@ -580,8 +585,10 @@ ctest -R test_core_ini --output-on-failure             # one test
     after: `test_engine_streaming` 1.34 / 1.67 s, `test_engine_streaming_scenarios` 0.47 / 0.74 s,
     `test_engine_world_net` 0.99 / 1.08 s, `test_engine_scenarios` 1.19 / 1.37 s; within their budgets), S30a's
     `test_engine_pieces` 1.5 s (measured 0.1 s: flat worlds of 16 chunks, the v4 content world on one shared cache),
-    `test_engine_piece_scenarios` 1.5 s (0.15 s: 3 scenarios in the single-world variants) and
-    `test_engine_piece_render` 1.5 s (0.3 s on lavapipe: the 128 x 96 golden), every other binary <= 2 s. These
+    `test_engine_piece_scenarios` 1.5 s (S30b: 0.2 s: 4 scenarios in 21 variants, incl. host + client),
+    `test_engine_piece_render` 1.5 s (0.3 s on lavapipe: the 128 x 96 golden) and S30b's `test_engine_piece_net` 1 s
+    (0.08 s: 11 tests, a host and a client per test on the flat piece setup or the v4 content world on one shared
+    cache), every other binary <= 2 s. These
     are ceilings: a change that makes a binary slower than its budget makes it
     faster again or explains why. `ctest --parallel 4` on lavapipe: 14 s (before: 60 s, 30 s after the first pass); the
     10 compile-fail cases run one at a time (one build directory) and cost ~0.75 s each with Makefiles (most of it the
@@ -804,7 +811,9 @@ scene lights; clustered, the most important shadowed ones in the cached shadow a
 (`SAIGA_SCREENSHOT=/tmp/flight_night.png ./build/samples/games/game_flight --demo --time-of-day 23`). S30a: placed
 pieces (tier 1p): `game_world --fort` places a fort of walls, pillars and torches in front of the start camera
 (`SAIGA_SCREENSHOT=/tmp/fort_noon.png ./build/samples/games/game_world --headless --fort --time-of-day 12`, at night the
-torches: `--time-of-day 22`); not with `--coop` until S30b (piece writes are refused on a networked World).
+torches: `--time-of-day 22`); S30b: with `--coop` the fort is placed in the hidden host world and replicates to the
+rendered client (`SAIGA_SCREENSHOT=/tmp/fort_coop.png ./build/samples/games/game_world --headless --coop --fort
+--time-of-day 22`).
 
 ## Code Conventions
 

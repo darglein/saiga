@@ -8,6 +8,7 @@
 
 #include "saiga/engine/core/Hash.h"
 #include "saiga/engine/net/WireFormat.h"
+#include "saiga/engine/pieces/PieceTypeList.h"
 #include "saiga/engine/world/World.h"
 
 #include <algorithm>
@@ -33,6 +34,8 @@ const char* netSchemaSectionName(NetSchemaSection section)
             return "templates";
         case NetSchemaSection::Flags:
             return "flags";
+        case NetSchemaSection::Pieces:
+            return "pieces";
     }
     return "?";
 }
@@ -111,6 +114,27 @@ NetSchema NetSchema::fromWorld(const World& world)
     for (const SpaceTemplate& t : world.worldConfig().spaceTemplates)
         s.templates.push_back(Template{t.name, uint8_t(t.kind), t.baseSpacing, t.sizeChunks, uint16_t(t.generator),
                                        uint8_t(t.farLevels)});
+    for (const PieceTypeList::Entry& t : world.pieceTypes().entries())
+    {
+        PieceType p;
+        p.id          = t.id;
+        p.name        = t.name;
+        p.mesh        = t.mesh;
+        p.collider    = t.info.collider;
+        p.halfExtents = t.info.halfExtents;
+        p.boxOffset   = t.info.boxOffset;
+        if (t.info.light) p.light = toBytes(*t.info.light);
+        p.stateName    = t.state.name;
+        p.stateVersion = t.state.version;
+        // Another default initializer gives stamped pieces another state on each peer (review S30)
+        p.stateDefault = t.state.defaultBytes;
+        if (t.state.hasState())
+        {
+            p.stateTypes.push_back(t.state.type);
+            p.stateTypes.insert(p.stateTypes.end(), t.state.nested.begin(), t.state.nested.end());
+        }
+        s.pieceTypes.push_back(std::move(p));
+    }
     s.worldFlags        = world.streaming() ? 1u : 0u;
     s.maxChunksPerPeer  = uint32_t(world.worldConfig().network.maxChunksPerPeer);
     s.maxRegionsPerPeer = uint32_t(world.worldConfig().network.maxRegionsPerPeer);
@@ -119,11 +143,17 @@ NetSchema NetSchema::fromWorld(const World& world)
 
 namespace
 {
-void putDouble(std::vector<uint8_t>& out, double v)
+void putFields(std::vector<uint8_t>& out, const std::vector<FieldInfo>& fields)
 {
-    uint64_t bits = 0;
-    std::memcpy(&bits, &v, sizeof(bits));
-    putU64(out, bits);
+    writeVarint(out, fields.size());
+    for (const FieldInfo& f : fields)
+    {
+        putString(out, f.name);
+        putString(out, f.type);
+        writeVarint(out, f.enumValues.size());
+        for (const std::string& v : f.enumValues) putString(out, v);
+        putF64(out, f.quantize);
+    }
 }
 }  // namespace
 
@@ -141,15 +171,7 @@ void NetSchema::encodeSection(NetSchemaSection section, std::vector<uint8_t>& ou
                 putU32(out, t.version);
                 putU8(out, t.replicate);
                 putU8(out, t.stateKind);
-                writeVarint(out, t.fields.size());
-                for (const FieldInfo& f : t.fields)
-                {
-                    putString(out, f.name);
-                    putString(out, f.type);
-                    writeVarint(out, f.enumValues.size());
-                    for (const std::string& v : f.enumValues) putString(out, v);
-                    putDouble(out, f.quantize);
-                }
+                putFields(out, t.fields);
             }
             break;
         case NetSchemaSection::Messages:
@@ -202,6 +224,31 @@ void NetSchema::encodeSection(NetSchemaSection section, std::vector<uint8_t>& ou
             putU32(out, worldFlags);
             putU32(out, maxChunksPerPeer);
             putU32(out, maxRegionsPerPeer);
+            break;
+        case NetSchemaSection::Pieces:
+            writeVarint(out, pieceTypes.size());
+            for (const PieceType& p : pieceTypes)
+            {
+                putU16(out, p.id);
+                putString(out, p.name);
+                putString(out, p.mesh);
+                putString(out, p.collider);
+                for (int k = 0; k < 3; ++k) putF64(out, p.halfExtents(k));
+                for (int k = 0; k < 3; ++k) putF64(out, p.boxOffset(k));
+                writeVarint(out, p.light.size());
+                out.insert(out.end(), p.light.begin(), p.light.end());
+                putString(out, p.stateName);
+                putU32(out, p.stateVersion);
+                writeVarint(out, p.stateDefault.size());
+                out.insert(out.end(), p.stateDefault.begin(), p.stateDefault.end());
+                writeVarint(out, p.stateTypes.size());
+                for (const SchemaType& t : p.stateTypes)
+                {
+                    putString(out, t.name);
+                    putU32(out, t.version);
+                    putFields(out, t.fields);
+                }
+            }
             break;
     }
 }

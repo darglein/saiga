@@ -18,16 +18,21 @@
 //                  [deltas: encoded length (varint), the dense N x N deltas in TerrainDeltaCodec]
 //                  S27d: flag bit 3 base present (with the record, its version retired on the host): [base: length
 //                  (varint), the stored base in the codec's uncompressed form (StoredBaseCodec.h)]
+//                  S30b: flag bit 4 pieces present (the chunk has piece modifications): [pieces: length (varint), the
+//                  chunk's pieces in PieceCodec's per-chunk form with the piece type IDs as type codes (the network
+//                  schema's pieces section fixes them)]; a snapshot without bit 4 means the chunk has none
 //
 // Bounds: an interest of 1..4096 entries (none with all), an index of at most 262144 chunks, ascending and unique;
-// snapshot keys at most kMaxChunkTombstones, strictly ascending, slot <= 255, counter < 2^24; N <= 257; the codec's
-// bounds; a decompressed body of at most 8 MB; unknown flag bits and bytes left over are errors. The decoders check
-// what needs no world; the handlers check the rest (ranges, N, versions, slots).
+// snapshot keys at most kMaxChunkTombstones, strictly ascending, slot <= 255, counter < 2^24; N <= 257; the codecs'
+// bounds (PieceCodec: kMaxChunkPieces placed pieces, states <= kMaxPieceStateBytes, finite poses); a decompressed body
+// of at most 8 MB (a chunk at the piece cap takes about 1.4 MB); unknown flag bits and bytes left over are errors. The
+// decoders check what needs no world; the handlers check the rest (ranges, N, versions, slots).
 
 #pragma once
 
 #include "saiga/core/math/ChunkId.h"
 #include "saiga/engine/content/StoredBaseCodec.h"
+#include "saiga/engine/pieces/PieceStore.h"
 #include "saiga/export.h"
 
 #include <cstdint>
@@ -49,6 +54,7 @@ constexpr uint8_t kSnapshotZstd                = 1;
 constexpr uint8_t kSnapshotDeltas              = 2;
 constexpr uint8_t kSnapshotRecord              = 4;
 constexpr uint8_t kSnapshotBase                = 8;
+constexpr uint8_t kSnapshotPieces              = 16;
 constexpr uint8_t kInterestAll                 = 1;
 
 struct ChunkInterestMessage
@@ -87,6 +93,10 @@ struct ChunkSnapshotMessage
     // S27d: the stored base of a retired record version (uncompressed codec form; decoded by the handler)
     bool hasBase = false;
     std::vector<uint8_t> storedBase;
+    // S30b: the chunk's piece modifications (PlacedPiece::type is the type ID; checked against the world by the
+    // handler)
+    bool hasPieces = false;
+    ChunkPieces pieces;
 };
 
 SAIGA_ENGINE_API void encodeChunkInterest(const ChunkInterestMessage& m, std::vector<uint8_t>& out);

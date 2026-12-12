@@ -427,7 +427,7 @@ TEST(JoinMessages, RoundTripsAndBounds)
     more.push_back(0);
     EXPECT_FALSE(decodeJoinRequest(more.data(), more.size(), d, error));
     std::vector<uint8_t> flags = bytes;
-    flags[4 + 8 + 1 + 6 * 8 + 8 + 8] |= 0x80;
+    flags[4 + 8 + 1 + kNetSchemaSections * 8 + 8 + 8] |= 0x80;
     EXPECT_FALSE(decodeJoinRequest(flags.data(), flags.size(), d, error));
     EXPECT_NE(error.find("unknown flags"), std::string::npos) << error;
     uint32_t version = 0;

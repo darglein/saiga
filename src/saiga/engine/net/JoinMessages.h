@@ -48,8 +48,8 @@ namespace Engine
 // the generation info and JoinRequest, ChunkSnapshot bit 3 and RegionSnapshot bit 2: stored and far bases of retired
 // placement versions); 4: S28a (the collision hash in JoinRequest and the generation info, JoinRejectReason::
 // CollisionMismatch); 5: S29b (the clientPush flag of JoinAccept / Resync, PushImpulse, OwnerCommand version 3 with
-// kImpulse)
-constexpr uint32_t kProtocolVersion        = 5;
+// kImpulse); 6: S30b (the pieces of ChunkSnapshot, flag bit 4; the network schema's pieces section)
+constexpr uint32_t kProtocolVersion        = 6;
 constexpr size_t kMaxJoinRequestBytes      = size_t(256) << 10;
 constexpr size_t kMaxJoinRejectTextBytes   = 4096;
 constexpr uint8_t kJoinFlagEnvironment     = 1;

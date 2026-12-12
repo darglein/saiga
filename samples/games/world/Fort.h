@@ -58,7 +58,7 @@ int placeFort(Engine::World& world, SpaceId space, double x, double z, double ya
 // The pieces placeFort places
 int fortPieceCount();
 
-// game_world's fort scenario (--scenarios): fort_is_built (local-only until S30b)
+// game_world's fort scenario (--scenarios): fort_is_built (every variant; S30b: the clients' pieces, sets and lights)
 void fortScenarios(Engine::ScenarioList& list);
 
 }  // namespace Game

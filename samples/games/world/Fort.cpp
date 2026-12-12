@@ -190,7 +190,8 @@ int placeFort(World& w, SpaceId space, double cx, double cz, double yaw,
 void fortScenarios(ScenarioList& list)
 {
     // The fort on the prototype terrain: every piece placed, the torches' light list near a player, one wall block
-    // removed (S30a: local-only until S30b, Q1)
+    // removed; in the host + client variants (S30b) the clients draw the fort with its lights, before and after the
+    // removal
     list.add(
         "fort_is_built",
         [](ScenarioWorld& s)
@@ -223,8 +224,31 @@ void fortScenarios(ScenarioList& list)
                 if (RecordingRenderSink::isPieceSet(set)) after += set.instances.size();
             s.check(s.world().piecesInBox(0, lo, hi).size() == size_t(n) - 1, "one piece fewer");
             s.check(after == size_t(n) - 1, "one instance fewer");
-        },
-        true);
+            // S30b: every client has the fort's pieces (the snapshot, then the live removal), its set and lights
+            for (int peer = 1; peer <= s.clientCount(); ++peer)
+            {
+                auto drawn = [&s, peer]()
+                {
+                    size_t k = 0;
+                    for (const auto& [id, set] : s.renderSink(peer).instanceSets())
+                        if (RecordingRenderSink::isPieceSet(set)) k += set.instances.size();
+                    return k;
+                };
+                const std::string on = " on client " + std::to_string(peer);
+                const bool synced    = s.stepUntil(
+                    [&]()
+                    {
+                        return s.client(peer).piecesInBox(0, lo, hi).size() == size_t(n) - 1 &&
+                               drawn() == size_t(n) - 1;
+                    },
+                    100);
+                s.check(synced, "the fort without the removed block" + on + " (" +
+                                    std::to_string(s.client(peer).piecesInBox(0, lo, hi).size()) + " pieces, " +
+                                    std::to_string(drawn()) + " drawn)");
+                s.check(s.renderSink(peer).lightListLights() == 6,
+                        "six torch lights" + on + " (" + std::to_string(s.renderSink(peer).lightListLights()) + ")");
+            }
+        });
 }
 
 }  // namespace Game

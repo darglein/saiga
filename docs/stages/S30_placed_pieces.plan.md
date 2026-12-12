@@ -1,6 +1,6 @@
 # S30: Placed pieces (simplified)
 
-Status: S30a implemented (Results (S30a)); S30b planned. Written 2026-12-12 on branch `stage-s30`, based on `master` at 36c5a2fd5 (S29b merged;
+Status: S30a and S30b implemented (Results (S30a), Results (S30b)). Written 2026-12-12 on branch `stage-s30`, based on `master` at 36c5a2fd5 (S29b merged;
 Jolt v5.7.0 plus the height-field fixes, double precision).
 
 **Simplified stage (user decision, binding).** S30 implements tier 1p of §12.5 **without merging and without
@@ -1053,4 +1053,71 @@ pins cleared it), and the incomplete-chunk retry wakes the pieces' reach into th
 
 ## Results (S30b)
 
-(filled after the implementation)
+S30b (plan steps 15-19) is implemented on `stage-s30b` (stacked on `stage-s30a`). Same machine and builds as S30a.
+
+**Commits**: the wire, the host and the client with their tests (steps 15-17: `PieceModification`, the host state
+list kind, `ChunkSnapshot` bit 4, protocol 6, `ClientChunkSync`, the pieces schema section, the S30a window lifted,
+`test_engine_piece_net`); the scenarios, `compareChunks` and `game_world --coop --fort` (step 18); docs (step 19).
+
+**Deviations** (the smallest sound change each):
+
+- The store side of a piece write is shared: `PieceStore::insertPlaced` (with the next-counter max rule), `remove` and
+  `update` (the override rule) are used by the host's applies and the client's live entries (the plan named only the
+  apply "as the host does").
+- A placed piece's **update** entry is decoded against the piece's type when it applies (the client may not have the
+  piece at validation time: a `Pending` chunk queues it, or an earlier entry of the same message places it); an
+  invalid state there is rejected input and re-requests the chunk. Placements and stamped updates are decoded in the
+  whole-message validation as planned.
+- `enclosed_stamped_pieces` uses a new test prefab `data/tests/engine/prefabs/test_piece_cellar.json` (the pieces and
+  the static part of `test_piece_wall` without its terrain patch): an authored enclosed space refuses a prefab with a
+  terrain patch (no terrain). It runs the network variants only (filtered in the test binary) and uses a character
+  player (the host builds cells around characters, the client around its own players).
+- The piece scenarios' host + client variants move the player with `World::moveToSpace` on the host (S30a used
+  `ScenarioWorld::edit`, which applies on the owner; a client cannot move a replicated entity). `builds_a_wall` keeps
+  the character the host's (peer 0) explicitly.
+- `game_world` turns on `EngineAppSetup::networkVariants` (it had none): `fort_is_built` runs in every variant, with
+  client checks (pieces, drawn instances, six lights); `lamp_hand_switch_holds` stays local-only. The unused `--coop`
+  flag scan of S30a's command-line error is removed.
+- `test_engine_world_net`'s `JoinMessages.RoundTripsAndBounds` computed a flag offset with 6 sections: now
+  `kNetSchemaSections`. `Retirement.ProtocolVersion3` expects 6.
+- Test placement: the plan's list of `test_engine_piece_net` cases is covered by 11 tests (codec, cap snapshot, live
+  writes + join snapshot, validation, gaps and desyncs incl. the kept pieces of a re-request, the queue behind a
+  pending snapshot, mixed terrain / tombstone / piece entries live and queued, drop with returning stamped pieces in a
+  streaming world, Resync with the colliders of the stamped and placed pieces in an indexed world, protocol 6 and the
+  pieces section's `JoinReject`). The colliders after a drop are not tested separately (a dropped chunk of a
+  streaming client is no longer resident, so it has no colliders); the Resync case covers "the removed stamped piece
+  collides again, the placed one is gone".
+
+**Tests** (alone, wall clock incl. process start): `test_engine_piece_net` 0.08 s (11 tests),
+`test_engine_piece_scenarios` 0.20 s (4 scenarios, 21 variants), `test_engine_pieces` 0.09 s, `test_engine_world_net`
+1.08 s, `test_engine_replication` 0.10 s, `test_engine_retired_versions` 0.26 s. Full `ctest --parallel 4` (GCC):
+136 of 136 pass, on the default device and on lavapipe. Game scenarios (Clang build, headless): `game_world` 9 passed
+(`fort_is_built` in 6 variants, `lamp_hand_switch_holds` in 3), `game_platformer` 78, `game_racing` 24, `game_flight`
+39.
+
+**Screenshot** (`game_world --headless --coop --fort --time-of-day 22`): the rendered client shows the fort (walls with
+the gate gap, pillars) with the torch lights lighting the walls and the ground, as the local run of S30a.
+
+**Benchmarks**: not run (Q2; no benchmark world has pieces or clients that receive pieces).
+
+### Local review round 2 (S30a + S30b, one combined reviewer)
+
+No blocking bug; fixed in the main session:
+
+- A piece's height is bounded (`kMaxPieceHeight` = 10^6 m) at the call, in `PIEC` / `RPCE` / snapshot decoding and in
+  `PieceModification`; the chunk tests compare in double (`pieceInsideChunk`), without converting an unbounded value
+  to int (a finite huge y became inf in the float render data and the collider cells) (S30a commit).
+- The network schema's pieces section holds each type's default state bytes (another default initializer gave
+  stamped pieces another state on each peer).
+- A snapshot's override equal to the type's defaults is rejected (the store's invariant, as a load); a live placement
+  beyond the host's cap is a desync.
+- `ClientChunkSync.h` states the exception to "validated as a whole" (a placed piece's update state at the apply).
+- Tests: `QueuedEntriesApplyAfterTheSnapshot` (queued piece entries above the snapshot's sequence apply in order; a
+  queued desync re-requests), `SnapshotWithoutPiecesClearsModifications` (fails without the clearing),
+  `EntriesOnlyToSubscribers` (per-peer filtering with two clients), the decoder's pose / slot / counter cases.
+
+### CodeRabbit rounds (S30b, #138)
+
+Round 1: the stamped-piece cap per chunk (fixed in S30a; bounds a snapshot's overrides), the cap test with overrides.
+Round 2: the piece entry's capacity is reserved before the store changes (`Replication::reservePiece`: the last
+entry's pieces or a spare vector for a new entry), so the append after the commit cannot throw.
