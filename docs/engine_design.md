@@ -216,7 +216,8 @@ The engine serves several games of the same genre. It offers capabilities; each 
 | Physics core (S28a): `PhysicsWorld` (one Jolt system per space, bodies of `Collider` + `RigidBody` from the structural log, the phase-5 system, sorted contacts and queries), collision assets and setup statics, terrain height fields per chunk with edit patches, floor planes, compound cells of tier 1 and static parts, `PartColliders` and the collision sets of worlds without streaming, the collision hash of the handshake | `src/saiga/engine/physics/`, `src/saiga/engine/components/{Collider,RigidBody}.h`, `tests/test_engine_physics*.cpp` | [exists] |
 | Wheeled vehicles (S28b): the component `WheeledVehicle` (settings, input, written-back state) on Jolt's `VehicleConstraint` with a `WheeledVehicleController`, created with the body, disabled while frozen or held | `src/saiga/engine/components/WheeledVehicle.h`, `src/saiga/engine/physics/VehicleBodies.cpp`, `physics/internal/VehicleBodies.h`, `tests/test_engine_vehicle.cpp` | [exists] |
 | Characters (S29a): the component `CharacterBody` on Jolt's `CharacterVirtual` (created on the owner, the inner body in `CharacterInner`, the per-space character list, holds), the `character_physics` mover in phase 5, `SpaceTemplate::floorPlane`, `ownerImpulse` on host-owned characters, the `host_step` benchmark | `src/saiga/engine/components/CharacterBody.h`, `src/saiga/engine/physics/CharacterBodies.cpp`, `physics/internal/CharacterBodies.h`, `tests/test_engine_character*.cpp`, `tests/character_test_setup.h`, `tests/test_engine_host_step_benchmark.cpp` | [exists] |
-| Placed pieces in one world (S30a, simplified): piece types (`PieceTypeList`, `WorldSetup::pieceTypes`, the state structs in `SCHM`), the piece store (`PieceStore`, `World::pieces`), the host writes `placePiece` / `removePiece` / `setPieceState` / `setPieceLight` (commands with step-scoped counter reservations, S22's chunk sequence, the caps as refusals), the reads `piece` / `forEachPiece` / `piecesInBox` / `pieceNeighbours`, `hash()`; stamped pieces of prefabs (`"pieces"`, `stampedPieceList`, `hashPieces` outside the chunk total, the hash file's `pieces` key, the test generator v4); the per-chunk codec `PieceCodec`, the blob section `PIEC`, the record section `RPCE`, `CIDX` format 3; `RenderSink::addLights` / `removeLights`, `PieceRenderSystem` (one set and one light list per chunk near the content centres), `lightDataOf`; pieces in the compound cells, `PhysicsWorld::piecesChanged`, `RayHit::piece`, `collisionHash`; the tools `place_piece` / `remove_piece` / `set_piece_state` / `list_pieces`; the golden saves `save_s30.bin`, `save_dir_s30/`, the golden `pieces_wall`; `game_world --fort`. S30a refuses piece writes on a World with a transport (S30b: the network) (§12.5) | `src/saiga/engine/pieces/`, `src/saiga/engine/save/`, `src/saiga/engine/physics/`, `src/saiga/engine/sync/`, `samples/games/world/Fort.*`, `tests/test_engine_piece*.cpp`, `tests/piece_test_setup.h` | [exists: S30a] |
+| Placed pieces in one world (S30a, simplified): piece types (`PieceTypeList`, `WorldSetup::pieceTypes`, the state structs in `SCHM`), the piece store (`PieceStore`, `World::pieces`), the host writes `placePiece` / `removePiece` / `setPieceState` / `setPieceLight` (commands with step-scoped counter reservations, S22's chunk sequence, the caps as refusals), the reads `piece` / `forEachPiece` / `piecesInBox` / `pieceNeighbours`, `hash()`; stamped pieces of prefabs (`"pieces"`, `stampedPieceList`, `hashPieces` outside the chunk total, the hash file's `pieces` key, the test generator v4); the per-chunk codec `PieceCodec`, the blob section `PIEC`, the record section `RPCE`, `CIDX` format 3; `RenderSink::addLights` / `removeLights`, `PieceRenderSystem` (one set and one light list per chunk near the content centres), `lightDataOf`; pieces in the compound cells, `PhysicsWorld::piecesChanged`, `RayHit::piece`, `collisionHash`; the tools `place_piece` / `remove_piece` / `set_piece_state` / `list_pieces`; the golden saves `save_s30.bin`, `save_dir_s30/`, the golden `pieces_wall`; `game_world --fort`. (§12.5) | `src/saiga/engine/pieces/`, `src/saiga/engine/save/`, `src/saiga/engine/physics/`, `src/saiga/engine/sync/`, `samples/games/world/Fort.*`, `tests/test_engine_piece*.cpp`, `tests/piece_test_setup.h` | [exists: S30a] |
+| Pieces over the network (S30b): `PieceModification` (`net/PieceMessages`, EngineMessage 23; the host state list kind, per-peer filtering, `WireFormat`'s f64), `ChunkSnapshot` bit 4 (the chunk's pieces), `kProtocolVersion` 6, the client's validation, queue, desync re-requests, drop and Resync (`ClientChunkSync`, `PieceStore::insertPlaced` / `remove` / `update` shared with the host), the network schema's pieces section, `compareChunks` with pieces; the piece scenarios in every variant incl. `enclosed_stamped_pieces`, `fort_is_built` in every variant, `game_world --coop --fort` (§12.5, §13.2) | `src/saiga/engine/net/`, `src/saiga/engine/pieces/`, `tests/test_engine_piece_net.cpp`, `tests/test_engine_piece_scenarios.cpp` | [exists: S30b] |
 | Proxies and pushing (S29b): client proxy bodies on the interpolation timeline (`SpaceTemplate::clientPhysicsRadius`, `InterpolationBuffer::peek`), the narrowed client collision sets, `PushImpulse` (`WorldConfig::clientPush`), `OwnerCommand` `kImpulse`, `CharacterBody::moveVelocity` | `src/saiga/engine/physics/{Proxies,CharacterPush}.cpp`, `physics/internal/Proxies.h`, `tests/test_engine_character_net.cpp` | [exists] |
 | `MainLoop`: `update(float)` at `updatesPerSecond` (default 60), `interpolate(float dt, float alpha)` and `render()` once per frame, `framesPerSecond` (default 60, 0 = unlimited) | `src/saiga/core/window/MainLoop.*` | [exists] |
 | `HeadlessWindow` (no surface; `renderFrames` calls `update` and `render`, not `interpolate`; no ImGui) | `src/saiga/vulkan/window/HeadlessWindow.*` | [exists] |
@@ -3409,7 +3410,7 @@ compound cells of its static parts with collision assets and the floor plane, §
   into it) from the in-memory space group. Replication: no `Despawn` for the bound NetId, the client keeps its state
   entity with stale values until the reload's bound spawn. The state does not advance while unloaded (policy).
 
-### 12.5 Placed pieces (tier 1p) [exists: S30a (simplified: pieces in one world); planned: S30b (the network)]
+### 12.5 Placed pieces (tier 1p) [exists: S30a (simplified: pieces in one world), S30b (the network)]
 
 S30 is simplified (no merging, no performance work; `docs/stages/S30_placed_pieces.plan.md`): a change rebuilds what
 it affects wholesale and synchronously; far representations, budgets and partial updates are [deferred].
@@ -3442,7 +3443,8 @@ it affects wholesale and synchronously; far representations, budgets and partial
   `kMaxChunkPieces` = 4096 placed pieces per chunk and 2^24 counters (with the step's reservations), an exhausted chunk
   sequence (`placePiece` returns an invalid key, `PieceStats::refused`). Every applied write bumps S22's chunk
   sequence (a pieces-only chunk gets S22's entry without deltas). Modifications are refused in enclosed spaces (as
-  tombstones; [deferred]). [S30a] refused on a World with a transport (S30b lifts it).
+  tombstones; [deferred]). S30b: every applied write appends a `PieceModification` entry to the host state list
+  (§13.2).
 - **The state API is by value** (a deviation from a reference that marks the piece changed, which has no defined
   moment for the sequence, the send-list entry and the save mark): `State pieceState<State>(key) const` (the stored
   or the type's default), `setPieceState<State>(key, state)`; a piece of a type with another struct stops the program.
@@ -3453,7 +3455,7 @@ it affects wholesale and synchronously; far representations, budgets and partial
   Contacts of a piece [deferred] (the box test answers neighbours). Structural stability is game policy (§2.3).
 - **Notification** (`World::onPiecesChanged(chunk, PieceChange, position)`): the save's dirty mark (host); `Placed` /
   `Removed` rebuild the chunk's piece set and light list and the one compound cell of the position, `Light` the light
-  list, `State` nothing visible, `Replaced` (a load; S30b: a snapshot, a drop, a Resync) the set, the list and every
+  list, `State` nothing visible, `Replaced` (a load, a client's snapshot, drop or Resync) the set, the list and every
   cell of the chunk.
 - **Rendering** (`pieces/PieceRenderSystem`): per chunk with pieces near the content render centres (View: the
   camera's space within `fullRadius`; Players: every player's; removed beyond `fullRadius + 256 m`) one static
@@ -3465,6 +3467,11 @@ it affects wholesale and synchronously; far representations, budgets and partial
 - **Saves**: `PIEC` (blob) and `RPCE` (records, `CIDX` format 3), §15.1; `hash()` §17.4.
 - Pieces stay in memory (S25 G2); their colliders follow the residency part `PartColliders`, their sets the content
   centres (§12.3).
+- **On clients** (S30b, as tier 1): stamped pieces exist from the plan on every peer; a client's piece modifications
+  (placed pieces, removed stamped pieces, overrides, `nextCounter`) arrive with the chunk's snapshot and the live
+  `PieceModification` entries (§13.2). Rendering, colliders and queries always use the chunk's current effective set;
+  there is no "known" gate: a client may briefly draw and collide with a stamped piece the host has removed, until the
+  chunk's snapshot arrives.
 
 ```cpp
 struct PieceKey { ChunkId chunk; InstanceKey key; bool valid() const; };                  // [exists: S30]
@@ -3542,10 +3549,7 @@ message. Per chunk or region level a client loads, the host sends the chunk's pl
 summary's version list) and the modification state at that level (chunk modifications or region summary); while the
 client has it loaded, new modifications are sent as reliable messages. Base snapshots are sent only for retired
 generator versions (§15.3) [exists: S27d: `ChunkSnapshot` bit 3, the far bases of `RegionSnapshot` bit 2]. Generated content is not verified at run time; CI tests that generation reproduces the
-committed content hashes on every compiler (§12.1). [S30a window] Until S30b a client never learns of piece
-modifications: a World with a transport refuses piece writes (`SAIGA_EXIT_ERROR`; the world API answers with an
-error), refuses a load with `PIEC` / `RPCE`, the game scenario `fort_is_built` is local-only and `game_world --coop
---fort` is a command-line error; stamped pieces from the plan exist on every peer. Clients generate terrain, tier 1 and stamped pieces locally but
+committed content hashes on every compiler (§12.1). Clients generate terrain, tier 1 and stamped pieces locally but
 never stamped entities: those exist only on the host and are replicated. A modification snapshot carries the chunk's
 modification sequence number; every live modification carries the number it produces. A client queues live modifications
 until the host's modification snapshot (not only its local base) is applied, drops those with a number <= the
@@ -3556,9 +3560,9 @@ result as a difference rectangle (new heights minus base), never the brush; clie
 `ClientChunkSync`, `HostChunkSubscriptions`; `docs/stages/S26_world_network.plan.md`):
 
 - **Handshake.** On its transport's connection a client sends `JoinRequest` (ID 0, `Control`): the protocol version
-  (`kProtocolVersion`, the frozen first field), the network schema hash and its six section hashes (types, messages,
-  classes, actions, templates, flags: `NetSchema::fromWorld`, every registered component with its replicate mode and
-  kind, the fields with their quantization, the events, classes, messages with version and channel, actions and held
+  (`kProtocolVersion`, the frozen first field), the network schema hash and its section hashes (types, messages,
+  classes, actions, templates, flags, S30b pieces: `NetSchema::fromWorld`, every registered component with its
+  replicate mode and kind, the fields with their quantization, the events, classes, messages with version and channel, actions and held
   buttons, the templates' layout and `WorldConfig::streaming`), the render table hash, the seed, the environment and
   non-legacy flags and the generators with `version()` and slot names. The host reads the frozen version first (another
   version: `JoinReject{ProtocolVersion}` before the rest is decoded), then checks in the order protocol, environment,
@@ -3687,6 +3691,38 @@ of `docs/stages/S27_far_content.plan.md`):
   retired at the base's version or with a generator slot or counter outside the node's level, and keeps them with the
   summary (`FarSummary::farBases`, kept by partial resends; part of the far cache key, so a base built before they
   arrived is rebuilt).
+
+**S30b as implemented** (pieces over the network; Q16, Q17 of `docs/stages/S30_placed_pieces.plan.md`; `net/
+PieceMessages`; `kProtocolVersion` 6: an S29b peer gets `JoinReject{ProtocolVersion}`):
+
+- **Live modifications.** Every applied piece write of the host (place, remove, state / light update) appends an entry
+  to the host state list (a third kind `PieceModification`, appended like tombstones to the last unsent entry of the
+  same kind and space below 1024 entries, else a new entry; application order across the kinds, so one chunk's
+  sequence order holds). `PieceModification` (EngineMessage 23, `State`, reliable, raw): epoch, space, per entry the
+  chunk, its sequence after the change, op (place, remove, update), slot (253 / 254), counter; a placement carries the
+  type ID, the exact f64 bits of position and rotation, the owner, lightOn and the state bytes; an update the whole new
+  lightOn and state. Sent per peer with the entries of the chunks it subscribed (`entriesFiltered`).
+- **Snapshots.** `ChunkSnapshot` flag bit 4 carries the chunk's `ChunkPieces` in `PieceCodec`'s per-chunk form with
+  type IDs (the network schema's pieces section fixes them); a snapshot replaces the chunk's piece modifications (none
+  without bit 4). A chunk at the piece cap fits the 8 MB body limit. The `ChunkIndex` needs no change (every piece
+  write bumps the sequence).
+- **The client** validates a message as a whole into scratch (else rejected input, nothing applied): the epoch (another
+  one is dropped, `piecesDroppedEpoch`), an open-world space, chunks in range, sequence > 0, a placement's known type,
+  its position inside the entry's chunk and state bytes decoded by the type's reader (§12.5), a stamped counter below
+  the chunk's stamped list (and a stamped update's state); a placed update's state is decoded against the piece's type
+  when it applies. Routing per entry by the chunk's state as the tombstones: `Pending` queues (the queue's byte bound
+  counts the state bytes), `Synced` applies at `current + 1` with the host's store operations (`PieceStore::
+  insertPlaced` with the next-counter max rule, `remove`, `update`) and `onPiecesChanged`; a gap re-requests. A
+  `Synced` chunk's placement of an existing counter, or a removal / update of a piece it does not have, is a desync:
+  counted as a gap and re-requested (the host's idempotent writes never send such entries). A snapshot validates its
+  pieces the same way (also the removed and overridden stamped counters). A drop (D10) and a Resync clear the
+  chunks' piece modifications (the stamped pieces of the plan stay) with `onPiecesChanged(Replaced)`; a re-request
+  keeps the present pieces until the new snapshot.
+- **The pieces schema section** (the seventh, `NetSchemaSection::Pieces`): per type ID the name, mesh, box, collider
+  name, the light (its binary visit form) and the state struct (name, version, its schema and the nested structs'); a
+  `JoinReject` names it ("schema: pieces differ"). The collision data of the piece colliders is in `collisionHash`.
+- `ScenarioWorld::compareChunks` compares the piece modifications of every compared chunk (incl. `nextCounter`); a
+  streaming client's chunk with piece modifications must be subscribed. The piece scenarios run in every variant.
 
 ### 13.3 Ownership [planned: S16]
 
@@ -3870,7 +3906,8 @@ S15 implementation (`engine/net/`; `docs/stages/S15_transport_messages.plan.md`)
   (17), `ChunkSnapshot` (18), `ChunkIndex` (19), S27b `RegionInterest` (20), `RegionSnapshot` (21), S29b
   `PushImpulse` (22: owner -> host, State, unreliable; §11 "Pushing"); `TerrainChunkState`, `GenerationState` and
   `ChunkRecordState` are removed (no backward compatibility of the wire format). S29b (protocol 5): `JoinAccept` /
-  `Resync` flag bit 1 carries the host's `WorldConfig::clientPush`.
+  `Resync` flag bit 1 carries the host's `WorldConfig::clientPush`. S30b (protocol 6): `PieceModification` (23: host ->
+  clients, State, reliable).
 
 Internet sessions need NAT traversal: candidates in S33 are Steam Networking Sockets (relay, NAT traversal) and ENet
 (LAN, tests), both behind the `Transport` interface (§13.1). `using MessageId = uint16_t;` with an `EngineMessage` enum
@@ -4250,7 +4287,7 @@ entity is removed after the export is acknowledged. The save directory contains 
 | `terrain_height(space?, x, z)`, `terrain_edits(space?, limit?, after?)` | S22: the exact surface height (§12.2, incl. edits) with the three integer samples of the triangle and `edited`; the chunks with terrain state in `ChunkId` order (sequence, `has_deltas`, `non_zero_samples`, the delta min / max in metres), paged (`next`) | [exists: S22] |
 | `chunk_info(space?, chunk?: [x, z], position?: [x, z])`, `list_sites(space?, near?: {position, radius}, limit? (100, <= 1000), after?)` | S23b, reads: the chunk, `placement_version` (effective), `recorded`, `stamped` (host), `sequence`, `tombstones` (slot name, counter; at most 200, `truncated`), `tombstone_count`, instances per slot, the site keys, `content_hash` (generated on demand), errors for a chunk outside the space; per site key, prefab, version, position, quarter turns, base height (m), footprint, linked space IDs and its chunks with their stamped state, paged (`next`) | [exists: S23b] |
 | `streaming_status(space?, chunks?: bool, limit? (100, <= 1000), after?)`, `request_arrival(entity, space?, position: [x, y, z], rotation?)` | S24 (G18), reads: `enabled`, `synchronous`, the residency statistics, per space the requested / resident / pending chunks and the centres (entity, position, `arrival`), the islands and the limit, the simulated count, the pool (queued, running, residency jobs); with `chunks` the chunks in `ChunkId` order (state, parts, wanted, requested, distance, job), paged (`next`). `request_arrival` changes: `World::requestArrival` between steps on the host (errors on a client, inside a step and for a refused request with its reason: pending, island limit, range); returns `accepted`, the target, the island progress and `held`. `chunk_info` adds `residency: {state, parts, requested}`, `world_status` `streaming: {enabled, resident, pending, stalls, islands, simulated}`, `inspect` `held`; `set_component` / `add_component` / `remove_component` re-evaluate the entity's `Simulated` tag (an `alwaysSimulate` edit applies without a move) | [exists: S24] |
-| `place_piece(space?, type, position, rotation? \| yaw_deg?, owner?)`, `remove_piece(space?, chunk, slot, counter)`, `set_piece_state(space?, chunk, slot, counter, state?, light?)`, `list_pieces(space?, min, max)` | S30, changes (the first three, host only between steps; an error on a client, for an unknown type, an enclosed space, a position outside the space, a refused placement and, S30a, a networked World): place (returns chunk, slot 253, counter, sequence), remove (idempotent: `changed`), the state as visit JSON merged into the current value and the light switch; reads (`list_pieces`): at most 200 pieces in the box `{chunk, slot, counter, type, position, rotation, owner (a string), stamped, light, state}`, `count`, `truncated`. `chunk_info` adds `pieces {placed, stamped, removed_stamped, overrides, next_counter}`, `world_status` `pieces {chunks, placed, sets, light_lists, stats}` | [exists: S30] |
+| `place_piece(space?, type, position, rotation? \| yaw_deg?, owner?)`, `remove_piece(space?, chunk, slot, counter)`, `set_piece_state(space?, chunk, slot, counter, state?, light?)`, `list_pieces(space?, min, max)` | S30, changes (the first three, host only between steps; an error on a client, for an unknown type, an enclosed space, a position outside the space, and a refused placement; S30b: a networked host writes, the clients receive the changes): place (returns chunk, slot 253, counter, sequence), remove (idempotent: `changed`), the state as visit JSON merged into the current value and the light switch; reads (`list_pieces`): at most 200 pieces in the box `{chunk, slot, counter, type, position, rotation, owner (a string), stamped, light, state}`, `count`, `truncated`. `chunk_info` adds `pieces {placed, stamped, removed_stamped, overrides, next_counter}`, `world_status` `pieces {chunks, placed, sets, light_lists, stats}` | [exists: S30] |
 | `tombstone(space?, chunk: [x, z], slot, counter)` | S23b, changes: tombstones one tier-1 instance (host only; on a client an error), slot by name; errors for an unknown slot, a counter out of range, a rejected or excluded candidate and a chunk outside the space; idempotent (`changed: false`); returns the sequence (an exhausted sequence, `UINT32_MAX`, is an error). `edit_terrain` reports `tombstoned: [{chunk, slot, counter}]`; `describe_world` adds `generators: [{name, version, pinned, current, slots: [{name, flags}], integer_only}]`, `world_status` `generation: {seed (string), mismatch, checked}` | [exists: S23b] |
 | `spawn(class?, position, rotation?, scale?, space?, components?)`, `destroy(entity)` | initial components as JSON, checked before anything is created and applied after `onSpawn` (merged into components the object added itself); returns the entity; destroy returns the destroyed descendants (onDestroy runs); world-state entities cannot be destroyed | [exists: S10] |
 | `get_global`, `set_global` | world-state (or with `space` space-state) components | [exists: S10] |
@@ -5087,8 +5124,10 @@ client world and answer with the client error). S30a: `game_world --fort` places
 (`samples/games/world/Fort.*`: the types `world/wall` (a `WallState`, a box collider), `world/pillar` (a box collider)
 and `world/torch` (a warm flickering point light), registered in every world) on the flattest spot in front of the
 start camera, its gate towards it, and moves the camera to it; the MCP tools `place_piece` / `remove_piece` /
-`set_piece_state` change it at run time; the game scenario `fort_is_built` (local-only until S30b); `--coop --fort`
-is a command-line error until S30b. The flight, platformer and racing demos are unchanged by S22. S23a: the prototype hook of `game_world`, flight and racing is the `HookGenerator` "prototype"
+`set_piece_state` change it at run time; the game scenario `fort_is_built` (every variant; S30b: the clients draw the
+fort and its torch lights); with `--coop` (S30b) the fort is placed in the hidden host world and reaches the rendered
+client (`SAIGA_SCREENSHOT=/tmp/fort_coop.png ./build/samples/games/game_world --headless --coop --fort --time-of-day
+22`). The flight, platformer and racing demos are unchanged by S22. S23a: the prototype hook of `game_world`, flight and racing is the `HookGenerator` "prototype"
 (`samples/games/common/PrototypeSpace.h`: `registerPrototypeGenerator`, `kPrototypeGenerator`; `game_world`'s second
 template `islands` registers its own `HookGenerator`); heights, scenarios and screenshots are unchanged. S23c: flight
 is the first game on an integer generator (`flight_overworld`, §12.1): its space template `flightSpaceTemplate()`
@@ -5371,7 +5410,7 @@ GitHub Actions; "local" = GPU checks with MCP.
 | S27f | Rendering efficiency (done: Tier 1; `docs/stages/S27f_render_efficiency.plan.md`) | The same image for less GPU and CPU time (§10.4, §10.7); Tier 2 (an almost invisible difference) was dropped | S27e | the goldens within tolerance; the flight crossing at noon and at 16:00 before and after each item (local) |
 | S28 | Physics core (done: S28a core, S28b vehicles and the racing demo) | Jolt required by the engine (CMake default, all engine CI jobs), `PhysicsWorld`, terrain and compound colliders, edit patches, bodies (recreated from components on load), `collisionAssets`, contacts (§7.9, §11); tech demo: the racing car on Jolt (vehicle constraint) | S24 | physics scenarios incl. the repeat and save/load variants; an edit on a chunk corner without a rebuild; Jolt's diagonal equals the terrain surface rule (CI); terraforming benchmark re-run with collider patches within §17.10 (local); `AGENTS.md` updated (`SAIGA_WITH_JOLT` default); the racing demo drives on Jolt (local) |
 | S29 | Characters and proxies (done: S29a characters, S29b proxies and pushing) | `CharacterVirtual` movers, client proxy bodies, `PushImpulse` (§11, §13.3); tech demo: the platformer character on `CharacterVirtual`, its crates pushed by the co-op client | S28, S16, S16b | character scenarios incl. host + client (CI); `host_step` (`SAIGA_HOST_STEP_BENCHMARK=full`) without clients within §17.10 and with 0 streaming stalls (local); the platformer demo runs on `CharacterVirtual` (local) |
-| S30 | Placed pieces (simplified: no merging, no performance work; S30a pieces in one world [done], S30b the network) | Piece types, per-chunk piece arrays, stamped pieces of prefabs, rendering (near only), colliders, light descriptions (through `RenderScene::addLights`, one list per chunk, S36b), queries, live modifications (§12.5); the tech demo `game_world --fort`; its `game_world` baselines stay on the prototype fixture | S27, S28 | build-a-wall scenario incl. save/load and host + client (CI) |
+| S30 | Placed pieces (simplified: no merging, no performance work; done: S30a pieces in one world, S30b the network) | Piece types, per-chunk piece arrays, stamped pieces of prefabs, rendering (near only), colliders, light descriptions (through `RenderScene::addLights`, one list per chunk, S36b), queries, live modifications (§12.5); the tech demo `game_world --fort`; its `game_world` baselines stay on the prototype fixture | S27, S28 | build-a-wall scenario incl. save/load and host + client (CI) |
 | S30 deferred | Placed pieces at scale | Merged far meshes per region and far summary input (the site far meshes of stamped pieces, the tombstoned stamped keys in region summaries); budgeted, incremental or asynchronous rebuilds and partial set updates, a shape filter, the 10^4-pieces-per-chunk measurements, the "synchronous cell rebuild in a full base cell within the step budget" gate, the `host_step` re-run with a placed-piece base | S30 | (when a game needs it) |
 | S32 | Network production | Interest radius, snapshot rate (20 Hz), cosmetic events, loss and reordering handling, snapshot packets (§13.4) | S29, S26 | all scenarios pass in the host + client variant with seeded loss and reordering (CI); `--benchmark host_step` with 7 clients within the step budget, upload per client reported against §17.10 (local) |
 | S33 | Sessions and transport | UDP / Steam Networking transport, drop-in/out, character files (§13.6, §13.7, §15.4) | S32, S25, S30 | character file round trip incl. a rejoin of the same world (`Persistent` IDs kept) and a rejoin with the file of an older commit (receives the loaded commit's character); deposit, disconnect, commit, crash, rejoin: no duplicate item; leave and rejoin before the next commit: no item lost; a loopback disconnect removes the group and emits `PlayerDisconnectedEvent` (CI); two-process co-op session over UDP, join data reported against §17.10 (local) |
