@@ -227,6 +227,18 @@ void PhysicsWorld::Impl::requestChunk(const ChunkId& chunk, int priority, std::f
                         self->reSnapCells(chunk, built->second, pending.box);
                     }
                     if (pending.recordChanged) self->recordChanged(chunk);
+                    // S30 (Q12): pieces changed while the build ran (its inputs were copied at the request)
+                    if (pending.piecesChanged)
+                    {
+                        auto again = self->chunkColliders.find(chunk);
+                        if (again != self->chunkColliders.end() && again->second.incomplete)
+                        {
+                            self->dropChunk(chunk);
+                            self->buildChunkNow(chunk);
+                        }
+                        else if (again != self->chunkColliders.end())
+                            self->rebuildCells(chunk, again->second, {});
+                    }
                 }
             }
         }

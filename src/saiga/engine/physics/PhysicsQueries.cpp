@@ -99,6 +99,33 @@ bool PhysicsWorld::raycast(SpaceId space, const Vec3& from, const Vec3& to, RayH
         const ColliderKey& k = impl->colliderSlots[best.index];
         hit.kind             = k.kind;
         if (k.kind == HitKind::Terrain || k.kind == HitKind::Cell) hit.chunk = k.chunk();
+        // S30 (Q12): a piece member of a cell: its sub-shape's user data is 1 + its index in the cell's piece keys
+        if (k.kind == HitKind::Cell)
+        {
+            uint32_t user = 0;
+            {
+                JPH::BodyLockRead lock(locks, r.mBodyID);
+                if (lock.Succeeded())
+                {
+                    const JPH::Shape* shape = lock.GetBody().GetShape();
+                    if (shape->GetType() == JPH::EShapeType::Compound)
+                    {
+                        const auto* compound = static_cast<const JPH::CompoundShape*>(shape);
+                        JPH::SubShapeID remainder;
+                        const uint32_t index = compound->GetSubShapeIndexFromID(r.mSubShapeID2, remainder);
+                        user                 = compound->GetCompoundUserData(index);
+                    }
+                }
+            }
+            auto chunk = impl->chunkColliders.find(hit.chunk);
+            if (user > 0 && chunk != impl->chunkColliders.end())
+                for (const ChunkColliders::Cell& cell : chunk->second.cells)
+                    if (cell.index == k.cell && user <= cell.pieceKeys.size())
+                    {
+                        hit.piece    = cell.pieceKeys[user - 1];
+                        hit.hasPiece = true;
+                    }
+        }
     }
     else
     {

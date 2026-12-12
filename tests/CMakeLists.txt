@@ -308,6 +308,8 @@ if (MODULE_ENGINE)
     saiga_test(test_engine_character_net.cpp "saiga_engine")
     # The non-gating host_step benchmark (SAIGA_HOST_STEP_BENCHMARK=full: the local form)
     saiga_test(test_engine_host_step_benchmark.cpp "saiga_engine")
+    # S30a: placed pieces in one world (types, store, queries, stamped pieces, saves, render sets, colliders, tools)
+    saiga_test(test_engine_pieces.cpp "saiga_engine")
 
     # Compile-fail tests of the visit field rules (docs/engine_design.md §7.2): case 0 must compile, the others must
     # fail with their static_assert message. The targets are not built by default; ctest builds them one at a time.

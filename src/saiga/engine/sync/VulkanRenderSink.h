@@ -78,6 +78,8 @@ class SAIGA_ENGINE_API VulkanRenderSink : public RenderSink
     LightHandle addLight(const ChunkId& chunk, const LightData& light) override;
     void setLight(LightHandle h, const ChunkId& chunk, const LightData& light) override;
     void removeLight(LightHandle h) override;
+    LightListHandle addLights(const ChunkId& chunk, const std::vector<LightData>& lights) override;
+    void removeLights(LightListHandle list) override;
     void setFarParameters(const Vulkan::FarRenderParameters& parameters) override;
     uint64_t staticInstanceLimit() const override;
     void reserveStaticInstances(uint64_t count) override;

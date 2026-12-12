@@ -145,6 +145,7 @@ struct ChunkColliders
         std::vector<InstanceKey> keys;  // the tier-1 instances it holds
         bool hasReSnap   = false;
         uint32_t members = 0;
+        std::vector<PieceKey> pieceKeys;  // S30: the pieces it holds (sub-shape user data 1 + index)
     };
     std::vector<Cell> cells;  // sorted by index
     // What the cells were built with: the effective placement version and the tombstones
@@ -162,6 +163,8 @@ struct PendingChunk
     uint64_t token = 0;
     SampleRect box;  // the union of the terrain changes that touched the chunk
     bool recordChanged = false;
+    // S30 (Q12): the chunk's pieces changed since the request (the cells are rebuilt after the build applies)
+    bool piecesChanged = false;
 };
 
 // What a chunk's build produced (pool or main thread)
@@ -364,6 +367,7 @@ struct PhysicsWorld::Impl
     // Synchronous (only: these cells, sorted; empty: all)
     void rebuildCells(const ChunkId& chunk, ChunkColliders& c, const std::vector<uint32_t>& only);
     void recordChanged(const ChunkId& chunk);
+    void piecesChanged(const ChunkId& chunk, PieceChange kind, const Vec3& position);
     void reSnapCells(const ChunkId& chunk, ChunkColliders& c, const SampleRect& box);
     // Some space has terrain (the held check of bodies); a scratch list
     bool anyTerrain = false;

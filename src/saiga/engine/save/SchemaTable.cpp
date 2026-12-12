@@ -8,6 +8,7 @@
 
 #include "saiga/engine/save/SchemaTable.h"
 
+#include "saiga/engine/pieces/PieceTypeList.h"
 #include "saiga/engine/world/World.h"
 
 #include <set>
@@ -128,6 +129,13 @@ SchemaTable SchemaTable::fromWorld(const World& world)
         {
             table.types.push_back(q->describe());
             q->describeNested(nested);
+        }
+    // S30 (Q14): the piece state structs and their nested structs (PIEC / RPCE name them; a load decodes through them)
+    for (const PieceTypeList::Entry& e : world.pieceTypes().entries())
+        if (e.state.hasState())
+        {
+            nested.push_back(e.state.type);
+            for (const SchemaType& n : e.state.nested) nested.push_back(n);
         }
     // Each nested struct once (two components may share one)
     for (SchemaType& t : nested)

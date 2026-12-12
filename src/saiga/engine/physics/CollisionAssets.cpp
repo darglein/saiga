@@ -22,6 +22,7 @@
 #include "saiga/engine/physics/CollisionAssets.h"
 #include "saiga/engine/physics/internal/Convert.h"
 #include "saiga/engine/physics/internal/PhysicsWorldImpl.h"
+#include "saiga/engine/pieces/PieceTypeList.h"
 #include "saiga/engine/world/World.h"
 
 #include <algorithm>
@@ -327,6 +328,20 @@ uint64_t collisionHash(const World& world, const std::vector<uint32_t>* slotPref
                 x.pod(uint8_t(a ? 1 : 0));
                 if (a) x.asset(*a);
             }
+        }
+    }
+    // S30 (Q12): the piece types' colliders in type ID order (only with piece types: other worlds hash as before)
+    const PieceTypeList& pieces = world.pieceTypes();
+    if (!pieces.empty())
+    {
+        x.pod(uint64_t(pieces.entries().size()));
+        for (const PieceTypeList::Entry& t : pieces.entries())
+        {
+            x.pod(uint32_t(t.id));
+            x.str(t.info.collider);
+            const CollisionAssetList::Asset* a = t.info.collider.empty() ? nullptr : assets.find(t.info.collider);
+            x.pod(uint8_t(a ? 1 : 0));
+            if (a) x.asset(*a);
         }
     }
     return x.h;

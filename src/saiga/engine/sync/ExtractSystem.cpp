@@ -850,6 +850,26 @@ void ExtractSystem::untrackLight(Entity e)
     }
 }
 
+Vulkan::LightData lightDataOf(const LightSource& src, const Vec3& chunkPosition, const Quat& rotation, uint32_t seed)
+{
+    Vulkan::LightData d;
+    d.kind              = src.kind;
+    d.position          = chunkPosition.cast<float>();
+    d.direction         = (rotation * Vec3(0, 0, -1)).normalized().cast<float>();
+    d.color             = src.color.cast<float>();
+    d.lumen             = float(src.lumen);
+    d.range             = float(src.range);
+    const double toRad  = 3.14159265358979323846 / 180;
+    d.cosInner          = float(std::cos(src.innerAngleDeg * toRad));
+    d.cosOuter          = float(std::cos(src.outerAngleDeg * toRad));
+    d.castShadows       = src.castShadows;
+    d.priority          = float(src.priority);
+    d.flicker.amplitude = float(src.flickerAmplitude);
+    d.flicker.frequency = float(src.flickerFrequency);
+    d.flicker.seed      = seed * 2654435761u;
+    return d;
+}
+
 void ExtractSystem::sendLight(TrackedLight& l, double alpha)
 {
     if (!renderSink) return;
@@ -882,20 +902,6 @@ void ExtractSystem::sendLight(TrackedLight& l, double alpha)
     at.position       = r.position + r.rotation * (src.offset * r.scale);
     at.rotation       = r.rotation * src.unitRotation();
     const ChunkPose c = toChunkPose(at);
-    Vulkan::LightData d;
-    d.kind              = src.kind;
-    d.position          = c.pose.position.cast<float>();
-    d.direction         = (at.rotation * Vec3(0, 0, -1)).normalized().cast<float>();
-    d.color             = src.color.cast<float>();
-    d.lumen             = float(src.lumen);
-    d.range             = float(src.range);
-    const double toRad  = 3.14159265358979323846 / 180;
-    d.cosInner          = float(std::cos(src.innerAngleDeg * toRad));
-    d.cosOuter          = float(std::cos(src.outerAngleDeg * toRad));
-    d.castShadows       = src.castShadows;
-    d.priority          = float(src.priority);
-    d.flicker.amplitude = float(src.flickerAmplitude);
-    d.flicker.frequency = float(src.flickerFrequency);
     // A seed that is the same on every peer and after a load (round 1, nit 21: the entity index differs between host
     // and client): the NetId of a replicated entity, else the persistent ID, else the entity index
     uint32_t stable = w.replication().netIdOf(l.entity);
@@ -903,7 +909,7 @@ void ExtractSystem::sendLight(TrackedLight& l, double alpha)
         if (const Persistent* pid = w.registry().tryRead<Persistent>(l.entity))
             stable = uint32_t(pid->persistentId.value ^ (pid->persistentId.value >> 32));
     if (!stable) stable = l.entity.index;
-    d.flicker.seed = stable * 2654435761u;
+    const Vulkan::LightData d = lightDataOf(src, c.pose.position, at.rotation, stable);
     if (!l.handle)
     {
         // On the retry list until the sink returns a handle (CodeRabbit #86 round 2: a failed creation waited for an
