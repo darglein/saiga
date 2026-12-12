@@ -74,7 +74,8 @@ class SAIGA_ENGINE_API PieceTypeTableBuilder
     uint16_t codeOf(const std::string& typeName);
 };
 
-// A decoded chunk against the World (a load): the chunk inside an open-world space, the placed pieces' codes through
+// A decoded chunk against the World. The caller checks the chunk first (an open-world space, the chunk range, a
+// sequence > 0: WorldLoader::stagePieces; S30b's snapshot the same). This checks the placed pieces' codes through
 // the table to registered types and their positions inside the chunk, the removed and overridden counters below the
 // stamped list's size (stamped: the chunk's list of the plans the load commits), every state decoded through the saved
 // schema (saved: the container's schema table; Same: the type's reader; Compatible / Migrate: the generic decoder with

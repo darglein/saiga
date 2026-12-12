@@ -199,7 +199,12 @@ bool World::applyPlacePiece(const PieceKey& key, PieceTypeId type, const Vec3& p
     if (!refusal.empty())
     {
         pieceStore->stats.refused++;
-        SAIGA_LOG("pieces", "placePiece: %s (refused)", refusal.c_str());
+        // Logged once per chunk, as the refusals at the call (review S30a)
+        if (std::find(pieceRefusalsLogged.begin(), pieceRefusalsLogged.end(), chunk) == pieceRefusalsLogged.end())
+        {
+            pieceRefusalsLogged.push_back(chunk);
+            SAIGA_LOG("pieces", "placePiece: %s (refused)", refusal.c_str());
+        }
         return false;
     }
     const PieceTypeList::Entry* t = pieceTypeList->find(type);
@@ -246,7 +251,11 @@ void World::applyRemovePiece(const PieceKey& key)
     TerrainEditStore& st = *terrainEditStore;
     if (st.sequence(chunk) == std::numeric_limits<uint32_t>::max())
     {
-        SAIGA_LOG("pieces", "removePiece: the sequence of %s is exhausted (refused)", chunkName(chunk).c_str());
+        if (std::find(pieceRefusalsLogged.begin(), pieceRefusalsLogged.end(), chunk) == pieceRefusalsLogged.end())
+        {
+            pieceRefusalsLogged.push_back(chunk);
+            SAIGA_LOG("pieces", "removePiece: the sequence of %s is exhausted (refused)", chunkName(chunk).c_str());
+        }
         return;
     }
     TerrainEditStore::EntryNode entry;
@@ -302,12 +311,18 @@ void World::setPieceStateBytes(PieceKey key, const std::string& structName, std:
     recordOrRun(
         [key, structName, b = std::move(bytes)](World& w) mutable
         {
-            // A piece of another type at the apply (a key of a refused placement): as a missing piece
+            // A piece of another type at the apply (a key of a refused placement), or state bytes that its type's
+            // reader refuses (a piece placed earlier in this phase is only checked here; review S30a): as a missing
+            // piece
             const std::optional<PieceView> view = w.pieceViewOf(key);
-            if (view && w.pieceTypes().find(view->type)->state.name != structName)
+            if (view)
             {
-                w.pieceStore->stats.missing++;
-                return;
+                const PieceTypeList::Entry* t = w.pieceTypes().find(view->type);
+                if (t->state.name != structName || !t->state.valid(b.data(), b.size(), nullptr))
+                {
+                    w.pieceStore->stats.missing++;
+                    return;
+                }
             }
             w.applyPieceUpdate(key, std::nullopt, std::move(b));
         });
@@ -349,7 +364,11 @@ void World::applyPieceUpdate(const PieceKey& key, const std::optional<bool>& lig
     TerrainEditStore& st = *terrainEditStore;
     if (st.sequence(chunk) == std::numeric_limits<uint32_t>::max())
     {
-        SAIGA_LOG("pieces", "a piece write: the sequence of %s is exhausted (refused)", chunkName(chunk).c_str());
+        if (std::find(pieceRefusalsLogged.begin(), pieceRefusalsLogged.end(), chunk) == pieceRefusalsLogged.end())
+        {
+            pieceRefusalsLogged.push_back(chunk);
+            SAIGA_LOG("pieces", "a piece write: the sequence of %s is exhausted (refused)", chunkName(chunk).c_str());
+        }
         return;
     }
     const std::vector<uint8_t> newState = stateChanged ? *state : oldSt;

@@ -382,22 +382,20 @@ TEST(Pieces, CounterOnlyAtApply)
     TerrainEditStore& st = w.terrainEditsForUpdate();
     const uint32_t seq   = st.sequence(c);
     st.setSequence(c, std::numeric_limits<uint32_t>::max());
-    const uint64_t hash               = w.hash();
-    const std::vector<uint8_t> before = w.save();
+    const size_t placedBefore = w.pieces().find(c)->placed.size();
     PieceKey k;
     gameplayHook = [&](World& world) { k = world.placePiece(0, kBlock, Vec3(12, 0, 10), Quat::Identity(), 0); };
     w.step();
     EXPECT_EQ(k, placed(c, 1));
     EXPECT_FALSE(w.piece(k));
     EXPECT_EQ(w.pieces().find(c)->nextCounter, 1u);
+    EXPECT_EQ(w.pieces().find(c)->placed.size(), placedBefore);
     EXPECT_EQ(w.pieceStats().refused, 1u);
     st.setSequence(c, seq);
     // Between steps the refusal returns an invalid key
     st.setSequence(c, std::numeric_limits<uint32_t>::max());
     EXPECT_FALSE(w.placePiece(0, kBlock, Vec3(12, 0, 10), Quat::Identity(), 0).valid());
     st.setSequence(c, seq);
-    (void)hash;
-    (void)before;
     // An aborted step: the reservation goes, the next placement gets the counter again
     gameplayHook = [&](World& world)
     {
@@ -1142,6 +1140,47 @@ TEST(PieceColliders, Colliders)
     EXPECT_EQ(w.physics().stats().cellRebuilds, rebuilds + 2);
     ASSERT_TRUE(stepUntilAsleep(w, box));
     EXPECT_NEAR(w.read<Transform>(box).position().y(), 0.3, 0.05);
+}
+
+// Review S30a: a lone piece whose collider is a multi-part asset (itself a Jolt compound) at a cell corner with the
+// identity rotation: Jolt collapses the cell to the asset's compound, whose sub-shape user data is not the cell's. The
+// ray hit named no piece.
+namespace
+{
+constexpr PieceTypeId kArch = 100;
+void archPieceTypes(PieceTypeList& l)
+{
+    ContentTest::registerContentTestPieceTypes(l);
+    PieceTypeInfo i = ContentTest::testBlockInfo();
+    i.collider      = "test/arch";
+    l.add(kArch, "test/arch", "test/block", i);
+}
+void archCollisionAssets(CollisionAssetList& list, const World& w)
+{
+    ContentTest::contentTestCollisionAssets(list, w);
+    CollisionMeshData d = ContentTest::contentTestBoxAsset(512, 256, 512);
+    CollisionPart top   = d.parts[0];
+    top.centre          = {0, 768, 0};
+    d.parts.push_back(top);
+    list.add("test/arch", d);
+}
+}  // namespace
+
+TEST(PieceColliders, LoneMultiPartPieceAtACellCorner)
+{
+    WorldSetup s      = pieceTestSetup();
+    s.pieceTypes      = archPieceTypes;
+    s.collisionAssets = archCollisionAssets;
+    World w(s);
+    const PieceKey arch = w.placePiece(0, kArch, Vec3(64, 0, 64), Quat::Identity(), 0);
+    // A body nearby: the chunk's colliders are built around bodies
+    PhysicsTest::spawnBox(w, Vec3(70, 10, 70), Vec3(0.3, 0.3, 0.3));
+    w.step();
+    RayHit hit;
+    ASSERT_TRUE(w.physics().raycast(0, Vec3(64.2, 5, 64.2), Vec3(64.2, -1, 64.2), hit));
+    EXPECT_EQ(hit.kind, HitKind::Cell);
+    EXPECT_TRUE(hit.hasPiece);
+    EXPECT_EQ(hit.piece, arch);
 }
 
 TEST(PieceColliders, OverhangWakesTheNeighbour)

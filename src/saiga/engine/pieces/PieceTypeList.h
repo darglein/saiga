@@ -45,8 +45,10 @@ struct PieceStateInfo
     bool (*decode)(const uint8_t* data, size_t size, std::string* error) = nullptr;
     // The value as its visit JSON
     json11::Json (*toJson)(const std::vector<uint8_t>& bytes) = nullptr;
-    // Merges JSON fields into the value of bytes (finite values only); false with the error, bytes unchanged
-    bool (*mergeJson)(const json11::Json& json, std::vector<uint8_t>& bytes, std::string* error) = nullptr;
+    // Merges JSON fields into the value of bytes (finiteOnly: the world API's writes; a load's migrated state keeps
+    // the non-finite values a write may have stored (review S30a)); false with the error, bytes unchanged
+    bool (*mergeJson)(const json11::Json& json, std::vector<uint8_t>& bytes, std::string* error,
+                      bool finiteOnly) = nullptr;
 
     bool hasState() const { return !name.empty(); }
     // The bytes are a valid value of this struct (a type without state: no bytes)
@@ -122,11 +124,11 @@ class SAIGA_ENGINE_API PieceTypeList
             if (!fromBytes(v, bytes)) return json11::Json();
             return Engine::toJson(v);
         };
-        s.mergeJson = [](const json11::Json& json, std::vector<uint8_t>& bytes, std::string* error)
+        s.mergeJson = [](const json11::Json& json, std::vector<uint8_t>& bytes, std::string* error, bool finiteOnly)
         {
             State v{};
             if (!fromBytes(v, bytes, error)) return false;
-            if (!fromJson(json, v, error, true)) return false;
+            if (!fromJson(json, v, error, finiteOnly)) return false;
             std::vector<uint8_t> out;
             if (!toBytes(v, out, error)) return false;
             bytes = std::move(out);

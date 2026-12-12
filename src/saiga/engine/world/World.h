@@ -76,13 +76,13 @@ class ContentCache;
 class GenerationPipeline;
 struct GenerationPlans;
 
-// The host's chunk sync limits (docs/engine_design.md §13.2; S26, R-MECH-1)
 class PieceTypeList;
 class PieceStore;
 struct StampedPiece;
 class PieceRenderSystem;
 struct PieceStats;
 
+// The host's chunk sync limits (docs/engine_design.md §13.2; S26, R-MECH-1)
 struct NetworkConfig
 {
     // The encoded ChunkSnapshot bytes per step, all peers together (D12; at least one snapshot per step)

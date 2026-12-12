@@ -99,12 +99,22 @@ bool PhysicsWorld::raycast(SpaceId space, const Vec3& from, const Vec3& to, RayH
         const ColliderKey& k = impl->colliderSlots[best.index];
         hit.kind             = k.kind;
         if (k.kind == HitKind::Terrain || k.kind == HitKind::Cell) hit.chunk = k.chunk();
-        // S30 (Q12): a piece member of a cell: its sub-shape's user data is 1 + its index in the cell's piece keys (a
-        // cell of one member is not a compound in Jolt: that member)
+        // S30 (Q12): a piece member of a cell: its sub-shape's user data is 1 + its index in the cell's piece keys. A
+        // cell of one member is decided from the bookkeeping first: Jolt may collapse it to the member's own shape,
+        // which can itself be a compound (a multi-part collision asset) whose user data is not ours (review S30a).
         if (k.kind == HitKind::Cell)
         {
-            uint32_t user     = 0;
-            bool singleMember = false;
+            uint32_t user = 0;
+            auto chunk    = impl->chunkColliders.find(hit.chunk);
+            bool single   = false;
+            if (chunk != impl->chunkColliders.end())
+                for (const ChunkColliders::Cell& cell : chunk->second.cells)
+                    if (cell.index == k.cell && cell.members == 1)
+                    {
+                        single = true;
+                        if (cell.pieceKeys.size() == 1) user = 1;
+                    }
+            if (!single)
             {
                 JPH::BodyLockRead lock(locks, r.mBodyID);
                 if (lock.Succeeded())
@@ -117,14 +127,8 @@ bool PhysicsWorld::raycast(SpaceId space, const Vec3& from, const Vec3& to, RayH
                         const uint32_t index = compound->GetSubShapeIndexFromID(r.mSubShapeID2, remainder);
                         user                 = compound->GetCompoundUserData(index);
                     }
-                    else
-                        singleMember = true;
                 }
             }
-            auto chunk = impl->chunkColliders.find(hit.chunk);
-            if (singleMember && chunk != impl->chunkColliders.end())
-                for (const ChunkColliders::Cell& cell : chunk->second.cells)
-                    if (cell.index == k.cell && cell.members == 1 && cell.pieceKeys.size() == 1) user = 1;
             if (user > 0 && chunk != impl->chunkColliders.end())
                 for (const ChunkColliders::Cell& cell : chunk->second.cells)
                     if (cell.index == k.cell && user <= cell.pieceKeys.size())

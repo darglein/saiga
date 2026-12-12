@@ -549,8 +549,8 @@ ctest -R test_core_ini --output-on-failure             # one test
     (78 tests; measured 6.4-6.6 s alone after the removal of the wall-clock tests (the MCP deadline tests had waited
     ~3 s of real time); S24: the streaming app tests 0.6 s, an app whose complete
     point and arrival generate the residency of a terrain space; measured 8.1-8.3 s alone after S26, 6.9 s before S24; S19d: 8.8 s, +0.2 s for the inspector, camera and freeze tests, the sixth tab's render test at 2 frames per tab), `test_engine_terrain_render` 6 s (goldens at 512 x 512 in
-    the S36 golden mode: cascades at 1024, the horizon map, ACES), `test_engine_content` 6 s (the test generator's
-    pyramids and the committed hashes), `test_vulkan_scene` 5.5 s, `test_vulkan_terrain` 5 s, the S36 lighting
+    the S36 golden mode: cascades at 1024, the horizon map, ACES), `test_engine_content` 6.7 s (the test generator's
+    pyramids and the committed hashes; S30a's v4 entry generates its 79 site chunks: +0.3 s), `test_vulkan_scene` 5.5 s, `test_vulkan_terrain` 5 s, the S36 lighting
     binaries `test_vulkan_shadows` 4 s (39 tests: cascade and horizon maps rendered per test), `test_engine_lighting_tools`
     4.7 s (34 tests: an EngineApp per test, the tab tests drive ImGui; measured 4.6-4.75 s after S36's UI rounds, the
     earlier 3.5 s line was stale), `test_engine_lighting_render` 3 s (goldens),

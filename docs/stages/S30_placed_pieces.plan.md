@@ -1017,6 +1017,22 @@ gate.
 `game_world` make every space build chunk colliders around bodies (§11), and `game_world` has none outside `--fort`.
 
 
+### Local review round 1 (S30a)
+
+One Fable reviewer, no blocking bugs; fixed in the main session:
+
+- `RayHit::piece` of a lone piece whose collider is a multi-part asset at a cell corner (identity rotation): Jolt
+  collapses the cell to the asset's own compound; the cell's bookkeeping decides a one-member cell first
+  (`PieceColliders.LoneMultiPartPieceAtACellCorner`, fails without the fix).
+- `setPieceStateBytes` of a piece placed earlier in the same phase: the state is validated at the apply too.
+- Imported overrides equal to the type's defaults are dropped (the store's invariant after a load).
+- A migrated state keeps non-finite values (`mergeJson(..., finiteOnly)`: the world API true, a load false).
+- Two types sharing a state struct name must have the same schema (fields, enum values, nested structs).
+- `place_piece`'s string owner: digits only, below 2^64.
+- Apply-time refusals logged once per chunk.
+- `CounterOnlyAtApply` asserts the unchanged store instead of computing an unused hash; the `importChunkPieces`
+  comment names the caller's checks; AGENTS.md's `test_engine_content` budget 6.7 s; World.h's comment placement.
+
 ## Results (S30b)
 
 (filled after the implementation)

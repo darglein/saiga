@@ -2509,10 +2509,18 @@ ApiResult WorldApi::placePiece(const Json& a)
     {
         if (a["owner"].is_string())
         {
+            // Digits only, no sign or whitespace, within 64 bits (strtoull wraps "-1" and saturates; review S30a)
             const std::string& s = a["owner"].string_value();
-            char* end            = nullptr;
-            owner                = std::strtoull(s.c_str(), &end, 10);
-            if (s.empty() || !end || *end != '\0') return ApiResult::failure("place_piece: owner: a decimal integer");
+            bool digits          = !s.empty() && s.size() <= 20;
+            for (char ch : s) digits = digits && ch >= '0' && ch <= '9';
+            owner = 0;
+            for (size_t i = 0; digits && i < s.size(); ++i)
+            {
+                const uint64_t d = uint64_t(s[i] - '0');
+                if (owner > (std::numeric_limits<uint64_t>::max() - d) / 10) digits = false;
+                owner = owner * 10 + d;
+            }
+            if (!digits) return ApiResult::failure("place_piece: owner: a decimal integer below 2^64");
         }
         else
         {
@@ -2564,7 +2572,7 @@ ApiResult WorldApi::setPieceState(const Json& a)
         if (!t->state.hasState())
             return ApiResult::failure("set_piece_state: the piece type '" + t->name + "' has no state");
         if (!a["state"].is_object()) return ApiResult::failure("set_piece_state: state: an object of fields");
-        if (!t->state.mergeJson(a["state"], bytes, &error))
+        if (!t->state.mergeJson(a["state"], bytes, &error, true))
             return ApiResult::failure("set_piece_state: state (" + t->state.name + "): " + error);
     }
     const bool light   = a["light"].is_bool() ? a["light"].bool_value() : v->lightOn;

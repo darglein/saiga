@@ -289,7 +289,7 @@ bool importState(const PieceTypeList::Entry& type, const PieceTypeTableRow& row,
         return false;
     }
     std::vector<uint8_t> bytes = info.defaultBytes;
-    if (!info.mergeJson(json, bytes, &error))
+    if (!info.mergeJson(json, bytes, &error, false))
     {
         error = "the state of piece type '" + type.name + "': " + error;
         return false;
@@ -345,6 +345,16 @@ bool importChunkPieces(const World& world, const ChunkId& chunk, const PieceType
         if (!importState(*t, *row, saved, current, migrations, o.state, e))
             return fail("the override of stamped piece " + std::to_string(o.counter) + ": " + e);
     }
+    // The store's invariant: an override equal to its type's defaults does not exist (a type that lost its state, a
+    // row saved without state or a migration can land on the defaults; review S30a)
+    out.overrides.erase(std::remove_if(out.overrides.begin(), out.overrides.end(),
+                                       [&](const PieceOverride& o)
+                                       {
+                                           const PieceTypeList::Entry* t =
+                                               world.pieceTypes().find(stamped[o.counter].type);
+                                           return o.lightOn == t->defaultLightOn() && o.state == t->state.defaultBytes;
+                                       }),
+                        out.overrides.end());
     return true;
 }
 

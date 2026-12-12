@@ -151,12 +151,30 @@ void PieceTypeList::validate(const CollisionAssetList& assets, const PhysicsConf
                                  std::to_string(kMaxPieceStateBytes) + ")");
         }
     }
-    // Two types sharing a state struct name must share its schema (one struct per name in SCHM)
+    // Two types sharing a state struct name must share its schema (one struct per name in SCHM): the version, the
+    // defaults and the field names and types of the struct and its nested structs (review S30a)
+    auto sameType = [](const SchemaType& x, const SchemaType& y)
+    {
+        if (x.name != y.name || x.version != y.version || x.fields.size() != y.fields.size()) return false;
+        for (size_t f = 0; f < x.fields.size(); ++f)
+            if (x.fields[f].name != y.fields[f].name || x.fields[f].type != y.fields[f].type ||
+                x.fields[f].enumValues != y.fields[f].enumValues)
+                return false;
+        return true;
+    };
+    auto sameState = [&](const PieceStateInfo& x, const PieceStateInfo& y)
+    {
+        if (x.version != y.version || x.defaultBytes != y.defaultBytes || !sameType(x.type, y.type) ||
+            x.nested.size() != y.nested.size())
+            return false;
+        for (size_t n = 0; n < x.nested.size(); ++n)
+            if (!sameType(x.nested[n], y.nested[n])) return false;
+        return true;
+    };
     for (size_t i = 0; i < entries_.size(); ++i)
         for (size_t j = 0; j < i; ++j)
             if (entries_[i].state.hasState() && entries_[i].state.name == entries_[j].state.name &&
-                (entries_[i].state.version != entries_[j].state.version ||
-                 entries_[i].state.defaultBytes != entries_[j].state.defaultBytes))
+                !sameState(entries_[i].state, entries_[j].state))
                 SAIGA_EXIT_ERROR("WorldSetup::pieceTypes: two state structs are named " + entries_[i].state.name);
 }
 
