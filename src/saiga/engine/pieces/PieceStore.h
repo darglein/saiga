@@ -53,7 +53,7 @@ struct PieceOverride
     }
 };
 
-struct ChunkPieces
+struct SAIGA_ENGINE_API ChunkPieces
 {
     // The next counter of a placed piece (counters are never reused in a chunk)
     uint32_t nextCounter = 0;
