@@ -1,6 +1,6 @@
 # S30: Placed pieces (simplified)
 
-Status: plan, not implemented. Written 2026-12-12 on branch `stage-s30`, based on `master` at 36c5a2fd5 (S29b merged;
+Status: S30a implemented (Results (S30a)); S30b planned. Written 2026-12-12 on branch `stage-s30`, based on `master` at 36c5a2fd5 (S29b merged;
 Jolt v5.7.0 plus the height-field fixes, double precision).
 
 **Simplified stage (user decision, binding).** S30 implements tier 1p of §12.5 **without merging and without
@@ -954,7 +954,68 @@ terrain edits do not move pieces; stamped pieces drawn near only.
 
 ## Results (S30a)
 
-(filled after the implementation)
+S30a (plan steps 1-14) is implemented on `stage-s30a` (stacked on `stage-s30`). Measurements on the 24-thread desktop
+(GCC RelWithDebInfo with asserts, the CI recipe with `SAIGA_WARNINGS_AS_ERRORS`; the games from a second build with
+Clang 19, samples and `SAIGA_CONTENT_UBSAN`).
+
+**Commits**: the engine core of steps 1-4 with the code of steps 8-9 (one commit: `World.cpp`'s hooks, the render
+system and the cells share the notification `onPiecesChanged`); the v4 entry of `content_hashes.json` (dedicated); the
+blob `PIEC` and the directory `RPCE` / `CIDX` 3 (steps 5-6); the golden saves (step 7, dedicated); the render and
+collider tests (steps 8-9); the world API and the tools (step 10); the scenarios (step 11); the render test (step 12)
+and its golden `pieces_wall` (dedicated, lavapipe, Mesa with LLVM 21.1.8); `game_world --fort` (step 13); docs (step
+14).
+
+**Deviations** (the smallest sound change each):
+
+- `pieceNeighbours`: the closed 15-axis test with the box grown by 1 cm on every axis (as Q13 specifies) makes blocks
+  that touch at an edge neighbours, so in a 4 x 3 wall of touching 1 m blocks a middle block has **8** neighbours and a
+  corner **3** (the plan's 4 and 2 assumed face contacts only). The tests (`Pieces.Neighbours`, `builds_a_wall`)
+  expect 8 / 3; the definition is unchanged.
+- `builds_a_wall`: two hits of **50** (not 40: two hits of 40 leave 20 of 100), and the test's policy removes the
+  broken block **and the blocks it carried** (its column, found with `piecesInBox`): a 1 m hole cannot pass the 1.8 m
+  test character. The character is the host's player as planned.
+- `RecordingRenderSink::instanceSetAt` skips piece sets (all keys of the slots 253 / 254) and `pieceSetAt` finds
+  them: Risk 1 removed instead of relying on handles only (an existing test with pieces in a region with a content
+  set no longer asserts).
+- `PIEC` / `RPCE` type table: it lists the types of the placed pieces **and of the stamped pieces with overrides** (an
+  override's state is decoded through its type's saved struct; the type name comes from the loaded plan's stamped
+  list). A load also checks that a pieces chunk lies in an open-world space.
+- A cell of one member is not a compound in Jolt (`StaticCompoundShapeSettings` returns the member): `RayHit::piece`
+  maps such a hit to the cell's only piece.
+- `CounterOnlyAtApply`: the reservation of `stepNetworkOnly` is covered by its flush (a placement between steps after
+  it gets the next counter); the refused and aborted placements leave `hash()` unchanged (the abort case compares
+  `hash()`, the refused case the stored counter and pieces).
+- `enclosed_stamped_pieces` is not in S30a: it has only network variants (S30b).
+- `game_world --fort`: the fort stands on the **flattest spot of the first 200 m** in front of the start camera
+  (nearest of equally flat ones; exactly 40 m put it on the start hill's steep flank), its gate towards the camera;
+  the camera moves to 24 m in front of the gate, 12 m up. The torch mesh (post and flame) uses one glowing material (a
+  material is per mesh).
+- `test_engine_content`: 6.35 s before, **6.66 s** after (+0.31 s, above the plan's 0.1 s). The v4 entry's digest
+  generates every site chunk of the v4 plan (79 chunks, the digest's definition) and no other test of the binary
+  generates v4 chunks, so `hashCheckCache()` (already shared, now `contentTestSetup(4)`) cannot help; the hash-file
+  tests that shared it moved to the v4 setup (it checks every older entry).
+- `test_engine_save`'s `SaveSections.OrderErrors` lists `PIEC` in the expected section order.
+
+**S30a window** (Q1) as planned: piece writes on a World with a transport stop the program ("piece writes over the
+network come with S30b"), the tools and `checkPlacePiece` / `checkPieceKey` answer with that error, a load with
+`PIEC` / `RPCE` into such a World is refused, `fort_is_built` and the piece scenarios are local-only, `game_world --coop
+--fort` is a command-line error. `onPiecesChanged`'s `Replaced` and `PieceCodec`'s per-chunk form are ready for S30b.
+
+**Tests** (alone on lavapipe, wall clock incl. process start): `test_engine_pieces` 0.10 s (29 tests),
+`test_engine_piece_scenarios` 0.15 s (3 scenarios x 3 single-world variants; `builds_a_wall` within 200 steps, the
+others within 100), `test_engine_piece_render` 0.26 s (the golden 0.25 s). Existing binaries after S30a:
+`test_engine_physics_content` 0.27 s, `test_engine_world_api` 0.36 s, `test_engine_save` 0.61 s. Full `ctest --parallel
+4` (GCC): 135 of 135 pass, on the default device and on lavapipe. Game scenarios (Clang build, headless):
+`game_world` 6 passed (`lamp_hand_switch_holds`, `fort_is_built`, 3 variants each), `game_platformer` 78,
+`game_racing` 24, `game_flight` 39.
+
+**Screenshots** (headless, `--fort`): at 12:00 the fort (walls of two rows with the gate gap, the pillars, the torch
+posts) on the slope below the start hill; at 22:00 the six torch lights light the walls and the ground around the
+gate.
+
+**Benchmarks**: not run (R-TEST-2, reported only per Q2): no benchmark world creates pieces; the piece types of
+`game_world` make every space build chunk colliders around bodies (§11), and `game_world` has none outside `--fort`.
+
 
 ## Results (S30b)
 
