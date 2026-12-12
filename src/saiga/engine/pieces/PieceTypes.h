@@ -32,7 +32,8 @@ using PieceTypeId = uint16_t;
 // The engine's instance key slots of pieces (§12.5, Q4); 255 is the prefab static parts of the content render sets
 constexpr uint32_t kPlacedPieceSlot  = 253;
 constexpr uint32_t kStampedPieceSlot = 254;
-// Placed pieces per chunk (a placement beyond it is refused); the state bytes of one piece
+// Placed pieces per chunk (a placement beyond it is refused) and stamped pieces per chunk (a plan beyond it is a
+// generation error: it bounds the overrides and removals); the state bytes of one piece
 constexpr size_t kMaxChunkPieces     = 4096;
 constexpr size_t kMaxPieceStateBytes = 256;
 // The counters of placed pieces stay below 2^24 (the render key slot << 24 | counter); never reused in a chunk

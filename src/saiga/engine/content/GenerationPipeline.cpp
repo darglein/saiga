@@ -414,6 +414,20 @@ std::string GenerationPipeline::validateEntities(const World& world, const Gener
                            "), piece " + std::to_string(pi) + ": unknown piece type \"" + prefab.pieces[pi].type +
                            "\" (WorldSetup::pieceTypes)";
         }
+    // S30: at most kMaxChunkPieces stamped pieces per chunk (it bounds a chunk's overrides and removals, so a chunk's
+    // piece modifications always fit a ChunkSnapshot; PR review)
+    for (const auto& sp : plans.spaces)
+        for (const auto& [chunk, sites] : sp->plan->sitesByChunk)
+        {
+            size_t candidates = 0;
+            for (uint32_t si : sites) candidates += sp->prefabs[si]->pieces.size();
+            if (candidates <= kMaxChunkPieces) continue;
+            const size_t n = computeStampedPieceList(*sp, chunk).size();
+            if (n > kMaxChunkPieces)
+                return "space " + std::to_string(chunk.space) + " chunk (" + std::to_string(chunk.x) + ", " +
+                       std::to_string(chunk.z) + "): " + std::to_string(n) + " stamped pieces (at most " +
+                       std::to_string(kMaxChunkPieces) + ")";
+        }
     return {};
 }
 
