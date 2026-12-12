@@ -212,6 +212,9 @@ class SAIGA_ENGINE_API Replication final : public NetIdResolver
     // PieceModification of the space with fewer than kMaxPieceEntries entries, else as a new entry (the list order is
     // application order)
     void appendPiece(SpaceId space, PieceEntry&& entry);
+    // Reserve (S30b): capacity for one more piece entry of a space, so the appendPiece after the store changed
+    // allocates nothing (the outer list, the last entry's pieces or a spare vector for a new entry; PR review)
+    void reservePiece(SpaceId space);
     const std::vector<HostStateEntry>& hostStateList() const { return hostStates; }
     // A committed host load: the entries describe the replaced state (the load's snapshot follows from onHostLoad)
     void clearHostStates()
@@ -278,6 +281,7 @@ class SAIGA_ENGINE_API Replication final : public NetIdResolver
     size_t hostStatesSent = 0;
     // Entry buffers of reserveTombstones (capacity reserved), taken by appendTombstone for new entries
     std::vector<std::vector<TombstoneEntry>> spareTombstones;
+    std::vector<PieceEntry> sparePieces;  // reservePiece's vector of a new PieceModification entry
     // S23b, client Resync: S22's store and the chunk records together, then onTerrainChanged per cleared chunk with
     // deltas and onRecordChanged per cleared record
     void clearReplicatedChunkState();

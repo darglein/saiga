@@ -1115,3 +1115,9 @@ No blocking bug; fixed in the main session:
 - Tests: `QueuedEntriesApplyAfterTheSnapshot` (queued piece entries above the snapshot's sequence apply in order; a
   queued desync re-requests), `SnapshotWithoutPiecesClearsModifications` (fails without the clearing),
   `EntriesOnlyToSubscribers` (per-peer filtering with two clients), the decoder's pose / slot / counter cases.
+
+### CodeRabbit rounds (S30b, #138)
+
+Round 1: the stamped-piece cap per chunk (fixed in S30a; bounds a snapshot's overrides), the cap test with overrides.
+Round 2: the piece entry's capacity is reserved before the store changes (`Replication::reservePiece`: the last
+entry's pieces or a spare vector for a new entry), so the append after the commit cannot throw.
