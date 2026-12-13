@@ -66,6 +66,72 @@ std::vector<ChunkId> PieceStore::chunksOf(SpaceId space) const
     return out;
 }
 
+void PieceStore::insertPlaced(const ChunkId& chunk, PlacedPiece&& piece)
+{
+    ChunkPieces& c     = map[chunk];
+    const uint32_t key = piece.counter;
+    auto it            = std::lower_bound(c.placed.begin(), c.placed.end(), key,
+                                          [](const PlacedPiece& a, uint32_t k) { return a.counter < k; });
+    c.placed.insert(it, std::move(piece));
+    c.nextCounter = std::max(c.nextCounter, key + 1);
+}
+
+void PieceStore::remove(const PieceKey& key)
+{
+    ChunkPieces& c         = map[key.chunk];
+    const uint32_t counter = key.key.counter;
+    auto byCounter         = [](const auto& a, uint32_t k) { return a.counter < k; };
+    if (key.stamped())
+    {
+        auto it = std::lower_bound(c.removedStamped.begin(), c.removedStamped.end(), counter);
+        if (it == c.removedStamped.end() || *it != counter) c.removedStamped.insert(it, counter);
+        auto o = std::lower_bound(c.overrides.begin(), c.overrides.end(), counter, byCounter);
+        if (o != c.overrides.end() && o->counter == counter) c.overrides.erase(o);
+    }
+    else
+    {
+        auto it = std::lower_bound(c.placed.begin(), c.placed.end(), counter, byCounter);
+        if (it != c.placed.end() && it->counter == counter) c.placed.erase(it);
+    }
+    eraseIfEmpty(key.chunk);
+}
+
+void PieceStore::update(const PieceKey& key, bool lightOn, const std::vector<uint8_t>& state, bool defaultLightOn,
+                        const std::vector<uint8_t>& defaultState)
+{
+    ChunkPieces& c         = map[key.chunk];
+    const uint32_t counter = key.key.counter;
+    if (key.stamped())
+    {
+        auto o            = std::lower_bound(c.overrides.begin(), c.overrides.end(), counter,
+                                             [](const PieceOverride& a, uint32_t k) { return a.counter < k; });
+        const bool exists = o != c.overrides.end() && o->counter == counter;
+        if (lightOn == defaultLightOn && state == defaultState)
+        {
+            if (exists) c.overrides.erase(o);
+        }
+        else if (exists)
+        {
+            o->lightOn = lightOn;
+            o->state   = state;
+        }
+        else
+        {
+            PieceOverride v;
+            v.counter = counter;
+            v.lightOn = lightOn;
+            v.state   = state;
+            c.overrides.insert(o, std::move(v));
+        }
+    }
+    else if (PlacedPiece* p = c.findPlaced(counter))
+    {
+        p->lightOn = lightOn;
+        p->state   = state;
+    }
+    eraseIfEmpty(key.chunk);
+}
+
 uint32_t PieceStore::reserved(const ChunkId& chunk) const
 {
     auto it = reservations.find(chunk);

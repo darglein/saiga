@@ -14,7 +14,8 @@
 // applies: parts with sequence <= the snapshot's are dropped, the rest applied each at current + 1. Live parts of a
 // Synced chunk apply at current + 1; a gap (or a queue above kMaxQueuedPartsPerChunk) re-requests the chunk: Pending
 // with a new ticket, its present state kept until the new snapshot. An unsubscribed chunk's state is dropped (D10:
-// records, entries, the samples of its closed range that no other subscribed chunk contains). The interest is staged
+// records, entries, the samples of its closed range that no other subscribed chunk contains, S30b: its piece
+// modifications; the stamped pieces of the plan stay). The interest is staged
 // in phase 8 and applied by commit() (abort() discards it; re-requests and `all` subscriptions stay unsent until a
 // committed phase 8 sent them).
 
@@ -22,6 +23,7 @@
 
 #include "saiga/core/math/ChunkId.h"
 #include "saiga/engine/content/ContentMessages.h"
+#include "saiga/engine/net/PieceMessages.h"
 #include "saiga/engine/terrain/TerrainEdit.h"
 #include "saiga/export.h"
 
@@ -51,13 +53,20 @@ class SAIGA_ENGINE_API ClientChunkSync
         Pending,
         Synced
     };
-    // A live part or tombstone entry queued behind a pending snapshot
+    // A live part, tombstone entry or piece entry (S30b) queued behind a pending snapshot
     struct Queued
     {
-        bool tombstone    = false;
+        enum class Kind : uint8_t
+        {
+            Part,
+            Tombstone,
+            Piece
+        };
+        Kind kind         = Kind::Part;
         uint32_t sequence = 0;
         TerrainPart part;
         TombstoneEntry entry;
+        PieceEntry piece;
     };
     struct Entry
     {
@@ -101,6 +110,11 @@ class SAIGA_ENGINE_API ClientChunkSync
     void onIndex(uint8_t from, const uint8_t* data, size_t size);
     void onTerrainModification(uint8_t from, const uint8_t* data, size_t size);
     void onTombstoneModification(uint8_t from, const uint8_t* data, size_t size);
+    // S30b: the host's piece writes (validated as a whole; per entry by the chunk's state; a Synced chunk's place of an
+    // existing counter or a removal / update of a piece it does not have is a desync: counted as a gap, re-requested).
+    // Exception: the state bytes of an update of a placed piece are checked at the apply (the piece's type may come
+    // from an earlier entry or the queue), so a message can apply some entries before such an entry re-requests
+    void onPieceModification(uint8_t from, const uint8_t* data, size_t size);
 
     // ---- phase 8 (Replication::extract, also stepNetworkOnly) and the step end
     void extract();
@@ -154,6 +168,16 @@ class SAIGA_ENGINE_API ClientChunkSync
     void applyParts(SpaceId space, const std::vector<const TerrainPart*>& parts);
     // Applies one tombstone entry; false: its placement version is not the chunk's effective one
     bool applyTombstone(SpaceId space, const TombstoneEntry& e);
+    // S30b: applies one piece entry at the chunk's current + 1 (as the host: the store, the next-counter max rule, the
+    // sequence, onPiecesChanged); Desync: the chunk lacks the piece or has the placed counter; Invalid: an update's
+    // state is not a value of the piece's type (error set)
+    enum class PieceApply : uint8_t
+    {
+        Applied,
+        Desync,
+        Invalid
+    };
+    PieceApply applyPiece(SpaceId space, const PieceEntry& e, std::string& error);
     // Applies the queue of a chunk whose state is current (after a snapshot or an index); false after a re-request
     bool drainQueue(const ChunkId& chunk, std::vector<Queued> queue);
     // D10: the chunk's state goes (unsubscribed)

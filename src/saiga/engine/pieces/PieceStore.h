@@ -8,7 +8,7 @@
 // modifications, in ChunkId order: the placed pieces (by counter), the removed stamped pieces and the state / light
 // overrides of stamped pieces. A chunk has an entry iff a field differs from the default; entries are never evicted
 // (modification state stays in memory, S25 G2). Plus the step-scoped reservations of placed counters (Q4) and the
-// counters of PieceStats. Written only by the World's piece writes, loads (and, S30b, the client's sync).
+// counters of PieceStats. Written only by the World's piece writes, loads and the client's chunk sync (S30b).
 
 #pragma once
 
@@ -102,6 +102,16 @@ class SAIGA_ENGINE_API PieceStore
     void clear() { map.clear(); }
     // The chunks of a space in ChunkId order
     std::vector<ChunkId> chunksOf(SpaceId space) const;
+
+    // The store side of one applied piece write (the host's applies and a client's live entries, S30b); the caller
+    // checked existence and the caps, sets the sequence and notifies. insertPlaced: in counter order, nextCounter =
+    // max(nextCounter, counter + 1) (Q4). remove: a placed piece is erased, a stamped one's counter goes into
+    // removedStamped (its override erased). update: the light switch and the state of a placed piece, or the override
+    // of a stamped one (erased when both equal the type's defaults)
+    void insertPlaced(const ChunkId& chunk, PlacedPiece&& piece);
+    void remove(const PieceKey& key);
+    void update(const PieceKey& key, bool lightOn, const std::vector<uint8_t>& state, bool defaultLightOn,
+                const std::vector<uint8_t>& defaultState);
 
     // Step-scoped reservations of placed counters (Q4): handed out by placePiece during a step; each is released when
     // its placement applies or is refused (PR review: a settled placement no longer counts against the cap), the rest

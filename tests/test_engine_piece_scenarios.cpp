@@ -4,14 +4,17 @@
  * See LICENSE file for more information.
  */
 
-// The piece scenarios (docs/engine_design.md §12.5, §17.2; S30a): the single-world variants (plain, repeat with varying
-// threads, save/load with the directory round trip); S30a registers them local-only (piece writes are refused on a
-// networked World until S30b, Q1). builds_a_wall (the §22 acceptance) on the flat piece setup with a test-only builder
-// system; stamped_pieces_change on the content setup v4 (its test_piece_wall site); pieces_in_streaming_world on the
-// streaming setup's flat space.
+// The piece scenarios (docs/engine_design.md §12.5, §17.2; S30): every variant (plain, repeat with varying threads,
+// save/load with the directory round trip; S30b: host + client with delay 0 and 2 and asynchronous, the clients'
+// pieces compared by compareChunks incl. the next counter). builds_a_wall (the §22 acceptance) on the flat piece setup
+// with a test-only builder system; stamped_pieces_change on the content setup v4 (its test_piece_wall site);
+// pieces_in_streaming_world on the streaming setup's flat space; enclosed_stamped_pieces (S30b, the network variants
+// only) on a test-local setup whose enclosed authored space is a site of the test prefab test_piece_cellar.
 
 #include "saiga/engine/content/ContentCache.h"
 #include "saiga/engine/content/GenerationPipeline.h"
+#include "saiga/engine/content/GeneratorList.h"
+#include "saiga/engine/content/gen/AuthoredSpaceGenerator.h"
 #include "saiga/engine/physics/PhysicsWorld.h"
 #include "saiga/engine/pieces/PieceRenderSystem.h"
 #include "saiga/engine/streaming/ChunkResidency.h"
@@ -152,8 +155,23 @@ WorldSetup streamingPieceSetup()
     return s;
 }
 
+// S30b: the flat piece setup whose enclosed space (1, "cellar", 2 x 2 chunks) is an authored site of test_piece_cellar
+// (test_piece_wall's pieces without its terrain patch) at (384, 0, 384) (no terrain, no modifications: the client has
+// its stamped pieces from the plan)
+constexpr GeneratorId kPieceCellarGenerator = 2;
+WorldSetup enclosedPieceSetup()
+{
+    WorldSetup s    = flatScenarioSetup();
+    s.dataDirectory = std::string(SAIGA_PROJECT_SOURCE_DIR) + "/data/tests/engine";
+    s.generators    = [](GeneratorList& l)
+    { l.add(kPieceCellarGenerator, std::make_shared<AuthoredSpaceGenerator>("piece_cellar", "test_piece_cellar", 1)); };
+    s.config.spaceTemplates[1].generator = kPieceCellarGenerator;
+    return s;
+}
+
 WorldSetup scenarioSetup(const std::string& name)
 {
+    if (name == "enclosed_stamped_pieces") return enclosedPieceSetup();
     if (name == "stamped_pieces_change") return ContentTest::contentTestSetup(4, v4Cache());
     if (name == "pieces_in_streaming_world") return streamingPieceSetup();
     return flatScenarioSetup();
@@ -183,10 +201,19 @@ PieceKey pieceBelow(World& w, SpaceId space, double x, double z, double y0, doub
     return hit.hasPiece ? hit.piece : PieceKey();
 }
 
+// The pieces of a chunk drawn on a peer's recording sink (0: the host)
+size_t drawnPieces(ScenarioWorld& w, const ChunkId& c, int peer)
+{
+    RegionId r;
+    r.space                                     = c.space;
+    r.x                                         = c.x;
+    r.z                                         = c.z;
+    const RecordingRenderSink::InstanceSet* set = w.renderSink(peer).pieceSetAt(r);
+    return set ? set->instances.size() : 0;
+}
+
 void registerPieceScenarios(ScenarioList& list)
 {
-    // S30a (Q1): local-only until S30b
-    const bool localOnly = true;
     // The §22 acceptance: a builder places a 4 x 3 wall one block every 5 steps and two torches on top, then breaks
     // the middle bottom block (two hits of 50; the test's policy removes the blocks it carried). A character walks
     // into the wall and is stopped, then walks through the gap
@@ -196,7 +223,8 @@ void registerPieceScenarios(ScenarioList& list)
         {
             const Vec3 origin = Vec3(100, 0, 99 - kGapColumn);
             const double z    = origin.z() + kGapColumn + 0.5;
-            const Entity p    = CharacterTest::spawnCharacterPlayer(w, Vec3(95, 0, z));
+            // The host's player in every variant (delay 2 and the asynchronous variant do not move it)
+            const Entity p = CharacterTest::spawnCharacterPlayer(w, Vec3(95, 0, z), uint8_t(0));
             WallBuilder b;
             b.origin       = origin;
             b.owner        = w.world().read<Player>(p).characterId;
@@ -239,79 +267,148 @@ void registerPieceScenarios(ScenarioList& list)
                 w.stepUntil([&]() { return w.world().read<Transform>(p).position().x() > origin.x() + 1.5; }, 100);
             w.check(through, "the character walked through the gap (x " +
                                  str(w.world().read<Transform>(p).position().x()) + ")");
-        },
-        localOnly);
+            // S30b: every client has the wall with its hole, draws it and lights its torches (compareChunks compares
+            // the chunks after the final sync)
+            for (int peer = 1; peer <= w.clientCount(); ++peer)
+            {
+                World& cw       = w.client(peer);
+                const ChunkId c = chunkAt(0, 0, 0);
+                auto inWall     = [&]()
+                { return cw.piecesInBox(0, origin + Vec3(0, -1, -1), origin + Vec3(1, 10, 6)).size(); };
+                const bool synced = w.stepUntil(
+                    [&]()
+                    {
+                        return inWall() == size_t(kWallPieces - kRows) &&
+                               drawnPieces(w, c, peer) == size_t(kWallPieces - kRows);
+                    },
+                    100);
+                const std::string on = " on client " + std::to_string(peer);
+                w.check(synced, "the wall with its hole" + on + " (" + std::to_string(inWall()) + " pieces, " +
+                                    std::to_string(drawnPieces(w, c, peer)) + " drawn)");
+                w.check(w.renderSink(peer).lightListLights() == 2,
+                        "two torch lights" + on + " (" + std::to_string(w.renderSink(peer).lightListLights()) + ")");
+            }
+        });
     // The stamped pieces of test_piece_wall: one removed (its collider goes: the ray hits the block below), another's
     // state overridden; a player at the site keeps the chunk's colliders and render sets
-    list.add(
-        "stamped_pieces_change",
-        [](ScenarioWorld& w)
-        {
-            ChunkId c;
-            Vec3 site = Vec3::Zero();
-            for (const Site& s : w.world().generation().space(0).plan->sites)
-                if (s.prefab == "test_piece_wall")
-                {
-                    site = Vec3(double(s.x), 0, double(s.z));
-                    c    = chunkAt(0, int32_t(s.x / 256), int32_t(s.z / 256));
-                }
-            const double y = w.world().terrainHeight(0, site.x(), site.z());
-            CharacterTest::spawnCharacterPlayer(w, site + Vec3(0, y, 4));
-            w.step(3);
-            PieceKey top;
-            top.chunk             = c;
-            top.key.generatorSlot = kStampedPieceSlot;
-            top.key.counter       = 3;  // the block on top of block 1 (the prefab's order)
-            PieceKey below        = top;
-            below.key.counter     = 1;
-            w.check(pieceBelow(w.world(), 0, site.x(), site.z(), y + 6) == top, "the ray hits the top block");
-            w.check(pieceInstances(w, c) == 5, "the piece set holds the five stamped pieces");
-            w.world().removePiece(top);
-            BlockState s;
-            s.health = 7;
-            w.world().setPieceState(below, s);
-            w.step(3);
-            w.check(pieceBelow(w.world(), 0, site.x(), site.z(), y + 6) == below,
-                    "the removed block's collider is gone");
-            w.check(w.world().pieceState<BlockState>(below).health == 7, "the override holds");
-            w.check(pieceInstances(w, c) == 4, "the piece set lost the removed block");
-        },
-        localOnly);
+    list.add("stamped_pieces_change",
+             [](ScenarioWorld& w)
+             {
+                 ChunkId c;
+                 Vec3 site = Vec3::Zero();
+                 for (const Site& s : w.world().generation().space(0).plan->sites)
+                     if (s.prefab == "test_piece_wall")
+                     {
+                         site = Vec3(double(s.x), 0, double(s.z));
+                         c    = chunkAt(0, int32_t(s.x / 256), int32_t(s.z / 256));
+                     }
+                 const double y = w.world().terrainHeight(0, site.x(), site.z());
+                 CharacterTest::spawnCharacterPlayer(w, site + Vec3(0, y, 4));
+                 w.step(3);
+                 PieceKey top;
+                 top.chunk             = c;
+                 top.key.generatorSlot = kStampedPieceSlot;
+                 top.key.counter       = 3;  // the block on top of block 1 (the prefab's order)
+                 PieceKey below        = top;
+                 below.key.counter     = 1;
+                 w.check(pieceBelow(w.world(), 0, site.x(), site.z(), y + 6) == top, "the ray hits the top block");
+                 w.check(pieceInstances(w, c) == 5, "the piece set holds the five stamped pieces");
+                 w.world().removePiece(top);
+                 BlockState s;
+                 s.health = 7;
+                 w.world().setPieceState(below, s);
+                 w.step(3);
+                 w.check(pieceBelow(w.world(), 0, site.x(), site.z(), y + 6) == below,
+                         "the removed block's collider is gone");
+                 w.check(w.world().pieceState<BlockState>(below).health == 7, "the override holds");
+                 w.check(pieceInstances(w, c) == 4, "the piece set lost the removed block");
+                 // S30b: the clients follow (the removal and the override are live entries)
+                 for (int peer = 1; peer <= w.clientCount(); ++peer)
+                 {
+                     World& cw         = w.client(peer);
+                     const bool synced = w.stepUntil(
+                         [&]()
+                         {
+                             return !cw.piece(top) && cw.pieceState<BlockState>(below).health == 7 &&
+                                    drawnPieces(w, c, peer) == 4;
+                         },
+                         100);
+                     w.check(synced, "the removal and the override on client " + std::to_string(peer));
+                 }
+             });
     // A wall in a chunk of the streaming world's flat space that the player leaves beyond the kept distance and enters
     // again: its colliders and render set are rebuilt with the pieces
-    list.add(
-        "pieces_in_streaming_world",
-        [](ScenarioWorld& w)
-        {
-            const SpaceId flat = StreamingTest::spaceNamed(w.world(), "test_flat");
-            const Vec3 at      = Vec3(1000.5, 0, 1000.5);
-            const Entity p     = w.spawnPlayer(at + Vec3(0, 0, 5));
-            w.edit(p, [flat, at](World& world, Entity e)
-                   { world.moveToSpace(e, flat, at + Vec3(0, 0, 5), Quat::Identity()); });
-            w.step(3);
-            for (int i = 0; i < 3; ++i)
-                w.world().placePiece(flat, kBlock, at + Vec3(0, double(i), 0), Quat::Identity(), 1);
-            const ChunkId c = w.world().chunkAt(flat, at.x(), at.z());
-            w.stepUntil([&]() { return w.world().chunkReady(flat, at.x(), at.z()); }, 60);
-            w.step(2);
-            double y = 0;
-            w.check(pieceBelow(w.world(), flat, at.x(), at.z(), 10, &y).valid(), "the wall collides");
-            w.check(pieceInstances(w, c) == 3, "the wall is drawn");
-            // Away (2 km) and back
-            w.edit(p, [flat, at](World& world, Entity e)
-                   { world.moveToSpace(e, flat, at + Vec3(2000, 0, 2000), Quat::Identity()); });
-            w.stepUntil([&]() { return w.world().residency().state(c) == ChunkState::None; }, 120);
-            w.check(w.world().residency().state(c) == ChunkState::None, "the chunk left the residency");
-            w.check(pieceInstances(w, c) == 0, "the set went with the player");
-            w.edit(p, [flat, at](World& world, Entity e)
-                   { world.moveToSpace(e, flat, at + Vec3(0, 0, 5), Quat::Identity()); });
-            w.stepUntil([&]() { return w.world().chunkReady(flat, at.x(), at.z()); }, 120);
-            w.step(2);
-            w.check(pieceBelow(w.world(), flat, at.x(), at.z(), 10, &y).valid(), "the wall collides again");
-            w.check(std::abs(y - 3) < 1e-3, "on its top (y " + str(y) + ")");
-            w.check(pieceInstances(w, c) == 3, "the wall is drawn again");
-        },
-        localOnly);
+    list.add("pieces_in_streaming_world",
+             [](ScenarioWorld& w)
+             {
+                 const SpaceId flat = StreamingTest::spaceNamed(w.world(), "test_flat");
+                 const Vec3 at      = Vec3(1000.5, 0, 1000.5);
+                 const Entity p     = w.spawnPlayer(at + Vec3(0, 0, 5));
+                 w.world().moveToSpace(p, flat, at + Vec3(0, 0, 5), Quat::Identity());
+                 w.step(3);
+                 for (int i = 0; i < 3; ++i)
+                     w.world().placePiece(flat, kBlock, at + Vec3(0, double(i), 0), Quat::Identity(), 1);
+                 const ChunkId c = w.world().chunkAt(flat, at.x(), at.z());
+                 w.stepUntil([&]() { return w.world().chunkReady(flat, at.x(), at.z()); }, 60);
+                 w.step(2);
+                 double y = 0;
+                 w.check(pieceBelow(w.world(), flat, at.x(), at.z(), 10, &y).valid(), "the wall collides");
+                 w.check(pieceInstances(w, c) == 3, "the wall is drawn");
+                 // Away (2 km) and back
+                 w.world().moveToSpace(p, flat, at + Vec3(2000, 0, 2000), Quat::Identity());
+                 w.stepUntil([&]() { return w.world().residency().state(c) == ChunkState::None; }, 120);
+                 w.check(w.world().residency().state(c) == ChunkState::None, "the chunk left the residency");
+                 w.check(pieceInstances(w, c) == 0, "the set went with the player");
+                 w.world().moveToSpace(p, flat, at + Vec3(0, 0, 5), Quat::Identity());
+                 w.stepUntil([&]() { return w.world().chunkReady(flat, at.x(), at.z()); }, 120);
+                 w.step(2);
+                 w.check(pieceBelow(w.world(), flat, at.x(), at.z(), 10, &y).valid(), "the wall collides again");
+                 w.check(std::abs(y - 3) < 1e-3, "on its top (y " + str(y) + ")");
+                 w.check(pieceInstances(w, c) == 3, "the wall is drawn again");
+                 // S30b: the client re-subscribed the chunk; its snapshot carries the wall
+                 for (int peer = 1; peer <= w.clientCount(); ++peer)
+                 {
+                     World& cw         = w.client(peer);
+                     const bool synced = w.stepUntil(
+                         [&]() { return cw.pieces().find(c) && cw.pieces().find(c)->placed.size() == 3; }, 100);
+                     w.check(synced, "the wall's pieces on client " + std::to_string(peer));
+                 }
+             });
+    // S30b (network variants only): the stamped pieces of an enclosed authored space exist, are drawn and collide on
+    // the clients from the plan; no snapshot carries pieces (an enclosed space has no modifications)
+    list.add("enclosed_stamped_pieces",
+             [](ScenarioWorld& w)
+             {
+                 const SpaceId cellar = 1;
+                 const Vec3 site      = Vec3(384, 0, 384);
+                 const ChunkId c      = chunkAt(cellar, 1, 1);
+                 // A character (the host builds the cells around characters; the client around its own players)
+                 const Entity p = CharacterTest::spawnCharacterPlayer(w, site + Vec3(0, 0, 4));
+                 w.world().moveToSpace(p, cellar, site + Vec3(0, 0, 4), Quat::Identity());
+                 w.step(3);
+                 w.check(pieceCount(w.world(), c) == 5, "the host has the five stamped pieces");
+                 for (int peer = 0; peer <= w.clientCount(); ++peer)
+                 {
+                     World& pw = peer == 0 ? w.world() : w.client(peer);
+                     const std::string on =
+                         peer == 0 ? std::string(" on the host") : " on client " + std::to_string(peer);
+                     PieceKey top;
+                     top.chunk             = c;
+                     top.key.generatorSlot = kStampedPieceSlot;
+                     top.key.counter       = 3;
+                     const bool ready      = w.stepUntil(
+                         [&]()
+                         {
+                             return pieceCount(pw, c) == 5 && drawnPieces(w, c, peer) == 5 &&
+                                    pieceBelow(pw, cellar, site.x(), site.z(), 6) == top;
+                         },
+                         100);
+                     w.check(ready, "five stamped pieces, drawn and colliding" + on + " (" +
+                                        std::to_string(pieceCount(pw, c)) + " pieces, " +
+                                        std::to_string(drawnPieces(w, c, peer)) + " drawn)");
+                     w.check(pw.pieces().empty(), "no piece modifications" + on);
+                 }
+             });
 }
 
 struct Case
@@ -328,7 +425,9 @@ std::vector<Case> allCases()
     ScenarioOptions options;
     options.networkVariants = true;
     for (const auto& e : list.entries())
-        for (ScenarioVariant v : variantsFor(e, options)) cases.push_back(Case{e.name, v});
+        for (ScenarioVariant v : variantsFor(e, options))
+            // enclosed_stamped_pieces checks the clients (S30b): the network variants only
+            if (e.name != "enclosed_stamped_pieces" || networkOf(v).enabled) cases.push_back(Case{e.name, v});
     return cases;
 }
 }  // namespace

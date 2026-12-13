@@ -9,6 +9,7 @@
 #include "saiga/core/util/assert.h"
 #include "saiga/engine/content/ChunkRecords.h"
 #include "saiga/engine/net/WireFormat.h"
+#include "saiga/engine/pieces/PieceCodec.h"
 #include "saiga/engine/terrain/TerrainDeltaCodec.h"
 
 #include <zstd.h>
@@ -20,7 +21,7 @@ namespace Engine
 namespace
 {
 constexpr size_t kZstdBodyBytes  = 1024;
-constexpr uint8_t kSnapshotFlags = kSnapshotZstd | kSnapshotDeltas | kSnapshotRecord | kSnapshotBase;
+constexpr uint8_t kSnapshotFlags = kSnapshotZstd | kSnapshotDeltas | kSnapshotRecord | kSnapshotBase | kSnapshotPieces;
 
 uint64_t keyValue(const InstanceKey& k)
 {
@@ -150,6 +151,16 @@ void encodeChunkSnapshot(const ChunkSnapshotMessage& m, std::vector<uint8_t>& ou
         writeVarint(body, m.storedBase.size());
         body.insert(body.end(), m.storedBase.begin(), m.storedBase.end());
     }
+    if (m.hasPieces)
+    {
+        std::vector<uint8_t> e;
+        BinaryWriter bw(e);
+        std::vector<uint16_t> types;
+        for (const PlacedPiece& p : m.pieces.placed) types.push_back(p.type);
+        encodeChunkPieces(m.pieces, types, bw);
+        writeVarint(body, e.size());
+        body.insert(body.end(), e.begin(), e.end());
+    }
     SAIGA_ASSERT(body.size() <= (m.hasBase ? kMaxChunkSnapshotBodyWithBase : kMaxChunkSnapshotBody),
                  "encodeChunkSnapshot: the body exceeds the receivers' limit");
     bool zstd = false;
@@ -165,7 +176,8 @@ void encodeChunkSnapshot(const ChunkSnapshotMessage& m, std::vector<uint8_t>& ou
         }
     }
     putU8(out, uint8_t((zstd ? kSnapshotZstd : 0) | (m.hasDeltas ? kSnapshotDeltas : 0) |
-                       (m.hasRecord ? kSnapshotRecord : 0) | (m.hasBase ? kSnapshotBase : 0)));
+                       (m.hasRecord ? kSnapshotRecord : 0) | (m.hasBase ? kSnapshotBase : 0) |
+                       (m.hasPieces ? kSnapshotPieces : 0)));
     putU32(out, m.epoch);
     putU32(out, m.ticket);
     putU16(out, m.chunk.space);
@@ -194,6 +206,7 @@ bool decodeChunkSnapshot(const uint8_t* data, size_t size, ChunkSnapshotMessage&
     out.hasDeltas = (flags & kSnapshotDeltas) != 0;
     out.hasRecord = (flags & kSnapshotRecord) != 0;
     out.hasBase   = (flags & kSnapshotBase) != 0;
+    out.hasPieces = (flags & kSnapshotPieces) != 0;
     if (out.hasBase && !out.hasRecord) return (error = "ChunkSnapshot: a stored base without a record", false);
     if (out.N > 257) return (error = "ChunkSnapshot: N above 257", false);
     if (out.hasDeltas && out.N == 0) return (error = "ChunkSnapshot: deltas without a sample grid", false);
@@ -255,6 +268,21 @@ bool decodeChunkSnapshot(const uint8_t* data, size_t size, ChunkSnapshotMessage&
         const uint8_t* e   = b.bytes(len);
         if (!b.ok || len == 0) return (error = "ChunkSnapshot: a truncated stored base", false);
         out.storedBase.assign(e, e + len);
+    }
+    if (out.hasPieces)
+    {
+        const uint64_t len = b.varint();
+        const uint8_t* e   = b.bytes(len);
+        if (!b.ok || len == 0) return (error = "ChunkSnapshot: truncated pieces", false);
+        BinaryReader pr(e, size_t(len));
+        DecodedChunkPieces decoded;
+        std::string codecError;
+        if (!decodeChunkPieces(pr, decoded, codecError) || !pr.atEnd())
+            return (error = "ChunkSnapshot: the pieces: " +
+                            (codecError.empty() ? std::string("bytes left over") : codecError),
+                    false);
+        if (decoded.pieces.empty()) return (error = "ChunkSnapshot: empty pieces", false);
+        out.pieces = std::move(decoded.pieces);
     }
     if (!b.atEnd()) return (error = "ChunkSnapshot: bytes left over", false);
     return true;
