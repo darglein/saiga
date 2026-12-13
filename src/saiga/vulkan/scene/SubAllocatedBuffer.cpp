@@ -141,7 +141,9 @@ void SubAllocatedBuffer::grow(uint64_t required)
         VmaVirtualBlockCreateInfo blockInfo = {};
         blockInfo.size                      = capacity;
         VmaVirtualBlock trial               = nullptr;
-        SAIGA_ASSERT(vmaCreateVirtualBlock(&blockInfo, &trial) == VK_SUCCESS, "vmaCreateVirtualBlock failed");
+        // Not inside SAIGA_ASSERT: without SAIGA_ASSERTS the block would not be created
+        const VkResult created = vmaCreateVirtualBlock(&blockInfo, &trial);
+        SAIGA_ASSERT(created == VK_SUCCESS, "vmaCreateVirtualBlock failed");
         bool ok = true;
         for (Range* r : order)
         {
