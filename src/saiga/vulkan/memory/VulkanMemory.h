@@ -78,12 +78,15 @@ class SAIGA_VULKAN_API VulkanMemory
     /**
      * Creates a buffer with its own memory. Host visible memory is mapped persistently (mappedPointer). The usage
      * always includes transfer src/dst, so that the buffer can be moved by the defragmentation.
+     * Throws a vk::SystemError with the result when the buffer or its memory can't be created (e.g.
+     * vk::Result::eErrorOutOfDeviceMemory), so that an application can report it and go on.
      */
     BufferMemoryLocation* allocate(const BufferType& type, vk::DeviceSize size);
 
     /**
      * Creates the image (from image_data.image_create_info, the image must not exist yet), its memory, the view and
      * the sampler (if image_data has a sampler create info). image_data is moved into the location.
+     * Throws a vk::SystemError when the image or its memory can't be created, as the buffer allocate.
      */
     ImageMemoryLocation* allocate(const ImageType& type, ImageData& image_data);
 
