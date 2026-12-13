@@ -87,14 +87,18 @@ void ImpostorAtlas::destroy()
 
 void ImpostorAtlas::grow(uint32_t count)
 {
+    // Before the command buffer: a failed allocation throws and leaves the atlas as it was
     std::array<std::unique_ptr<Texture2DArray>, 3> next;
-    auto& q               = base->mainQueue;
-    vk::CommandBuffer cmd = q.commandPool.createAndBeginOneTimeBuffer();
     for (int k = 0; k < 3; ++k)
     {
         next[size_t(k)] = std::make_unique<Texture2DArray>();
         next[size_t(k)]->create(*base, uint32_t(size), uint32_t(size), count, kFormats[size_t(k)],
                                 vk::ImageUsageFlagBits::eSampled, uint32_t(mips));
+    }
+    auto& q               = base->mainQueue;
+    vk::CommandBuffer cmd = q.commandPool.createAndBeginOneTimeBuffer();
+    for (int k = 0; k < 3; ++k)
+    {
         const vk::Image dst = next[size_t(k)]->image();
         std::vector<vk::ImageMemoryBarrier2> before;
         before.push_back(barrier(dst, vk::ImageLayout::eUndefined, vk::ImageLayout::eTransferDstOptimal, Stage::eNone,

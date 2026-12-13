@@ -556,8 +556,10 @@ void Texture2D::recordUpload(vk::CommandBuffer cmd, const Image& img, bool flipY
 
     auto data = packImage(img, flipY);
 
+    // Before the transition: a failed staging allocation throws and leaves the tracked layout as it was
+    staging.init(*base, data.size(), data.data());
     transitionImageLayout(cmd, vk::ImageLayout::eTransferDstOptimal);
-    recordCopy(cmd, data.data(), data.size(), staging, 0, vk::Offset3D(0, 0, 0), vk::Extent3D(width, height, 1));
+    recordCopyFromStaging(cmd, staging, 0, vk::Offset3D(0, 0, 0), vk::Extent3D(width, height, 1));
     // Generates the mip levels if there are any.
     recordGenerateMipmaps(cmd, uploadedLayout());
 }
@@ -575,7 +577,15 @@ void Texture2D::fromImage(VulkanBase& _base, const Image& img, Queue& queue, Com
 
     StagingBuffer staging;
     vk::CommandBuffer cmd = pool.createAndBeginOneTimeBuffer();
-    recordUpload(cmd, img, flipY, staging);
+    try
+    {
+        recordUpload(cmd, img, flipY, staging);
+    }
+    catch (...)
+    {
+        pool.freeCommandBuffer(cmd);
+        throw;
+    }
     cmd.end();
     queue.submitAndWait(cmd);
     pool.freeCommandBuffer(cmd);
@@ -591,7 +601,15 @@ void Texture2D::uploadImage(const Image& img, bool flipY)
     StagingBuffer staging;
     vk::CommandBuffer cmd = base->mainQueue.commandPool.createAndBeginOneTimeBuffer();
     // The transition to TransferDst waits for all previous uses of the image on the queue.
-    recordUpload(cmd, img, flipY, staging);
+    try
+    {
+        recordUpload(cmd, img, flipY, staging);
+    }
+    catch (...)
+    {
+        base->mainQueue.commandPool.freeCommandBuffer(cmd);
+        throw;
+    }
     cmd.end();
     base->mainQueue.submitAndWait(cmd);
     base->mainQueue.commandPool.freeCommandBuffer(cmd);

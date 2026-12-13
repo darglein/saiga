@@ -128,38 +128,62 @@ void SubAllocatedBuffer::grow(uint64_t required)
                          std::to_string(maxElements * elemSize) + " bytes)");
     };
     if (required > maxElements) tooLarge(required);
+
+    // Re-allocated in the order of the old offsets: a fresh block packs them
+    std::vector<Range*> order;
+    for (auto& [k, r] : ranges) order.push_back(&r);
+    std::sort(order.begin(), order.end(), [](const Range* a, const Range* b) { return a->offset < b->offset; });
+
+    // The capacity at which a fresh block holds the ranges, found in a block of its own, so that nothing changes yet
     uint64_t capacity = std::min(std::max(capacityElements * 2, required), maxElements);
     for (;;)
     {
-        // The data on the GPU stays in the buffer that holds it until recordGrowth copies it (an earlier growth
-        // without a recordGrowth in between left the intermediate buffer empty)
-        if (!pendingSource)
-        {
-            pendingSource = std::move(current);
-            for (auto& [k, r] : ranges)
-            {
-                r.copyPending = r.resident;
-                r.srcOffset   = r.offset;
-            }
-        }
-        else
-        {
-            current.destroy();
-        }
-        destroyBlock();
-        createBlock(capacity);
+        VmaVirtualBlockCreateInfo blockInfo = {};
+        blockInfo.size                      = capacity;
+        VmaVirtualBlock trial               = nullptr;
+        SAIGA_ASSERT(vmaCreateVirtualBlock(&blockInfo, &trial) == VK_SUCCESS, "vmaCreateVirtualBlock failed");
         bool ok = true;
-        // Re-allocated in the order of the old offsets: a fresh block packs them
-        std::vector<Range*> order;
-        for (auto& [k, r] : ranges) order.push_back(&r);
-        std::sort(order.begin(), order.end(), [](const Range* a, const Range* b) { return a->offset < b->offset; });
-        for (Range* r : order) ok = ok && tryAllocate(*r);
+        for (Range* r : order)
+        {
+            VmaVirtualAllocationCreateInfo info = {};
+            info.size                           = r->count;
+            info.alignment                      = 1;
+            VmaVirtualAllocation allocation     = VK_NULL_HANDLE;
+            ok = ok && vmaVirtualAllocate(trial, &info, &allocation, nullptr) == VK_SUCCESS;
+        }
+        vmaClearVirtualBlock(trial);
+        vmaDestroyVirtualBlock(trial);
         if (ok) break;
         // A fresh block packs the ranges in order: not expected to fail below the limit
         if (capacity == maxElements) tooLarge(capacity + 1);
         capacity = std::min(capacity * 2, maxElements);
     }
-    current.createBuffer(*base, capacity * elemSize, usage, vk::MemoryPropertyFlagBits::eDeviceLocal);
+
+    // Before anything changes: a failed allocation throws and leaves the buffer as it was
+    Buffer replacement;
+    replacement.createBuffer(*base, capacity * elemSize, usage, vk::MemoryPropertyFlagBits::eDeviceLocal);
+
+    // The data on the GPU stays in the buffer that holds it until recordGrowth copies it (an earlier growth without a
+    // recordGrowth in between left the intermediate buffer empty)
+    if (!pendingSource)
+    {
+        pendingSource = std::move(current);
+        for (auto& [k, r] : ranges)
+        {
+            r.copyPending = r.resident;
+            r.srcOffset   = r.offset;
+        }
+    }
+    else
+    {
+        current.destroy();
+    }
+    destroyBlock();
+    createBlock(capacity);
+    bool ok = true;
+    for (Range* r : order) ok = ok && tryAllocate(*r);
+    SAIGA_ASSERT(ok, "SubAllocatedBuffer: the ranges don't fit the block they fit before");
+    current = std::move(replacement);
     growths++;
 }
 
