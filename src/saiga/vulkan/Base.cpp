@@ -73,6 +73,36 @@ void VulkanBase::setPhysicalDevice(Instance& instance, vk::PhysicalDevice physic
 
     // Queue family properties, used for setting up requested queues upon device creation
     queueFamilyProperties = physicalDevice.getQueueFamilyProperties();
+
+    memoryBudget = false;
+    for (const auto& extension : physicalDevice.enumerateDeviceExtensionProperties())
+        if (std::strcmp(extension.extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) == 0) memoryBudget = true;
+}
+
+VulkanBase::DeviceMemoryInfo VulkanBase::deviceMemory() const
+{
+    SAIGA_ASSERT(physicalDevice);
+    vk::PhysicalDeviceMemoryProperties2 properties;
+    vk::PhysicalDeviceMemoryBudgetPropertiesEXT budget;
+    if (memoryBudget) properties.pNext = &budget;
+    physicalDevice.getMemoryProperties2(&properties);
+
+    DeviceMemoryInfo info;
+    info.budgetKnown                                 = memoryBudget;
+    const vk::PhysicalDeviceMemoryProperties& memory = properties.memoryProperties;
+    for (uint32_t heap = 0; heap < memory.memoryHeapCount; ++heap)
+    {
+        if (!(memory.memoryHeaps[heap].flags & vk::MemoryHeapFlagBits::eDeviceLocal)) continue;
+        info.total += memory.memoryHeaps[heap].size;
+        if (memoryBudget)
+        {
+            const uint64_t heap_budget = budget.heapBudget[heap];
+            const uint64_t heap_usage  = budget.heapUsage[heap];
+            info.available += heap_budget > heap_usage ? heap_budget - heap_usage : 0;
+        }
+    }
+    if (!memoryBudget) info.available = info.total;
+    return info;
 }
 
 vk::Instance VulkanBase::getInstance() const
