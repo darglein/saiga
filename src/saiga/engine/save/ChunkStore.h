@@ -16,6 +16,7 @@
 #pragma once
 
 #include "saiga/core/math/ChunkId.h"
+#include "saiga/engine/pieces/PieceCodec.h"
 #include "saiga/engine/save/ChunkRecordCodec.h"
 #include "saiga/engine/save/SchemaTable.h"
 #include "saiga/export.h"
@@ -75,6 +76,15 @@ struct DirectoryLoad
     // S27d: the stored bases' frames of the records (RBAS)
     std::map<ChunkId, std::vector<uint8_t>> storedBases;
     StoreStage store;
+    // S30: the piece modifications of the records (RPCE): per chunk its type table, its schema table and the decoded
+    // per-chunk form
+    struct Pieces
+    {
+        PieceTypeTable types;
+        std::shared_ptr<const SchemaTable> schema;
+        DecodedChunkPieces pieces;
+    };
+    std::map<ChunkId, Pieces> pieces;
 };
 
 class SAIGA_ENGINE_API ChunkStore

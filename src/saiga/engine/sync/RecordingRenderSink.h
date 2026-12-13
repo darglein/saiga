@@ -43,6 +43,7 @@ class SAIGA_ENGINE_API RecordingRenderSink : public RenderSink
         uint64_t setEnvironment   = 0;                         // S36
         uint64_t setFarParameters = 0;                         // S27a
         uint64_t addLight = 0, setLight = 0, removeLight = 0;  // S36b
+        uint64_t addLights = 0, removeLights = 0;              // S30
         // Terrain (S20)
         uint64_t setTerrainPyramid = 0, setTerrainTile = 0, removeTerrainTile = 0, setGrassMask = 0,
                  removeGrassMask = 0, clearTerrain = 0, patchTerrainTile = 0, patchTerrainPyramid = 0;
@@ -67,6 +68,8 @@ class SAIGA_ENGINE_API RecordingRenderSink : public RenderSink
     LightHandle addLight(const ChunkId& chunk, const LightData& light) override;
     void setLight(LightHandle h, const ChunkId& chunk, const LightData& light) override;
     void removeLight(LightHandle h) override;
+    LightListHandle addLights(const ChunkId& chunk, const std::vector<LightData>& lights) override;
+    void removeLights(LightListHandle list) override;
     void setFarParameters(const Vulkan::FarRenderParameters& parameters) override;
     uint64_t staticInstanceLimit() const override { return instanceLimitForTests; }
     void reserveStaticInstances(uint64_t count) override { reservedInstances = count; }
@@ -110,8 +113,12 @@ class SAIGA_ENGINE_API RecordingRenderSink : public RenderSink
         std::vector<StaticInstance> instances;
     };
     const InstanceSet* instanceSet(InstanceSetHandle h) const;
-    // The live set of a region (null: none); asserts at most one live set per region
+    // The live content set of a region (null: none; the piece sets of S30 are not counted); asserts at most one live
+    // set per region
     const InstanceSet* instanceSetAt(const RegionId& region) const;
+    // S30: the live piece set of a region (its keys are all of the slots 253 / 254); asserts at most one
+    const InstanceSet* pieceSetAt(const RegionId& region) const;
+    static bool isPieceSet(const InstanceSet& set);
     const std::map<uint32_t, InstanceSet>& instanceSets() const { return sets; }
 
     // ---- the space settings (S21): the last per space and the calls per space
@@ -132,6 +139,16 @@ class SAIGA_ENGINE_API RecordingRenderSink : public RenderSink
     };
     const std::map<uint32_t, Light>& lights() const { return liveLights; }
     const Light* light(LightHandle h) const;
+    // ---- the light lists (S30): the live lists by handle ID with their chunk and lights
+    struct LightList
+    {
+        ChunkId chunk;
+        std::vector<LightData> lights;
+    };
+    const std::map<uint32_t, LightList>& lightLists() const { return liveLightLists; }
+    const LightList* lightList(LightListHandle h) const;
+    // The lights of every live list
+    size_t lightListLights() const;
 
     // ---- state ----
     // Live dynamic instances by handle ID
@@ -179,7 +196,9 @@ class SAIGA_ENGINE_API RecordingRenderSink : public RenderSink
     std::optional<EnvironmentState> lastEnvironment;
     std::optional<Vulkan::FarRenderParameters> lastFar;
     std::map<uint32_t, Light> liveLights;
-    uint32_t nextLight  = 1;
+    std::map<uint32_t, LightList> liveLightLists;
+    uint32_t nextLightList = 1;
+    uint32_t nextLight     = 1;
     uint32_t nextHandle = 1, nextSet = 1;
     Counters count;
     float alpha  = 0;

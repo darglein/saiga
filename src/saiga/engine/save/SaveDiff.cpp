@@ -280,6 +280,56 @@ void diffStoredBases(const StoredBaseSection& a, const StoredBaseSection& b, Add
     }
 }
 
+// PIEC (S30): the first chunk whose pieces differ (no per-piece detail). The placed pieces' types are compared by
+// name and by their state struct's identity in each save's schema (name, version, fields), never by the table-local
+// codes (PR review: equal tables in another order compared unequal; another state struct with equal bytes equal)
+template <class Add>
+void diffPieces(const SchemaTable& schemaA, const PieceSection& a, const SchemaTable& schemaB, const PieceSection& b,
+                Add& add)
+{
+    auto named = [](const SchemaTable& schema, const PieceSection& s, const PieceSection::Chunk& c)
+    {
+        std::vector<uint8_t> bytes;
+        BinaryWriter w(bytes);
+        std::vector<uint16_t> neutral(c.pieces.pieces.placed.size(), 0);
+        encodeChunkPieces(c.pieces.pieces, neutral, w);
+        for (const PlacedPiece& q : c.pieces.pieces.placed)
+        {
+            const PieceTypeTableRow* row = q.type < s.types.size() ? &s.types[q.type] : nullptr;
+            w.write(row ? row->name : std::string());
+            w.write(row ? row->stateStruct : std::string());
+            const SchemaType* t = row && !row->stateStruct.empty() ? schema.findStruct(row->stateStruct) : nullptr;
+            w.write(t ? t->version : uint32_t(0));
+            if (t)
+                for (const FieldInfo& f : t->fields)
+                {
+                    w.write(f.name);
+                    w.write(f.type);
+                }
+        }
+        return bytes;
+    };
+    std::map<ChunkId, std::vector<uint8_t>> ca, cb;
+    for (const auto& c : a.chunks) ca[c.chunk] = named(schemaA, a, c);
+    for (const auto& c : b.chunks) cb[c.chunk] = named(schemaB, b, c);
+    std::set<ChunkId> keys;
+    for (const auto& kv : ca) keys.insert(kv.first);
+    for (const auto& kv : cb) keys.insert(kv.first);
+    for (const ChunkId& k : keys)
+    {
+        auto x = ca.find(k), y = cb.find(k);
+        if (x != ca.end() && y != cb.end() && x->second == y->second) continue;
+        SaveDifference d;
+        d.kind = "pieces";
+        d.component =
+            "space " + std::to_string(k.space) + " chunk (" + std::to_string(k.x) + ", " + std::to_string(k.z) + ")";
+        d.a = x == ca.end() ? Json() : Json(double(x->second.size()));
+        d.b = y == cb.end() ? Json() : Json(double(y->second.size()));
+        add(std::move(d));
+        return;
+    }
+}
+
 // EGRP (S25): per chunk with groups the group count and per differing group (by bytes) its position, root class and
 // entity count ("stored_group space 0 chunk (4, 5) group 0: ..."); the unloaded spaces
 template <class Add>
@@ -589,6 +639,26 @@ SaveDiff diffSaves(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b,
             return result;
         }
         diffStoredBases(ba, bb, add);
+    }
+    // PIEC (S30): the first chunk whose pieces differ
+    section(kTagPieces, pa.pieces.has_value(), pb.pieces.has_value());
+    if (pa.pieces || pb.pieces)
+    {
+        PieceSection sa, sb;
+        std::string e;
+        if (pa.pieces && !parsePieceSection(a.data() + pa.pieces->begin, pa.pieces->end - pa.pieces->begin,
+                                            pa.pieces->version, sa, e))
+        {
+            result.error = "a: " + e;
+            return result;
+        }
+        if (pb.pieces && !parsePieceSection(b.data() + pb.pieces->begin, pb.pieces->end - pb.pieces->begin,
+                                            pb.pieces->version, sb, e))
+        {
+            result.error = "b: " + e;
+            return result;
+        }
+        diffPieces(pa.schema, sa, pb.schema, sb, add);
     }
     // EGRP (S25): chunks with groups on one side, group count differences, per differing group its position, root class
     // and entity count; unloaded space differences

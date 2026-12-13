@@ -8,6 +8,8 @@
 
 #include "saiga/engine/save/SchemaTable.h"
 
+#include "saiga/core/util/assert.h"
+#include "saiga/engine/pieces/PieceTypeList.h"
 #include "saiga/engine/world/World.h"
 
 #include <set>
@@ -129,12 +131,36 @@ SchemaTable SchemaTable::fromWorld(const World& world)
             table.types.push_back(q->describe());
             q->describeNested(nested);
         }
-    // Each nested struct once (two components may share one)
-    for (SchemaType& t : nested)
+    // S30 (Q14): the piece state structs and their nested structs (PIEC / RPCE name them; a load decodes through them)
+    const size_t firstPieceStruct = nested.size();
+    for (const PieceTypeList::Entry& e : world.pieceTypes().entries())
+        if (e.state.hasState())
+        {
+            nested.push_back(e.state.type);
+            for (const SchemaType& n : e.state.nested) nested.push_back(n);
+        }
+    // Each nested struct once (two components may share one). A piece state struct (or one of its nested structs) must
+    // not conflict with another struct of its name: the table keeps one definition per name, and a hidden one would
+    // skip the piece state's migration (PR review)
+    auto sameDefinition = [](const SchemaType& x, const SchemaType& y)
     {
-        bool seen = false;
-        for (const SchemaType& u : table.types) seen = seen || (u.kind == SchemaKind::Struct && u.name == t.name);
-        if (!seen) table.types.push_back(std::move(t));
+        if (x.version != y.version || x.fields.size() != y.fields.size()) return false;
+        for (size_t f = 0; f < x.fields.size(); ++f)
+            if (x.fields[f].name != y.fields[f].name || x.fields[f].type != y.fields[f].type ||
+                x.fields[f].enumValues != y.fields[f].enumValues)
+                return false;
+        return true;
+    };
+    for (size_t i = 0; i < nested.size(); ++i)
+    {
+        SchemaType& t           = nested[i];
+        const SchemaType* found = nullptr;
+        for (const SchemaType& u : table.types)
+            if (u.kind == SchemaKind::Struct && u.name == t.name) found = &u;
+        if (found && i >= firstPieceStruct && !sameDefinition(*found, t))
+            SAIGA_EXIT_ERROR("the piece state struct " + t.name +
+                             " conflicts with another struct of the same name (another version or other fields)");
+        if (!found) table.types.push_back(std::move(t));
     }
     for (const ClassList::ClassInfo& c : world.classList().all())
         if (c.factory) table.classes.push_back({uint32_t(c.id), c.name});

@@ -25,6 +25,9 @@
 #include "saiga/engine/gameplay/Behaviour.h"
 #include "saiga/engine/gameplay/Systems.h"
 #include "saiga/engine/net/Replication.h"
+#include "saiga/engine/pieces/PieceRenderSystem.h"
+#include "saiga/engine/pieces/PieceStore.h"
+#include "saiga/engine/pieces/PieceTypeList.h"
 #include "saiga/engine/save/ChunkStore.h"
 #include "saiga/engine/save/SaveDiff.h"
 #include "saiga/engine/save/SaveFormat.h"
@@ -90,6 +93,7 @@ const std::vector<Operation>& operationTable()
         {"terrain_edits", false, {"space", "limit", "after"}},
         {"chunk_info", false, {"space", "chunk", "position"}},
         {"list_sites", false, {"space", "near", "limit", "after"}},
+        {"list_pieces", false, {"space", "min", "max"}},
         {"streaming_status", false, {"space", "chunks", "limit", "after"}},
         {"far_content",
          false,
@@ -109,6 +113,9 @@ const std::vector<Operation>& operationTable()
         {"request_arrival", true, {"entity", "space", "position", "rotation"}},
         {"edit_terrain", true, {"space", "op", "center", "radius", "strength"}},
         {"tombstone", true, {"space", "chunk", "slot", "counter"}},
+        {"place_piece", true, {"space", "type", "position", "rotation", "yaw_deg", "owner"}},
+        {"remove_piece", true, {"space", "chunk", "slot", "counter"}},
+        {"set_piece_state", true, {"space", "chunk", "slot", "counter", "state", "light"}},
         {"spawn", true, {"class", "position", "rotation", "scale", "space", "components"}},
         {"destroy", true, {"entity"}},
         {"set_global", true, {"component", "values", "space"}},
@@ -600,6 +607,10 @@ ApiResult WorldApi::run(const std::string& operation, const Json& args)
     if (operation == "commit_save") return commitSave(args);
     if (operation == "request_arrival") return requestArrival(args);
     if (operation == "tombstone") return tombstone(args);
+    if (operation == "place_piece") return placePiece(args);
+    if (operation == "remove_piece") return removePiece(args);
+    if (operation == "set_piece_state") return setPieceState(args);
+    if (operation == "list_pieces") return listPieces(args);
     if (operation == "spawn") return spawn(args);
     if (operation == "destroy") return destroy(args);
     if (operation == "set_global") return setGlobal(args);
@@ -884,6 +895,25 @@ ApiResult WorldApi::worldStatus(const Json&)
                                                               {"bytes", double(w->storedBases().bytes())},
                                                               {"converted", double(p.converted)},
                                                               {"remaining", double(p.remaining)}};
+    }
+    // S30: the pieces (chunks with modifications, placed pieces, the live render sets and light lists, the counters)
+    {
+        size_t placedCount = 0;
+        for (const auto& kv : w->pieces().chunks()) placedCount += kv.second.placed.size();
+        const PieceStats& ps = w->pieceStats();
+        o["pieces"]          = Json::object{{"chunks", double(w->pieces().chunks().size())},
+                                            {"placed", double(placedCount)},
+                                            {"sets", double(w->pieceRender().liveSets())},
+                                            {"light_lists", double(w->pieceRender().liveLightLists())},
+                                            {"stats", Json::object{{"placed", double(ps.placed)},
+                                                                   {"removed", double(ps.removed)},
+                                                                   {"state_changes", double(ps.stateChanges)},
+                                                                   {"light_changes", double(ps.lightChanges)},
+                                                                   {"refused", double(ps.refused)},
+                                                                   {"missing", double(ps.missing)},
+                                                                   {"set_rebuilds", double(ps.setRebuilds)},
+                                                                   {"light_list_rebuilds", double(ps.lightListRebuilds)},
+                                                                   {"cell_rebuilds", double(ps.cellRebuilds)}}}};
     }
     // S25: the save directory (when one is open)
     if (w->hasSaveDirectory())
@@ -1927,6 +1957,15 @@ ApiResult WorldApi::chunkInfo(const Json& a)
     else
         out["stored_base"] = Json();
     if (w->isHost()) out["stamped"] = w->contentRecords().isStamped(c);
+    // S30: the chunk's pieces
+    {
+        const ChunkPieces* p = w->pieces().find(c);
+        out["pieces"]        = Json::object{{"placed", double(p ? p->placed.size() : 0)},
+                                            {"stamped", double(w->stampedPieces(c).size())},
+                                            {"removed_stamped", double(p ? p->removedStamped.size() : 0)},
+                                            {"overrides", double(p ? p->overrides.size() : 0)},
+                                            {"next_counter", double(p ? p->nextCounter : 0)}};
+    }
     // S24: the chunk's residency on this peer
     out["residency"] = Json::object{{"state", chunkStateName(w->residency().state(c))},
                                     {"parts", partsJson(w->residency().partsReady(c))},
@@ -2382,6 +2421,195 @@ ApiResult WorldApi::tombstone(const Json& a)
     w->tombstone(c, key);
     return ApiResult::success(Json::object{
         {"changed", changed}, {"chunk", Json::array{c.x, c.z}}, {"sequence", double(w->terrainEdits().sequence(c))}});
+}
+
+// ---- S30: placed pieces
+
+namespace
+{
+// The piece key of {chunk, slot, counter} in the space (the checks of World::checkPieceKey)
+bool pieceKeyArg(const World& w, const Json& a, SpaceId space, PieceKey& key, std::string& error)
+{
+    if (!a["position"].is_null())
+    {
+        error = "chunk: [x, z] (not position)";
+        return false;
+    }
+    if (a["chunk"].is_null())
+    {
+        error = "chunk: missing";
+        return false;
+    }
+    if (!chunkArg(w, a, space, key.chunk, error)) return false;
+    int64_t slot = 0, counter = 0;
+    if (!intArg(a, "slot", 253, 254, -1, slot, error) || slot < 0)
+    {
+        if (error.empty()) error = "slot: missing (253 placed, 254 stamped)";
+        return false;
+    }
+    if (!intArg(a, "counter", 0, 0xFFFFFFll, -1, counter, error) || counter < 0)
+    {
+        if (error.empty()) error = "counter: missing";
+        return false;
+    }
+    key.key.generatorSlot = uint32_t(slot);
+    key.key.counter       = uint32_t(counter);
+    return w.checkPieceKey(key, &error);
+}
+}  // namespace
+
+Json WorldApi::pieceJson(const PieceView& v) const
+{
+    const PieceTypeList::Entry* t = w->pieceTypes().find(v.type);
+    Json state;
+    if (t && t->state.hasState() && v.state) state = t->state.toJson(*v.state);
+    return Json::object{{"chunk", Json::array{v.key.chunk.x, v.key.chunk.z}},
+                        {"slot", double(v.key.key.generatorSlot)},
+                        {"counter", double(v.key.key.counter)},
+                        {"type", t ? t->name : std::to_string(v.type)},
+                        {"position", Json::array{v.position.x(), v.position.y(), v.position.z()}},
+                        {"rotation", Json::array{v.rotation.w(), v.rotation.x(), v.rotation.y(), v.rotation.z()}},
+                        {"owner", std::to_string(v.owner)},
+                        {"stamped", v.stamped},
+                        {"light", v.lightOn},
+                        {"state", state}};
+}
+
+ApiResult WorldApi::placePiece(const Json& a)
+{
+    std::string error;
+    SpaceId space = 0;
+    if (!spaceArg(*w, a, space, error)) return ApiResult::failure("place_piece: " + error);
+    if (!a["type"].is_string()) return ApiResult::failure("place_piece: type: a piece type name");
+    const PieceTypeList::Entry* t = w->pieceTypes().find(a["type"].string_value());
+    if (!t) return ApiResult::failure("place_piece: type: unknown piece type \"" + a["type"].string_value() + "\"");
+    Vec3 position = Vec3::Zero();
+    if (a["position"].is_null()) return ApiResult::failure("place_piece: position: missing");
+    if (!readVec3(a["position"], position, error, "position")) return ApiResult::failure("place_piece: " + error);
+    Quat rotation = Quat::Identity();
+    if (!a["rotation"].is_null() && !a["yaw_deg"].is_null())
+        return ApiResult::failure("place_piece: rotation or yaw_deg, not both");
+    if (!a["rotation"].is_null())
+    {
+        const auto& q = a["rotation"].array_items();
+        if (!a["rotation"].is_array() || q.size() != 4 || !q[0].is_number() || !q[1].is_number() || !q[2].is_number() ||
+            !q[3].is_number())
+            return ApiResult::failure("place_piece: rotation: [w, x, y, z]");
+        rotation = Quat(q[0].number_value(), q[1].number_value(), q[2].number_value(), q[3].number_value());
+    }
+    if (!a["yaw_deg"].is_null())
+    {
+        if (!a["yaw_deg"].is_number() || !std::isfinite(a["yaw_deg"].number_value()))
+            return ApiResult::failure("place_piece: yaw_deg: a number");
+        const double half = a["yaw_deg"].number_value() * 3.14159265358979323846 / 360.0;
+        rotation          = Quat(std::cos(half), 0, std::sin(half), 0);
+    }
+    uint64_t owner = 0;
+    if (!a["owner"].is_null())
+    {
+        if (a["owner"].is_string())
+        {
+            // Digits only, no sign or whitespace, within 64 bits (strtoull wraps "-1" and saturates; review S30a)
+            const std::string& s = a["owner"].string_value();
+            bool digits          = !s.empty() && s.size() <= 20;
+            for (char ch : s) digits = digits && ch >= '0' && ch <= '9';
+            owner = 0;
+            for (size_t i = 0; digits && i < s.size(); ++i)
+            {
+                const uint64_t d = uint64_t(s[i] - '0');
+                if (owner > (std::numeric_limits<uint64_t>::max() - d) / 10) digits = false;
+                owner = owner * 10 + d;
+            }
+            if (!digits) return ApiResult::failure("place_piece: owner: a decimal integer below 2^64");
+        }
+        else
+        {
+            int64_t o = 0;
+            if (!intArg(a, "owner", 0, int64_t(1) << 53, 0, o, error))
+                return ApiResult::failure("place_piece: " + error);
+            owner = uint64_t(o);
+        }
+    }
+    if (!w->checkPlacePiece(space, t->id, position, rotation, &error)) return ApiResult::failure(error);
+    const PieceKey key = w->placePiece(space, t->id, position, rotation, owner);
+    if (!key.valid()) return ApiResult::failure("place_piece: refused (the chunk's sequence is exhausted)");
+    return ApiResult::success(Json::object{{"chunk", Json::array{key.chunk.x, key.chunk.z}},
+                                           {"slot", double(key.key.generatorSlot)},
+                                           {"counter", double(key.key.counter)},
+                                           {"sequence", double(w->terrainEdits().sequence(key.chunk))}});
+}
+
+ApiResult WorldApi::removePiece(const Json& a)
+{
+    std::string error;
+    SpaceId space = 0;
+    PieceKey key;
+    if (!spaceArg(*w, a, space, error) || !pieceKeyArg(*w, a, space, key, error))
+        return ApiResult::failure("remove_piece: " + error);
+    const bool changed = w->piece(key).has_value();
+    if (changed && w->terrainEdits().sequence(key.chunk) == std::numeric_limits<uint32_t>::max())
+        return ApiResult::failure("remove_piece: the chunk's sequence is exhausted (refused)");
+    w->removePiece(key);
+    return ApiResult::success(
+        Json::object{{"changed", changed}, {"sequence", double(w->terrainEdits().sequence(key.chunk))}});
+}
+
+ApiResult WorldApi::setPieceState(const Json& a)
+{
+    std::string error;
+    SpaceId space = 0;
+    PieceKey key;
+    if (!spaceArg(*w, a, space, error) || !pieceKeyArg(*w, a, space, key, error))
+        return ApiResult::failure("set_piece_state: " + error);
+    const std::optional<PieceView> v = w->piece(key);
+    if (!v) return ApiResult::failure("set_piece_state: the piece does not exist (removed or never placed)");
+    const PieceTypeList::Entry* t = w->pieceTypes().find(v->type);
+    if (a["state"].is_null() && a["light"].is_null()) return ApiResult::failure("set_piece_state: state or light");
+    if (!a["light"].is_null() && !a["light"].is_bool()) return ApiResult::failure("set_piece_state: light: a bool");
+    std::vector<uint8_t> bytes = *v->state;
+    if (!a["state"].is_null())
+    {
+        if (!t->state.hasState())
+            return ApiResult::failure("set_piece_state: the piece type '" + t->name + "' has no state");
+        if (!a["state"].is_object()) return ApiResult::failure("set_piece_state: state: an object of fields");
+        if (!t->state.mergeJson(a["state"], bytes, &error, true))
+            return ApiResult::failure("set_piece_state: state (" + t->state.name + "): " + error);
+    }
+    const bool light   = a["light"].is_bool() ? a["light"].bool_value() : v->lightOn;
+    const bool changed = bytes != *v->state || light != v->lightOn;
+    // A state and a light change are two writes (two sequence numbers): both must fit, or neither applies (PR review)
+    const uint32_t writes = uint32_t(bytes != *v->state) + uint32_t(light != v->lightOn);
+    if (w->terrainEdits().sequence(key.chunk) > std::numeric_limits<uint32_t>::max() - writes)
+        return ApiResult::failure("set_piece_state: the chunk's sequence is exhausted (refused)");
+    if (bytes != *v->state) w->setPieceStateBytes(key, t->state.name, bytes);
+    if (light != v->lightOn) w->setPieceLight(key, light);
+    const std::optional<PieceView> now = w->piece(key);
+    return ApiResult::success(Json::object{{"changed", changed},
+                                           {"sequence", double(w->terrainEdits().sequence(key.chunk))},
+                                           {"state", now ? pieceJson(*now)["state"] : Json()},
+                                           {"light", now ? now->lightOn : light}});
+}
+
+ApiResult WorldApi::listPieces(const Json& a)
+{
+    std::string error;
+    SpaceId space = 0;
+    if (!spaceArg(*w, a, space, error)) return ApiResult::failure("list_pieces: " + error);
+    Vec3 min = Vec3::Zero(), max = Vec3::Zero();
+    if (a["min"].is_null() || a["max"].is_null()) return ApiResult::failure("list_pieces: min and max: [x, y, z]");
+    if (!readVec3(a["min"], min, error, "min") || !readVec3(a["max"], max, error, "max"))
+        return ApiResult::failure("list_pieces: " + error);
+    if (!(min.x() <= max.x() && min.y() <= max.y() && min.z() <= max.z()))
+        return ApiResult::failure("list_pieces: min must not exceed max");
+    const std::vector<PieceKey> keys = w->piecesInBox(space, min, max);
+    Json::array pieces;
+    for (const PieceKey& k : keys)
+    {
+        if (pieces.size() == 200) break;
+        if (const std::optional<PieceView> v = w->piece(k)) pieces.push_back(pieceJson(*v));
+    }
+    return ApiResult::success(
+        Json::object{{"pieces", pieces}, {"count", double(keys.size())}, {"truncated", keys.size() > pieces.size()}});
 }
 
 ApiResult WorldApi::spawn(const Json& a)

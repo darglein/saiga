@@ -12,6 +12,7 @@
 #include "saiga/core/math/ChunkId.h"
 #include "saiga/core/math/Types.h"
 #include "saiga/engine/ecs/Entity.h"
+#include "saiga/engine/pieces/PieceTypes.h"
 
 #include <cstdint>
 
@@ -69,6 +70,9 @@ struct RayHit
     Vec3 normal     = Vec3::Zero();
     double distance = 0;  // from the ray's start
     ChunkId chunk;        // Terrain and Cell: the chunk
+    // S30 (Q12): a hit on a piece member of a cell (kind Cell): its key
+    PieceKey piece;
+    bool hasPiece = false;
 };
 
 // The physics of a World (World::physics().stats(); world_status.physics, the Engine tab)

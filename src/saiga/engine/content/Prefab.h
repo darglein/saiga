@@ -22,7 +22,9 @@
 //                 "space_link": {"to": "link" | "parent", "link": n, "arrival": [x, y, z], "arrival_yaw_deg": int}}]
 //   "static_geometry": [{"mesh": name, "position": [x, y, z], "yaw_deg": int}]
 //   "spaces": [{"template": name}]               the space instances a site creates (space-0 sites only)
-//   "pieces"                                     an error until S30
+//   "pieces": [{"type": name, "position": [x, y, z], "yaw_deg": int}]
+//                                                stamped pieces (S30): a registered piece type (phase B), the default
+//                                                state and light
 // Positions: x and z exact multiples of 1/256 m, y of 1/1024 m (an inexact value such as 0.1 is an error).
 
 #pragma once
@@ -79,6 +81,15 @@ struct PrefabStatic
     uint16_t yaw = 0;
 };
 
+// A stamped piece (S30 Q9), as PrefabStatic
+struct PrefabPiece
+{
+    std::string type;
+    int64_t x = 0, z = 0;
+    int32_t y    = 0;
+    uint16_t yaw = 0;
+};
+
 struct Prefab
 {
     std::string name;
@@ -90,7 +101,9 @@ struct Prefab
     std::vector<PrefabEntity> entities;
     std::vector<PrefabStatic> statics;
     std::vector<std::string> spaces;  // template names
-    // FNV-1a over the integer content (not the component values); enters the plan hash
+    std::vector<PrefabPiece> pieces;  // S30
+    // FNV-1a over the integer content (not the component values); enters the plan hash (pieces only when there are
+    // any: the hashes of prefabs without pieces are those of S23a)
     uint64_t contentHash = 0;
 };
 

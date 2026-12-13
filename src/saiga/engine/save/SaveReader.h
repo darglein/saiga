@@ -78,6 +78,7 @@ struct ParsedSave
     std::optional<GenerationSection> generation;     // GENR (S23a)
     std::optional<ChunkRecordSection> chunkRecords;  // CREC (S23a)
     std::optional<Range> storedBases;                // BASE (S27d; parseStoredBaseSection)
+    std::optional<Range> pieces;                     // PIEC (S30; parsePieceSection)
     std::optional<Range> storedGroups;               // EGRP (S25; parseStoredGroups)
 };
 
@@ -117,6 +118,12 @@ SAIGA_ENGINE_API bool parseSave(const std::vector<uint8_t>& data, ParsedSave& ou
 // left over. The loader decodes the frames and checks them against the records and the plans
 SAIGA_ENGINE_API bool parseStoredBaseSection(const uint8_t* data, size_t size, uint32_t version, StoredBaseSection& out,
                                              std::string& error);
+// PIEC format 1 (S30): the section's bytes after its version (ParsedSave::pieces' range). Structure only: the type
+// table, ascending unique spaces and chunks (ChunkId order), at least one chunk per space, each chunk's per-chunk form
+// decoded (PieceCodec's bounds), its type codes inside the table; no bytes left over. The loader checks the chunks
+// against the world (importChunkPieces)
+SAIGA_ENGINE_API bool parsePieceSection(const uint8_t* data, size_t size, uint32_t version, PieceSection& out,
+                                        std::string& error);
 // SPCE format 1 (the one signature of the optional-section parsers: parseX(BinaryReader&, version, X&, error)): at
 // most 65535 rows, names of at most 256 bytes, a known kind; no bytes left over
 SAIGA_ENGINE_API bool parseSpaceTable(BinaryReader& r, uint32_t version, SpaceTable& out, std::string& error);

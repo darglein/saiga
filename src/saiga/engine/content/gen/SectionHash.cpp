@@ -67,6 +67,18 @@ uint64_t hashStatics(const std::vector<StaticPart>& parts)
     return h.value();
 }
 
+uint64_t hashPieces(const std::vector<StampedPiece>& pieces)
+{
+    Hasher h(fnv1a64("saiga.content.pieces.v1"));
+    h.addU32(uint32_t(pieces.size()));
+    for (const StampedPiece& p : pieces)
+    {
+        h.addU32(p.siteKey).addU32(p.piece).addString(p.type);
+        h.addI64(p.x).addI64(p.z).addI32(p.y).addU32(p.yaw);
+    }
+    return h.value();
+}
+
 uint64_t hashTotal(const ChunkId& chunk, uint16_t pinnedVersion, uint16_t placementVersion,
                    const ContentHashes& sections)
 {

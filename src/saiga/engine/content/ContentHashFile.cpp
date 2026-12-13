@@ -354,12 +354,20 @@ Json checkEntry(const WorldSetup& base, const Json& entry, int index, Checker& c
         const Json& e          = entry["chunks"][key];
         const ContentHashes& h = results[k]->hashes;
         const std::string cw   = w + ".chunks." + key;
-        chunkOut[key]          = Json::object{{"total", c.compare(e["total"], h.total, cw + " total")},
+        Json::object values    = Json::object{{"total", c.compare(e["total"], h.total, cw + " total")},
                                               {"heights", c.compare(e["heights"], h.heights, cw + " heights")},
                                               {"tier1", c.compare(e["tier1"], h.tier1, cw + " tier1")},
                                               {"grass", c.compare(e["grass"], h.grass, cw + " grass")},
                                               {"stamps", c.compare(e["stamps"], h.stamps, cw + " stamps")},
                                               {"statics", c.compare(e["statics"], h.statics, cw + " statics")}};
+        // S30 (Q9): the stamped pieces, a section outside the total, listed only for chunks with stamped pieces (a
+        // missing or an extra key is a mismatch)
+        const std::vector<StampedPiece> pieces = computeStampedPieceList(*plans.spaces[id.space], id);
+        if (!pieces.empty())
+            values["pieces"] = c.compare(e["pieces"], hashPieces(pieces), cw + " pieces");
+        else if (!e["pieces"].is_null())
+            c.mismatch(cw + " pieces: the chunk has no stamped pieces");
+        chunkOut[key] = values;
     }
     out["chunks"] = chunkOut;
     Hasher digest(fnv1a64("saiga.content.digest.v1"));

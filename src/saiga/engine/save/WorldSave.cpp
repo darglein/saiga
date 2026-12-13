@@ -12,6 +12,8 @@
 #include "saiga/engine/core/EngineVersion.h"
 #include "saiga/engine/core/Log.h"
 #include "saiga/engine/gameplay/Behaviour.h"
+#include "saiga/engine/pieces/PieceCodec.h"
+#include "saiga/engine/pieces/PieceStore.h"
 #include "saiga/engine/save/ChunkStore.h"
 #include "saiga/engine/save/EntityGroup.h"
 #include "saiga/engine/save/SaveDiff.h"
@@ -200,6 +202,32 @@ std::vector<uint8_t> World::saveBlob(bool worldStateForm) const
                 out.insert(out.end(), b->frame->begin(), b->frame->end());
             }
         }
+        s.end();
+    }
+    // PIEC (S30, Q14): only with piece modifications (not in the world-state form, the records hold them in RPCE)
+    if (!worldStateForm && !pieceStore->empty())
+    {
+        PieceTypeTableBuilder types(*this);
+        std::vector<uint8_t> chunkBytes;
+        BinaryWriter cw(chunkBytes);
+        std::map<SpaceId, std::vector<ChunkId>> bySpace;
+        for (const auto& [c, p] : pieceStore->chunks()) bySpace[c.space].push_back(c);
+        cw.write(uint32_t(bySpace.size()));
+        for (const auto& [space, list] : bySpace)
+        {
+            cw.write(space);
+            cw.write(uint32_t(list.size()));
+            for (const ChunkId& c : list)
+            {
+                const ChunkPieces& p = *pieceStore->find(c);
+                cw.write(c.x);
+                cw.write(c.z);
+                encodeChunkPieces(p, types.add(c, p), cw);
+            }
+        }
+        s.beginOptional(kTagPieces, kPieceSectionVersion);
+        writePieceTypeTable(types.table(), w);
+        out.insert(out.end(), chunkBytes.begin(), chunkBytes.end());
         s.end();
     }
     // EGRP (S25): only with stored groups or unloaded spaces; disk-only groups are read through the file system

@@ -205,6 +205,8 @@ class SAIGA_ENGINE_API GenerationPipeline
     // The stamp / static lists of a chunk from the plan only (cached per chunk)
     const std::vector<StampRecord>& stampList(ChunkId chunk) const;
     const std::vector<StaticPart>& staticList(ChunkId chunk) const;
+    // S30 (Q9): the stamped pieces of a chunk from the plan only (cached per chunk; counter = index)
+    const std::vector<StampedPiece>& stampedPieceList(ChunkId chunk) const;
 
    private:
     GenerationPlans state;
@@ -214,6 +216,7 @@ class SAIGA_ENGINE_API GenerationPipeline
     mutable std::mutex listMutex;
     mutable std::map<ChunkId, std::unique_ptr<std::vector<StampRecord>>> stampLists;
     mutable std::map<ChunkId, std::unique_ptr<std::vector<StaticPart>>> staticLists;
+    mutable std::map<ChunkId, std::unique_ptr<std::vector<StampedPiece>>> pieceLists;
 };
 
 // Pure helpers (the pipeline, ContentSource jobs, checkContentHashes)
@@ -221,6 +224,7 @@ class SAIGA_ENGINE_API GenerationPipeline
 SAIGA_ENGINE_API ChunkInputs chunkInputsOf(const SpaceGeneration& space);
 SAIGA_ENGINE_API std::vector<StampRecord> computeStampList(const SpaceGeneration& space, ChunkId chunk);
 SAIGA_ENGINE_API std::vector<StaticPart> computeStaticList(const SpaceGeneration& space, ChunkId chunk);
+SAIGA_ENGINE_API std::vector<StampedPiece> computeStampedPieceList(const SpaceGeneration& space, ChunkId chunk);
 // S27d: the chunk's stored base of the version if it belongs to the space: its pin and its plan (the stamps and statics
 // hashes, the plan's inputs of a placement); false: none (generatePlacement, FarBaseBuilder)
 SAIGA_ENGINE_API bool storedPlacementOf(const SpaceGeneration& space, ChunkId chunk, uint16_t placementVersion,

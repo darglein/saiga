@@ -16,6 +16,7 @@
 #include "saiga/engine/core/Hash.h"
 #include "saiga/engine/core/StreamingPool.h"
 #include "saiga/engine/net/NetOwner.h"
+#include "saiga/engine/pieces/PieceTypeList.h"
 #include "saiga/engine/world/World.h"
 
 #include <algorithm>
@@ -217,6 +218,18 @@ struct Builder
                 return fail(sw + ": the prefab's footprint does not fit the site's footprint");
             if (prefab->patch && !s.hasTerrain)
                 return fail(sw + ": a terrain_patch in a space without terrain (" + prefab->file + ")");
+            // S30: a stamped piece's centre lies in the space (half-open: a centre on the far edge would key the piece
+            // to a chunk outside it; PR review)
+            for (size_t pi = 0; pi < prefab->pieces.size(); ++pi)
+            {
+                int64_t rx = 0, rz = 0;
+                rotateQuarter(prefab->pieces[pi].x, prefab->pieces[pi].z, site.quarterTurns, rx, rz);
+                const int64_t x = site.x * kPosUnitsPerMetre + rx, z = site.z * kPosUnitsPerMetre + rz;
+                const int64_t limit = size * kPosUnitsPerMetre;
+                if (x < 0 || z < 0 || x >= limit || z >= limit)
+                    return fail(sw + ": piece " + std::to_string(pi) + " lies outside the space (" + prefab->file +
+                                ")");
+            }
             if (prefab->patch)
                 for (int32_t h : prefab->patch->heights)
                 {
@@ -406,6 +419,26 @@ std::string GenerationPipeline::validateEntities(const World& world, const Gener
                         return what + ": " + kv.first + ": " + error;
                 }
             }
+            // S30 (Q9): every stamped piece's type is registered
+            for (size_t pi = 0; pi < prefab.pieces.size(); ++pi)
+                if (!world.pieceTypes().find(prefab.pieces[pi].type))
+                    return "prefab '" + prefab.name + "' v" + std::to_string(prefab.version) + " (" + prefab.file +
+                           "), piece " + std::to_string(pi) + ": unknown piece type \"" + prefab.pieces[pi].type +
+                           "\" (WorldSetup::pieceTypes)";
+        }
+    // S30: at most kMaxChunkPieces stamped pieces per chunk (it bounds a chunk's overrides and removals, so a chunk's
+    // piece modifications always fit a ChunkSnapshot; PR review)
+    for (const auto& sp : plans.spaces)
+        for (const auto& [chunk, sites] : sp->plan->sitesByChunk)
+        {
+            size_t candidates = 0;
+            for (uint32_t si : sites) candidates += sp->prefabs[si]->pieces.size();
+            if (candidates <= kMaxChunkPieces) continue;
+            const size_t n = computeStampedPieceList(*sp, chunk).size();
+            if (n > kMaxChunkPieces)
+                return "space " + std::to_string(chunk.space) + " chunk (" + std::to_string(chunk.x) + ", " +
+                       std::to_string(chunk.z) + "): " + std::to_string(n) + " stamped pieces (at most " +
+                       std::to_string(kMaxChunkPieces) + ")";
         }
     return {};
 }
@@ -428,6 +461,7 @@ void GenerationPipeline::replacePlans(GenerationPlans plans)
     attachStoredBases();
     stampLists.clear();
     staticLists.clear();
+    pieceLists.clear();
 }
 
 void GenerationPipeline::attachStoredBases()
@@ -625,6 +659,38 @@ std::vector<StaticPart> computeStaticList(const SpaceGeneration& space, ChunkId 
     return out;
 }
 
+std::vector<StampedPiece> computeStampedPieceList(const SpaceGeneration& space, ChunkId chunk)
+{
+    std::vector<StampedPiece> out;
+    const WorldPlan& plan = *space.plan;
+    auto it               = plan.sitesByChunk.find(chunk);
+    if (it == plan.sitesByChunk.end()) return out;
+    for (uint32_t si : it->second)
+    {
+        const Site& site     = plan.sites[si];
+        const Prefab& prefab = *space.prefabs[si];
+        for (uint32_t pi = 0; pi < uint32_t(prefab.pieces.size()); ++pi)
+        {
+            const PrefabPiece& s = prefab.pieces[pi];
+            int64_t rx = 0, rz = 0;
+            rotateQuarter(s.x, s.z, site.quarterTurns, rx, rz);
+            const int64_t x = site.x * kPosUnitsPerMetre + rx, z = site.z * kPosUnitsPerMetre + rz;
+            if (floorShift(x, 16) != chunk.x || floorShift(z, 16) != chunk.z) continue;
+            StampedPiece p;
+            p.siteIndex = si;
+            p.siteKey   = site.key;
+            p.piece     = pi;
+            p.type      = s.type;
+            p.x         = x;
+            p.z         = z;
+            p.y         = int32_t(int64_t(site.baseHeight) + s.y);
+            p.yaw       = uint16_t(uint32_t(s.yaw) + uint32_t(site.quarterTurns) * 16384u);
+            out.push_back(std::move(p));
+        }
+    }
+    return out;
+}
+
 const std::vector<StampRecord>& GenerationPipeline::stampList(ChunkId chunk) const
 {
     std::lock_guard<std::mutex> lock(listMutex);
@@ -638,6 +704,14 @@ const std::vector<StaticPart>& GenerationPipeline::staticList(ChunkId chunk) con
     std::lock_guard<std::mutex> lock(listMutex);
     auto& entry = staticLists[chunk];
     if (!entry) entry = std::make_unique<std::vector<StaticPart>>(computeStaticList(space(chunk.space), chunk));
+    return *entry;
+}
+
+const std::vector<StampedPiece>& GenerationPipeline::stampedPieceList(ChunkId chunk) const
+{
+    std::lock_guard<std::mutex> lock(listMutex);
+    auto& entry = pieceLists[chunk];
+    if (!entry) entry = std::make_unique<std::vector<StampedPiece>>(computeStampedPieceList(space(chunk.space), chunk));
     return *entry;
 }
 

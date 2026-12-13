@@ -21,6 +21,8 @@
 #include "saiga/engine/content/gen/AuthoredSpaceGenerator.h"
 #include "saiga/engine/gameplay/Behaviour.h"
 #include "saiga/engine/gameplay/GameObject.h"
+#include "saiga/engine/physics/CollisionAssets.h"
+#include "saiga/engine/pieces/PieceTypeList.h"
 #include "saiga/engine/world/World.h"
 
 #include <algorithm>
@@ -124,17 +126,108 @@ inline std::shared_ptr<const Vulkan::MeshLods> contentTestCone(float r, float h,
 
 inline void contentTestAssets(World& w)
 {
-    static const auto treeA    = contentTestCone(1.5f, 6, 0xFF2E7D32u);
-    static const auto treeB    = contentTestCone(2.0f, 9, 0xFF1B5E20u);
-    static const auto rock     = contentTestBox(0.8f, 0.4f, 0.6f, 0xFF757575u);
-    static const auto pillar   = contentTestBox(0.5f, 2.0f, 0.5f, 0xFFBCAAA4u);
-    static const auto chest    = contentTestBox(0.6f, 0.4f, 0.4f, 0xFF8D6E63u);
+    static const auto treeA  = contentTestCone(1.5f, 6, 0xFF2E7D32u);
+    static const auto treeB  = contentTestCone(2.0f, 9, 0xFF1B5E20u);
+    static const auto rock   = contentTestBox(0.8f, 0.4f, 0.6f, 0xFF757575u);
+    static const auto pillar = contentTestBox(0.5f, 2.0f, 0.5f, 0xFFBCAAA4u);
+    static const auto chest  = contentTestBox(0.6f, 0.4f, 0.4f, 0xFF8D6E63u);
+    // S30: the test pieces (contentTestBox stands on its origin: y in [0, 2 sy])
+    static const auto block    = contentTestBox(0.5f, 0.5f, 0.5f, 0xFF9E9E9Eu);
+    static const auto slab     = contentTestBox(1.0f, 0.05f, 0.5f, 0xFF8D6E63u);
+    static const auto torch    = contentTestBox(0.1f, 0.5f, 0.1f, 0xFFFFA000u);
     const Vulkan::MaterialId m = w.registerMaterial("test/content_flat", Vulkan::MaterialData());
     w.registerMesh("test/tree_a", treeA, m);
     w.registerMesh("test/tree_b", treeB, m);
     w.registerMesh("test/rock", rock, m);
     w.registerMesh("test/pillar", pillar, m);
     w.registerMesh("test/chest", chest, m);
+    w.registerMesh("test/block", block, m);
+    w.registerMesh("test/slab", slab, m);
+    w.registerMesh("test/torch", torch, m);
+}
+
+// ---- S30: the test piece types (test/block: a 1 m cube with BlockState and a box collider; test/slab: 2 x 0.1 x 1 m
+// with a box collider, no state; test/torch: no collider, a warm flickering point light), their meshes and the
+// collision assets (test/block, test/slab and test/pillar: the static part of test_piece_wall collides)
+enum class TestPieceType : uint16_t
+{
+    Block = 1,
+    Slab  = 2,
+    Torch = 3,
+};
+
+struct BlockState
+{
+    static constexpr const char* name = "BlockState";
+    static constexpr uint32_t version = 1;
+    int32_t health                    = 100;
+    uint8_t marks                     = 0;
+    template <class V>
+    void visit(V& v)
+    {
+        v("health", health);
+        v("marks", marks);
+    }
+};
+
+inline PieceTypeInfo testBlockInfo()
+{
+    PieceTypeInfo i;
+    i.halfExtents = Vec3(0.5, 0.5, 0.5);
+    i.boxOffset   = Vec3(0, 0.5, 0);
+    i.collider    = "test/block";
+    return i;
+}
+
+inline PieceTypeInfo testSlabInfo()
+{
+    PieceTypeInfo i;
+    i.halfExtents = Vec3(1, 0.05, 0.5);
+    i.boxOffset   = Vec3(0, 0.05, 0);
+    i.collider    = "test/slab";
+    return i;
+}
+
+inline PieceTypeInfo testTorchInfo()
+{
+    PieceTypeInfo i;
+    i.halfExtents = Vec3(0.1, 0.5, 0.1);
+    i.boxOffset   = Vec3(0, 0.5, 0);
+    LightSource l;
+    l.color            = Vec3(1, 0.6, 0.3);
+    l.lumen            = 600;
+    l.range            = 8;
+    l.offset           = Vec3(0, 1.1, 0);
+    l.flickerAmplitude = 0.2;
+    l.flickerFrequency = 3;
+    i.light            = l;
+    return i;
+}
+
+inline void registerContentTestPieceTypes(PieceTypeList& l)
+{
+    l.add<BlockState>(PieceTypeId(TestPieceType::Block), "test/block", "test/block", testBlockInfo());
+    l.add(PieceTypeId(TestPieceType::Slab), "test/slab", "test/slab", testSlabInfo());
+    l.add(PieceTypeId(TestPieceType::Torch), "test/torch", "test/torch", testTorchInfo());
+}
+
+inline CollisionMeshData contentTestBoxAsset(int32_t hx, int32_t hy, int32_t hz)
+{
+    CollisionMeshData d;
+    CollisionPart p;
+    p.kind    = CollisionPart::Kind::Box;
+    p.centre  = {0, hy, 0};
+    p.extents = {hx, hy, hz};
+    d.parts.push_back(p);
+    return d;
+}
+
+inline void contentTestCollisionAssets(CollisionAssetList& list, const World&)
+{
+    // 1/1024 m: the box of each mesh, standing on its origin
+    list.add("test/block", contentTestBoxAsset(512, 512, 512));
+    list.add("test/slab", contentTestBoxAsset(1024, 51, 512));
+    list.add("test/pillar", contentTestBoxAsset(512, 2048, 512));
 }
 
 constexpr GeneratorId kTestTerrainGenerator = 1, kTestDungeonGenerator = 2;
@@ -180,12 +273,19 @@ inline WorldSetup contentTestSetup(uint16_t maxVersion, std::shared_ptr<ContentC
     SAIGA_ASSERT(maxVersion <= 2 || variant == Variant::Committed || variant == Variant::FarCurveV3,
                  "contentTestSetup: version 3 has only the FarCurveV3 variant");
     SAIGA_ASSERT(variant != Variant::FarCurveV3 || maxVersion >= 3, "contentTestSetup: FarCurveV3 is a v3 variant");
+    // S30: version 4's test_piece_wall needs the test piece types (phase B) and their collision assets
+    if (maxVersion >= 4)
+    {
+        s.pieceTypes      = registerContentTestPieceTypes;
+        s.collisionAssets = contentTestCollisionAssets;
+    }
     switch (variant)
     {
         case Variant::Committed:
-            s.generators = maxVersion >= 3 ? registerContentTestGenerators<3, Variant::Committed>
-                           : v2            ? registerContentTestGenerators<2, Variant::Committed>
-                                           : registerContentTestGenerators<1, Variant::Committed>;
+            s.generators = maxVersion >= 4   ? registerContentTestGenerators<4, Variant::Committed>
+                           : maxVersion >= 3 ? registerContentTestGenerators<3, Variant::Committed>
+                           : v2              ? registerContentTestGenerators<2, Variant::Committed>
+                                             : registerContentTestGenerators<1, Variant::Committed>;
             break;
         case Variant::PlanChangeV2:
             s.generators = v2 ? registerContentTestGenerators<2, Variant::PlanChangeV2>

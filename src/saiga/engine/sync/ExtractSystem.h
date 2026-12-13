@@ -48,6 +48,11 @@ struct ChunkPose
     DynamicPose pose;
 };
 SAIGA_ENGINE_API ChunkPose toChunkPose(const WorldPose& p);
+// The render data of a LightSource (S36b; S30 shares it with the piece lights): at chunkPosition (relative to the
+// chunk's origin, the source's offset applied), its spot axis along -z of rotation (the source's rotation applied),
+// the flicker seed of a stable ID (the same on every peer and after a load)
+SAIGA_ENGINE_API Vulkan::LightData lightDataOf(const LightSource& source, const Vec3& chunkPosition,
+                                               const Quat& rotation, uint32_t seed);
 
 class SAIGA_ENGINE_API ExtractSystem
 {

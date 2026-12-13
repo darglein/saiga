@@ -27,6 +27,9 @@
  * (TerraformBenchmark: one step per frame, no per-frame completeView). --base-spacing 2 (benchmark comparisons) runs
  * the same space at 2 m.
  * --headless runs without a window (agents, servers).
+ * --fort (S30a) places a small fort of placed pieces (walls, pillars, torches; Fort.h) 40 m in front of the start
+ * camera and moves the camera to look at it; the MCP tools place_piece / remove_piece / set_piece_state change it at
+ * run time. Not with --coop until S30b.
  */
 
 #include "saiga/core/imgui/imgui.h"
@@ -46,6 +49,7 @@
 
 #include "games/common/Environment.h"
 #include "games/common/PrototypeSpace.h"
+#include "games/world/Fort.h"
 #include "games/world/Lamps.h"
 #include "games/world/TerraformBenchmark.h"
 
@@ -93,6 +97,8 @@ struct WorldGame
     std::unique_ptr<Game::TerraformBenchmark> terraform;
     std::string benchmarkName;
     bool benchmarkDone = false, benchmarkOk = false, sizeChanged = false;
+    // S30a: --fort (a fort of placed pieces in front of the start camera, which looks at it)
+    bool fort = false;
     // S36b: --lamps N (-1: the default, 400; 0 in the day benchmarks, which keep their baseline world), the lamps
     // spawned, the local lights of the measured frames (sums)
     int lamps = -1, lampsSpawned = 0;
@@ -223,6 +229,47 @@ void initWorld(EngineApp& app)
         }
         if (count > 0) std::cout << "World: " << spawned << " lamps" << std::endl;
         g.lampsSpawned = spawned;
+    }
+
+    // S30a: the fort of --fort (placed pieces on the host world) in front of the start camera on the terrain, its gate
+    // towards the camera; the camera moves closer and looks at it
+    if (g.fort)
+    {
+        World& host   = app.startWorld();
+        Vec3 dir      = center - eye;
+        dir(1)        = 0;
+        dir           = dir.norm() > 1 ? Vec3(dir.normalized()) : Vec3(1, 0, 0);
+        auto groundAt = [&host](double x, double z) { return host.terrainHeight(0, x, z); };
+        // About 40 m in front of the camera: the flattest spot (the height range under the fort's 16 m square) of the
+        // first 200 m of the view direction, the nearest of equally flat ones
+        Vec3 at           = eye + dir * 40.0;
+        double bestRange  = 1e30;
+        const Vec3 across = Vec3(-dir(2), 0, dir(0));
+        for (double d = 40; d <= 200; d += 10)
+        {
+            const Vec3 p = eye + dir * d;
+            double lo = 1e30, hi = -1e30;
+            for (int i = -2; i <= 2; ++i)
+                for (int k = -2; k <= 2; ++k)
+                {
+                    const Vec3 q   = p + dir * (4.0 * i) + across * (4.0 * k);
+                    const double h = groundAt(q(0), q(2));
+                    lo             = std::min(lo, h);
+                    hi             = std::max(hi, h);
+                }
+            if (hi - lo < bestRange - 0.5)
+            {
+                bestRange = hi - lo;
+                at        = p;
+            }
+        }
+        const double yaw = std::atan2(-dir(0), -dir(2));
+        const int placed = Game::placeFort(host, 0, at(0), at(2), yaw, groundAt);
+        std::cout << "World: a fort of " << placed << " pieces" << std::endl;
+        const Vec3 fortCentre(at(0), groundAt(at(0), at(2)) + 1.5, at(2));
+        Vec3 view = fortCentre - dir * 24.0;
+        view(1)   = std::max(groundAt(view(0), view(2)), fortCentre(1)) + 12;
+        app.setViewCamera(0, view, cameraLookRotation(fortCentre - view), radians(double(g.prototype.settings.fovy)));
     }
 
     if (!g.benchmarkName.empty())
@@ -690,12 +737,20 @@ int main(int argc, char* argv[])
     // "unknown argument", whose usage names neither flag)
     auto flagError = [](const std::string& message)
     {
-        std::cerr << message << "\nUsage: world [--lamps N] [--base-spacing 1|2] [the engine's options]" << std::endl;
+        std::cerr << message << "\nUsage: world [--lamps N] [--base-spacing 1|2] [--fort] [the engine's options]"
+                  << std::endl;
         return 1;
     };
+    bool coop = false;
     for (int i = 0; i < argc; ++i)
     {
         const std::string a = argv[i];
+        if (a == "--coop") coop = true;
+        if (a == "--fort")
+        {
+            game.fort = true;
+            continue;
+        }
         if (a == "--lamps" || a == "--base-spacing")
         {
             if (i + 1 >= argc) return flagError(a + ": expected a value");
@@ -717,6 +772,8 @@ int main(int argc, char* argv[])
         }
         args.push_back(argv[i]);
     }
+    // S30a (Q1): piece writes are refused on a networked World until S30b
+    if (game.fort && coop) return flagError("--fort with --coop comes with S30b (pieces over the network)");
 
     EngineAppSetup setup;
     setup.name = "world";
@@ -734,11 +791,22 @@ int main(int argc, char* argv[])
         list.add(2, std::make_shared<Engine::HookGenerator>("islands", islandsHeight, Engine::HookGrassRule{0.82, 0.4},
                                                             false));
     };
-    // S36b: the lamps' meshes and their policy (on while the sun is low), before enableEnvironment adds its systems
-    setup.world.renderAssets = Game::lampRenderAssets;
-    setup.world.components   = Game::lampComponents;
-    setup.scenarios          = Game::lampScenarios;
-    setup.world.systems      = [](SystemList& l)
+    // S36b: the lamps' meshes and their policy (on while the sun is low), before enableEnvironment adds its systems;
+    // S30a: the fort's piece types, meshes and collision assets (registered in every world: --fort only places them)
+    setup.world.renderAssets = [](Engine::World& w)
+    {
+        Game::lampRenderAssets(w);
+        Game::fortRenderAssets(w);
+    };
+    setup.world.pieceTypes      = Game::fortPieceTypes;
+    setup.world.collisionAssets = Game::fortCollisionAssets;
+    setup.world.components      = Game::lampComponents;
+    setup.scenarios             = [](Engine::ScenarioList& list)
+    {
+        Game::lampScenarios(list);
+        Game::fortScenarios(list);
+    };
+    setup.world.systems = [](SystemList& l)
     { l.add(Phase::Gameplay, "lampPolicy", Game::lampPolicySystem, RunOn::Host); };
     // S36: the environment (data/world/environment.json), ACES; the time is 10:00, frozen (the benchmark keeps it)
     Game::enableEnvironment(setup, "world");

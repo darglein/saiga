@@ -127,6 +127,10 @@ class SAIGA_ENGINE_API PhysicsWorld
     void attachResidency();
     // World::onRecordChanged (S28a P14): the chunk's cells follow its placement version and tombstones
     void recordChanged(const ChunkId& chunk);
+    // S30 (Q12, engine-internal: World::onPiecesChanged): Placed / Removed rebuild the cell of position (the chunk's
+    // built cells; a pending build is rebuilt after it applies), Replaced every cell; the bodies within
+    // kMaxPieceRadius of the chunk wake
+    void piecesChanged(const ChunkId& chunk, PieceChange kind, const Vec3& position);
     // Tests and tools: the chunk's colliders are built / requested on the pool; the sub-shapes of its cells
     bool colliderBuilt(const ChunkId& chunk) const;
     bool colliderPending(const ChunkId& chunk) const;

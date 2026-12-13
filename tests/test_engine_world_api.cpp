@@ -914,6 +914,8 @@ TEST(WorldTools, EveryToolAnswers)
     track("list_sites", Json::object{});
     // tombstone needs a generator with slots: WorldTools.ContentTools
     called.insert("tombstone");
+    // S30: the piece tools need piece types: PieceTools.* in test_engine_pieces
+    for (const char* name : {"place_piece", "remove_piece", "set_piece_state", "list_pieces"}) called.insert(name);
     // S24 (a world without streaming: enabled false; an arrival completes in the next step)
     track("streaming_status", Json::object{});
     // S27a: far_content (a world without far spaces: no space; a settings change)

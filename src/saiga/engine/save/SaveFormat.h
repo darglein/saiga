@@ -9,6 +9,7 @@
 #include "saiga/core/math/ChunkId.h"
 #include "saiga/engine/ecs/Entity.h"
 #include "saiga/engine/ecs/VisitBinary.h"
+#include "saiga/engine/pieces/PieceCodec.h"
 #include "saiga/engine/world/SpaceTemplate.h"
 
 #include <cstdint>
@@ -74,6 +75,7 @@ constexpr uint32_t kTagGeneration   = saveTag("GENR");
 constexpr uint32_t kTagTerrain      = saveTag("TERR");
 constexpr uint32_t kTagChunkRecords = saveTag("CREC");
 constexpr uint32_t kTagStoredBases  = saveTag("BASE");
+constexpr uint32_t kTagPieces       = saveTag("PIEC");
 constexpr uint32_t kTagStoredGroups = saveTag("EGRP");
 constexpr uint32_t kTagEntities     = saveTag("ENTS");
 constexpr uint32_t kTagComponents   = saveTag("COMP");
@@ -81,9 +83,10 @@ constexpr uint32_t kTagEvents       = saveTag("EVNT");
 constexpr uint32_t kTagActions      = saveTag("ACTN");
 constexpr uint32_t kTagState        = saveTag("STAT");
 
-// The section order (D7): HEAD, SCHM, SPCE?, GENR?, TERR?, CREC?, BASE?, EGRP?, ENTS, COMP, EVNT, ACTN, STAT (?
-// optional). S22 inserts TERR, S23a GENR and CREC, S27d BASE, S25 EGRP at their positions (the recipe of the S21 plan,
-// Scope 5). maxVersion: the highest format version of an optional section this build reads (0 for the required ones)
+// The section order (D7): HEAD, SCHM, SPCE?, GENR?, TERR?, CREC?, BASE?, PIEC?, EGRP?, ENTS, COMP, EVNT, ACTN, STAT (?
+// optional). S22 inserts TERR, S23a GENR and CREC, S27d BASE, S30 PIEC, S25 EGRP at their positions (the recipe of the
+// S21 plan, Scope 5). maxVersion: the highest format version of an optional section this build reads (0 for the
+// required ones)
 struct SaveSectionEntry
 {
     uint32_t tag;
@@ -91,10 +94,10 @@ struct SaveSectionEntry
     uint32_t maxVersion;
 };
 constexpr SaveSectionEntry kSaveSections[] = {
-    {kTagHeader, false, 0},   {kTagSchema, false, 0},      {kTagSpaces, true, 1},      {kTagGeneration, true, 1},
-    {kTagTerrain, true, 1},   {kTagChunkRecords, true, 2}, {kTagStoredBases, true, 1}, {kTagStoredGroups, true, 1},
-    {kTagEntities, false, 0}, {kTagComponents, false, 0},  {kTagEvents, false, 0},     {kTagActions, false, 0},
-    {kTagState, false, 0},
+    {kTagHeader, false, 0},      {kTagSchema, false, 0},      {kTagSpaces, true, 1},      {kTagGeneration, true, 1},
+    {kTagTerrain, true, 1},      {kTagChunkRecords, true, 2}, {kTagStoredBases, true, 1}, {kTagPieces, true, 1},
+    {kTagStoredGroups, true, 1}, {kTagEntities, false, 0},    {kTagComponents, false, 0}, {kTagEvents, false, 0},
+    {kTagActions, false, 0},     {kTagState, false, 0},
 };
 
 // SPCE: the template name and kind per SpaceId
@@ -187,6 +190,21 @@ struct StoredBaseSection
     std::vector<Space> spaces;
 };
 constexpr uint32_t kStoredBaseSectionVersion = 1;
+
+// PIEC (S30, Q14): the piece modifications. Format 1: the type table (PieceCodec.h: u32 count; per type its name and
+// state struct name), u32 spaces; per space (ascending) u16 space, u32 chunks; per chunk (ascending ChunkId) i32 x,
+// i32 z and the chunk's per-chunk form (PieceCodec.h, the type codes index the table)
+struct PieceSection
+{
+    std::vector<PieceTypeTableRow> types;
+    struct Chunk
+    {
+        ChunkId chunk;
+        DecodedChunkPieces pieces;
+    };
+    std::vector<Chunk> chunks;  // ChunkId order
+};
+constexpr uint32_t kPieceSectionVersion = 1;
 
 inline std::string tagName(uint32_t tag)
 {

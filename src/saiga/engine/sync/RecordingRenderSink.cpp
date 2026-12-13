@@ -124,13 +124,36 @@ const RecordingRenderSink::InstanceSet* RecordingRenderSink::instanceSetAt(const
     const InstanceSet* found = nullptr;
     int live                 = 0;
     for (const auto& kv : sets)
-        if (kv.second.region == region)
+        if (kv.second.region == region && !isPieceSet(kv.second))
         {
             found = &kv.second;
             live++;
         }
     SAIGA_ASSERT(live <= 1,
                  "RecordingRenderSink::instanceSetAt: " + std::to_string(live) + " live sets for one region");
+    return found;
+}
+
+bool RecordingRenderSink::isPieceSet(const InstanceSet& set)
+{
+    // S30: the piece sets' keys are of the engine slots 253 (placed) and 254 (stamped); a content set has none
+    if (set.instances.empty()) return false;
+    for (const StaticInstance& i : set.instances)
+        if ((i.key >> 24) != 253 && (i.key >> 24) != 254) return false;
+    return true;
+}
+
+const RecordingRenderSink::InstanceSet* RecordingRenderSink::pieceSetAt(const RegionId& region) const
+{
+    const InstanceSet* found = nullptr;
+    int live                 = 0;
+    for (const auto& kv : sets)
+        if (kv.second.region == region && isPieceSet(kv.second))
+        {
+            found = &kv.second;
+            live++;
+        }
+    SAIGA_ASSERT(live <= 1, "RecordingRenderSink::pieceSetAt: " + std::to_string(live) + " piece sets for one region");
     return found;
 }
 
@@ -308,6 +331,37 @@ void RecordingRenderSink::removeLight(LightHandle h)
     SAIGA_ASSERT(erased == 1, "RecordingRenderSink: removeLight of an unknown handle");
     count.removeLight++;
     if (logging) note("removeLight " + std::to_string(h.id));
+}
+
+LightListHandle RecordingRenderSink::addLights(const ChunkId& chunk, const std::vector<LightData>& lights)
+{
+    LightListHandle h;
+    h.id                 = nextLightList++;
+    liveLightLists[h.id] = LightList{chunk, lights};
+    count.addLights++;
+    if (logging) note("addLights " + std::to_string(lights.size()) + " -> " + std::to_string(h.id));
+    return h;
+}
+
+void RecordingRenderSink::removeLights(LightListHandle list)
+{
+    const size_t erased = liveLightLists.erase(list.id);
+    SAIGA_ASSERT(erased == 1, "RecordingRenderSink: removeLights of an unknown handle");
+    count.removeLights++;
+    if (logging) note("removeLights " + std::to_string(list.id));
+}
+
+const RecordingRenderSink::LightList* RecordingRenderSink::lightList(LightListHandle h) const
+{
+    auto it = liveLightLists.find(h.id);
+    return it == liveLightLists.end() ? nullptr : &it->second;
+}
+
+size_t RecordingRenderSink::lightListLights() const
+{
+    size_t n = 0;
+    for (const auto& [id, l] : liveLightLists) n += l.lights.size();
+    return n;
 }
 
 const RecordingRenderSink::Light* RecordingRenderSink::light(LightHandle h) const

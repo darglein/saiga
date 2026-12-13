@@ -35,6 +35,7 @@
 #include "saiga/engine/physics/CollisionAssets.h"
 #include "saiga/engine/physics/PhysicsConfig.h"
 #include "saiga/engine/physics/PhysicsWorld.h"
+#include "saiga/engine/pieces/PieceTypes.h"
 #include "saiga/engine/save/LoadResult.h"
 #include "saiga/engine/save/MigrationList.h"
 #include "saiga/engine/save/SaveTypes.h"
@@ -74,6 +75,12 @@ class GeneratorList;
 class ContentCache;
 class GenerationPipeline;
 struct GenerationPlans;
+
+class PieceTypeList;
+class PieceStore;
+struct StampedPiece;
+class PieceRenderSystem;
+struct PieceStats;
 
 // The host's chunk sync limits (docs/engine_design.md §13.2; S26, R-MECH-1)
 struct NetworkConfig
@@ -179,6 +186,9 @@ struct WorldSetup
     // never saved), called once at the end of the World's construction after renderAssets (a game builds its assets
     // from its context or data files); validated there (fatal in every build)
     void (*collisionAssets)(CollisionAssetList& list, const World& world) = nullptr;
+    // S30 (§12.5): the piece types (tier 1p) by ID from the game's enum (R-REG-1): name, mesh, box, collider, light and
+    // state struct; validated after collisionAssets (fatal in every build)
+    void (*pieceTypes)(PieceTypeList& list) = nullptr;
 
     // Constant configuration that is not a data file (a level, a track, a height field; §7.9, S13b): built once per
     // process before the worlds, shared by every world of this setup (scenario runs too), read in configure() and in
@@ -992,6 +1002,90 @@ class SAIGA_ENGINE_API World
     }
     const MigrationList& migrations() const { return migrationList; }
 
+    // ---- placed pieces (tier 1p, §12.5; S30) ---------------------------------------------------------------------
+
+    // Host: places a piece of a registered type in an open-world space (Q7). Checked at the call in every build, also
+    // during a step (SAIGA_EXIT_ERROR, as tombstone): the role, not inside a declared system or parallelEach, the space
+    // (open world), the type, a finite position inside the space's chunk range, a finite rotation with norm in
+    // [0.5, 2] (stored normalized); S30a: no networking (a World with a transport). The piece belongs to the chunk of
+    // its position for its life. Returns its key at once: counter = the chunk's next counter plus the placements
+    // reserved in the running step. Between steps applied at once; during a step a command applied at the phase flush.
+    // Refused without stopping (an invalid key, PieceStats::refused, logged once per chunk): kMaxChunkPieces placed
+    // pieces or 2^24 counters in the chunk (with the step's reservations), an exhausted chunk sequence at the apply.
+    // Key reuse: the counter of a placement refused at the apply or lost with an aborted step is handed out again;
+    // never keep the key of such a placement
+    PieceKey placePiece(SpaceId space, PieceTypeId type, const Vec3& position, const Quat& rotation,
+                        uint64_t ownerCharacter);
+    // The checks of placePiece without stopping (incl. the caps): false with the error (the world API)
+    bool checkPlacePiece(SpaceId space, PieceTypeId type, const Vec3& position, const Quat& rotation,
+                         std::string* error) const;
+    // Host: removes a placed or stamped piece (the key's checks at the call as placePiece's; existence at the apply:
+    // a missing or removed piece changes nothing, no sequence or notification)
+    void removePiece(PieceKey key);
+    // The key checks of removePiece / setPieceState / setPieceLight without stopping (the world API)
+    bool checkPieceKey(PieceKey key, std::string* error) const;
+    // The piece's state (the stored one, or the type's default; a missing piece: State{}). A piece of a type with
+    // another state struct stops the program in every build
+    template <class State>
+    State pieceState(PieceKey key) const
+    {
+        State value{};
+        const std::vector<uint8_t>* bytes = pieceStateBytes(key, State::name);
+        std::string error;
+        if (bytes && !fromBytes(value, *bytes, &error))
+            SAIGA_EXIT_ERROR(std::string("World::pieceState<") + State::name + ">: " + error);
+        return value;
+    }
+    // Host: writes the piece's state (a modification; an equal value changes nothing; a missing piece at the apply
+    // changes nothing and counts PieceStats::missing). The checks of removePiece plus the state struct
+    template <class State>
+    void setPieceState(PieceKey key, const State& state)
+    {
+        std::vector<uint8_t> bytes;
+        std::string error;
+        if (!toBytes(state, bytes, &error))
+            SAIGA_EXIT_ERROR(std::string("World::setPieceState<") + State::name + ">: " + error);
+        setPieceStateBytes(key, State::name, std::move(bytes));
+    }
+    // Host: the piece's light switch (as setPieceState)
+    void setPieceLight(PieceKey key, bool on);
+    // Engine-internal (the world API): setPieceState with the binary form of the struct named structName
+    void setPieceStateBytes(PieceKey key, const std::string& structName, std::vector<uint8_t> bytes);
+    // The stored or default state bytes of an existing piece (null: missing); a type with another state struct than
+    // structName stops the program in every build
+    const std::vector<uint8_t>* pieceStateBytes(PieceKey key, const std::string& structName) const;
+    // Reads (const, thread safe; not in declared systems): a piece (empty: missing or removed), every piece of a chunk
+    // (stamped by counter, then placed by counter), the pieces whose oriented box overlaps an axis-aligned box and the
+    // pieces touching a piece (oriented boxes grown by kPieceContactEpsilon, the piece excluded); keys sorted by
+    // (chunk, key)
+    std::optional<PieceView> piece(PieceKey key) const;
+    void forEachPiece(ChunkId chunk, const std::function<void(const PieceView&)>& fn) const;
+    std::vector<PieceKey> piecesInBox(SpaceId space, const Vec3& min, const Vec3& max) const;
+    std::vector<PieceKey> pieceNeighbours(PieceKey key) const;
+    // The registered types (WorldSetup::pieceTypes, constant)
+    const PieceTypeList& pieceTypes() const { return *pieceTypeList; }
+    // The piece store (World state; tests, tools, saves) and its counters; engine-internal writers: piecesForUpdate
+    const PieceStore& pieces() const { return *pieceStore; }
+    PieceStore& piecesForUpdate()
+    {
+        exclusiveOnly("piecesForUpdate");
+        return *pieceStore;
+    }
+    const PieceStats& pieceStats() const;
+    // The chunk's stamped pieces from the plan (Q9; plan order: sites, then the prefab's pieces)
+    const std::vector<StampedPiece>& stampedPieces(ChunkId chunk) const;
+    // The piece render sets (§10.1; S30 Q10)
+    const PieceRenderSystem& pieceRender() const { return *pieceRenderSys; }
+    PieceRenderSystem& pieceRenderForUpdate()
+    {
+        exclusiveOnly("pieceRenderForUpdate");
+        return *pieceRenderSys;
+    }
+    // Engine-internal (Q2): the one notification of every piece writer after a chunk's pieces changed: the save's dirty
+    // mark (host, not in a load); Placed / Removed: the chunk's render set and light list and the compound cell of
+    // position; Light: the light list; Replaced: the set, the light list and every cell of the chunk
+    void onPiecesChanged(const ChunkId& chunk, PieceChange kind, const Vec3& position);
+
     // ---- physics (§11; S28a) --------------------------------------------------------------------------------------
 
     // The collision assets of WorldSetup::collisionAssets (constant after the construction)
@@ -1264,6 +1358,9 @@ class SAIGA_ENGINE_API World
     // The hooks of a load run (1: configure, 2: onLoad of loadHookEntity): structural changes are restricted
     int loadHookPhase   = 0;
     bool loadInProgress = false;  // a load runs (until its listeners ran)
+    // S30: the load installs its saved pieces (their chunks are marked by the load itself, not by onPiecesChanged; a
+    // load listener's piece write is a write and marks its chunk; PR review)
+    bool installingPieces = false;
     Entity loadHookEntity;
     // False (and an assert) for a structural change a load hook may not make; refused in every build
     bool checkLoadHook(const char* operation, Entity e, ComponentId id) const;
@@ -1575,6 +1672,25 @@ class SAIGA_ENGINE_API World
     // entity)
     std::shared_ptr<const CollisionAssetList> collisionAssetList;
     std::unique_ptr<PhysicsWorld> physicsPtr;
+    // S30: the piece types, the piece store and the piece render sets
+    std::unique_ptr<PieceTypeList> pieceTypeList;
+    std::unique_ptr<PieceStore> pieceStore;
+    std::unique_ptr<PieceRenderSystem> pieceRenderSys;
+    std::vector<ChunkId> pieceRefusalsLogged;
+    bool pieceMissingLogged = false;
+    // The checks of a piece key (role, networking, space, slot, chunk, stamped counter); fatal: stop on a violation
+    bool checkPieceWrite(const PieceKey& key, const char* operation, std::string* error) const;
+    // checkPlacePiece; capRefusal: set when only the caps refuse (placePiece refuses without stopping then)
+    bool placeChecks(SpaceId space, PieceTypeId type, const Vec3& position, const Quat& rotation, std::string* error,
+                     bool* capRefusal) const;
+    // The applies of the writes (at the flush or at once)
+    bool applyPlacePiece(const PieceKey& key, PieceTypeId type, const Vec3& position, const Quat& rotation,
+                         uint64_t owner);
+    void applyRemovePiece(const PieceKey& key);
+    void applyPieceUpdate(const PieceKey& key, const std::optional<bool>& lightOn,
+                          const std::optional<std::vector<uint8_t>>& state);
+    // The effective view of a piece (stamped: the plan with the overrides; placed: the store)
+    std::optional<PieceView> pieceViewOf(const PieceKey& key) const;
     double accumulator    = 0;
     double scale          = 1;
     bool paused           = false;
