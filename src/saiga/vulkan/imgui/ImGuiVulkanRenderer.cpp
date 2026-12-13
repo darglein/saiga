@@ -195,7 +195,9 @@ void ImGuiVulkanRenderer::updateBuffers(vk::CommandBuffer cmd, size_t index)
 
 void ImGuiVulkanRenderer::render(vk::CommandBuffer commandBuffer, size_t frameIndex)
 {
-    if (vertexCount == 0 || indexCount == 0) return;
+    // A frame without geometry may still have user callbacks
+    ImDrawData* imDrawData = ImGui::GetDrawData();
+    if (!imDrawData || imDrawData->CmdListsCount == 0) return;
 
     ImGuiIO& io = ImGui::GetIO();
 
@@ -208,7 +210,6 @@ void ImGuiVulkanRenderer::render(vk::CommandBuffer commandBuffer, size_t frameIn
     float fb_height = io.DisplaySize.y * fb_scale.y;
     if (fb_width <= 0 || fb_height <= 0) return;
 
-    ImDrawData* imDrawData = ImGui::GetDrawData();
     auto& currentFrameData = frameData[frameIndex];
 
     // Each command binds the set of its texture (the sets of addTexture are raw: their layout never changes)

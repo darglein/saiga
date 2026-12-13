@@ -361,6 +361,42 @@ TEST(VulkanImGui, ModalAndCallbacksDraw)
     for (auto& texture : textures) texture.destroy();
 }
 
+// A frame whose only command is a user callback (no geometry) still calls it.
+TEST(VulkanImGui, CallbackWithoutGeometry)
+{
+    if (!Vulkan::Instance::suitableDeviceAvailable()) GTEST_SKIP() << "No Vulkan 1.3 device available";
+    struct CallbackGuiApp : public Vulkan::VulkanForwardRenderingInterface, public Updating
+    {
+        int callbacks = 0;
+        void render(vk::CommandBuffer) override {}
+        void update(float) override {}
+        void renderGUI() override
+        {
+            ImGui::GetBackgroundDrawList()->AddCallback([](const ImDrawList*, const ImDrawCmd* cmd)
+                                                        { ++*static_cast<int*>(cmd->UserCallbackData); }, &callbacks);
+        }
+    };
+    WindowParameters wp;
+    wp.width  = 64;
+    wp.height = 48;
+    wp.saigaParameters.shaderDirectory.push_back(SAIGA_PROJECT_SOURCE_DIR "/shader");
+    wp.imguiParameters.enable = true;
+    Vulkan::VulkanParameters vp;
+    vp.enableImgui = true;
+    auto window    = std::make_unique<Vulkan::HeadlessWindow>(wp);
+    auto renderer  = std::make_unique<Vulkan::VulkanForwardRenderer>(*window, vp);
+    CallbackGuiApp app;
+    renderer->setRenderObject(app);
+    window->setUpdateObject(app);
+    renderer->should_render_imgui = true;
+
+    window->renderFrames(1);
+    const int before = app.callbacks;
+    window->renderFrames(2);
+    EXPECT_EQ(app.callbacks, before + 2);
+    renderer->waitIdle();
+}
+
 TEST(VulkanImGui, FrameTexturesDraw)
 {
     if (!Vulkan::Instance::suitableDeviceAvailable()) GTEST_SKIP() << "No Vulkan 1.3 device available";
