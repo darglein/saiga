@@ -195,19 +195,13 @@ void ImGuiVulkanRenderer::updateBuffers(vk::CommandBuffer cmd, size_t index)
 
 void ImGuiVulkanRenderer::render(vk::CommandBuffer commandBuffer, size_t frameIndex)
 {
-    if (vertexCount == 0 || indexCount == 0) return;
+    // A frame without geometry may still have user callbacks
+    ImDrawData* imDrawData = ImGui::GetDrawData();
+    if (!imDrawData || imDrawData->CmdListsCount == 0) return;
 
     ImGuiIO& io = ImGui::GetIO();
 
     vk::CommandBuffer cmd = commandBuffer;
-
-    if (!Pipeline::bind(commandBuffer)) return;
-    // Each command binds the set of its texture (the sets of addTexture are raw: their layout never changes)
-    vk::DescriptorSet bound;
-    //    cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline);
-
-    //    vertexBuffer.bind(commandBuffer);
-    //    indexBuffer.bind(commandBuffer);
 
     // ImGui works in window coordinates (DisplaySize), the swap chain has the framebuffer size, which is larger with
     // display scaling. The viewport covers the framebuffer and the clip rects are scaled to it.
@@ -216,84 +210,93 @@ void ImGuiVulkanRenderer::render(vk::CommandBuffer commandBuffer, size_t frameIn
     float fb_height = io.DisplaySize.y * fb_scale.y;
     if (fb_width <= 0 || fb_height <= 0) return;
 
-    VkViewport viewport = vks::initializers::viewport(fb_width, fb_height, 0.0f, 1.0f);
-    vkCmdSetViewport(commandBuffer, 0, 1, &viewport);
+    auto& currentFrameData = frameData[frameIndex];
 
-    // UI scale and translate via push constants (in window coordinates)
-    pushConstBlock.scale     = vec2(2.0f / io.DisplaySize.x, 2.0f / io.DisplaySize.y);
-    pushConstBlock.translate = make_vec2(-1.0f);
-    pushConstant(cmd, pushConstBlock);
-
-    // Render commands
-    ImDrawData* imDrawData = ImGui::GetDrawData();
-    int32_t vertexOffset   = 0;
-    uint32_t indexOffset   = 0;
-
-    if (imDrawData->CmdListsCount > 0)
+    // Each command binds the set of its texture (the sets of addTexture are raw: their layout never changes)
+    vk::DescriptorSet bound;
+    // The pipeline, viewport, UI scale and buffers: at the start and again after a user callback asked for it
+    // (ImDrawCallback_ResetRenderState)
+    auto setupRenderState = [&]() -> bool
     {
-        auto& currentFrameData = frameData[frameIndex];
+        if (!Pipeline::bind(commandBuffer)) return false;
+        VkViewport viewport = vks::initializers::viewport(fb_width, fb_height, 0.0f, 1.0f);
+        vkCmdSetViewport(commandBuffer, 0, 1, &viewport);
+        // UI scale and translate via push constants (in window coordinates)
+        pushConstBlock.scale     = vec2(2.0f / io.DisplaySize.x, 2.0f / io.DisplaySize.y);
+        pushConstBlock.translate = make_vec2(-1.0f);
+        pushConstant(cmd, pushConstBlock);
         currentFrameData.vertexBuffer.bind(commandBuffer);
         currentFrameData.indexBuffer.bind(commandBuffer);
-        for (int32_t i = 0; i < imDrawData->CmdListsCount; i++)
+        bound = vk::DescriptorSet();
+        return true;
+    };
+    if (!setupRenderState()) return;
+
+    // The lists lie one after the other in the buffers (updateBuffers). Each command draws from its own offsets into
+    // its list: the commands need not be in the order of their indices (ImGui moves the dimmed background of a modal
+    // window to the front of the window's list, while its indices stay at the end).
+    int32_t listVertexOffset = 0;
+    uint32_t listIndexOffset = 0;
+    for (int32_t i = 0; i < imDrawData->CmdListsCount; i++)
+    {
+        const ImDrawList* cmd_list = imDrawData->CmdLists[i];
+        for (int32_t j = 0; j < cmd_list->CmdBuffer.Size; j++)
         {
-            const ImDrawList* cmd_list = imDrawData->CmdLists[i];
-            for (int32_t j = 0; j < cmd_list->CmdBuffer.Size; j++)
+            const ImDrawCmd* pcmd = &cmd_list->CmdBuffer[j];
+
+            if (pcmd->UserCallback)
             {
-                const ImDrawCmd* pcmd = &cmd_list->CmdBuffer[j];
-
-                float x0 = std::max(pcmd->ClipRect.x * fb_scale.x, 0.0f);
-                float y0 = std::max(pcmd->ClipRect.y * fb_scale.y, 0.0f);
-                float x1 = std::min(pcmd->ClipRect.z * fb_scale.x, fb_width);
-                float y1 = std::min(pcmd->ClipRect.w * fb_scale.y, fb_height);
-                if (x1 <= x0 || y1 <= y0)
+                if (pcmd->UserCallback == ImDrawCallback_ResetRenderState)
                 {
-                    // Completely clipped. Without this check the extent underflows.
-                    indexOffset += pcmd->ElemCount;
-                    continue;
-                }
-
-                // The command's texture: a frame texture or an added texture (also ImGui's own, e.g. the font
-                // atlas); an unknown ID is not drawn
-                const ImTextureID id = pcmd->GetTexID();
-                vk::DescriptorSet set;
-                if (id >= kFrameTextureBase)
-                {
-                    const size_t n = size_t(id - kFrameTextureBase);
-                    if (frameIndex >= frameTextureCounts.size() || n >= frameTextureCounts[frameIndex])
-                    {
-                        indexOffset += pcmd->ElemCount;
-                        continue;
-                    }
-                    set = frameTextureSets[frameIndex][n];
+                    if (!setupRenderState()) return;
                 }
                 else
                 {
-                    auto it = textures.find(id);
-                    if (it == textures.end())
-                    {
-                        indexOffset += pcmd->ElemCount;
-                        continue;
-                    }
-                    set = it->second;
+                    pcmd->UserCallback(cmd_list, pcmd);
                 }
-                if (set != bound)
-                {
-                    cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipelineLayout, 0, set, nullptr);
-                    bound = set;
-                }
-
-                VkRect2D scissorRect;
-                scissorRect.offset.x      = (int32_t)x0;
-                scissorRect.offset.y      = (int32_t)y0;
-                scissorRect.extent.width  = (uint32_t)(x1 - x0);
-                scissorRect.extent.height = (uint32_t)(y1 - y0);
-                vkCmdSetScissor(commandBuffer, 0, 1, &scissorRect);
-                vkCmdDrawIndexed(commandBuffer, pcmd->ElemCount, 1, indexOffset,
-                                 vertexOffset + (int32_t)pcmd->VtxOffset, 0);
-                indexOffset += pcmd->ElemCount;
+                continue;
             }
-            vertexOffset += cmd_list->VtxBuffer.Size;
+
+            float x0 = std::max(pcmd->ClipRect.x * fb_scale.x, 0.0f);
+            float y0 = std::max(pcmd->ClipRect.y * fb_scale.y, 0.0f);
+            float x1 = std::min(pcmd->ClipRect.z * fb_scale.x, fb_width);
+            float y1 = std::min(pcmd->ClipRect.w * fb_scale.y, fb_height);
+            // Completely clipped. Without this check the extent underflows.
+            if (x1 <= x0 || y1 <= y0) continue;
+
+            // The command's texture: a frame texture or an added texture (also ImGui's own, e.g. the font
+            // atlas); an unknown ID is not drawn
+            const ImTextureID id = pcmd->GetTexID();
+            vk::DescriptorSet set;
+            if (id >= kFrameTextureBase)
+            {
+                const size_t n = size_t(id - kFrameTextureBase);
+                if (frameIndex >= frameTextureCounts.size() || n >= frameTextureCounts[frameIndex]) continue;
+                set = frameTextureSets[frameIndex][n];
+            }
+            else
+            {
+                auto it = textures.find(id);
+                if (it == textures.end()) continue;
+                set = it->second;
+            }
+            if (set != bound)
+            {
+                cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipelineLayout, 0, set, nullptr);
+                bound = set;
+            }
+
+            VkRect2D scissorRect;
+            scissorRect.offset.x      = (int32_t)x0;
+            scissorRect.offset.y      = (int32_t)y0;
+            scissorRect.extent.width  = (uint32_t)(x1 - x0);
+            scissorRect.extent.height = (uint32_t)(y1 - y0);
+            vkCmdSetScissor(commandBuffer, 0, 1, &scissorRect);
+            vkCmdDrawIndexed(commandBuffer, pcmd->ElemCount, 1, listIndexOffset + pcmd->IdxOffset,
+                             listVertexOffset + (int32_t)pcmd->VtxOffset, 0);
         }
+        listVertexOffset += cmd_list->VtxBuffer.Size;
+        listIndexOffset += cmd_list->IdxBuffer.Size;
     }
 }
 

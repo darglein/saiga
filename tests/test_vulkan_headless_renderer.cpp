@@ -11,6 +11,9 @@
 #include "saiga/vulkan/renderModules/AssetRenderer.h"
 #include "saiga/vulkan/renderModules/TextureDisplay.h"
 
+#include <chrono>
+#include <thread>
+
 #include "vulkan_test_context.h"
 
 using namespace Saiga;
@@ -248,6 +251,150 @@ TEST(VulkanImGui, ImageDraws)
     frame();
     renderer->waitIdle();
     texture.destroy();
+}
+
+namespace
+{
+// A background window with an image and a modal popup with two images, between which a user callback and
+// ImDrawCallback_ResetRenderState are recorded. ImGui moves the dimmed background behind a modal window to the front
+// of the modal's draw list, while its indices stay at the end of the list: the commands aren't in index order.
+struct ModalGuiApp : public Vulkan::VulkanForwardRenderingInterface, public Updating
+{
+    ImTextureID background = ImTextureID_Invalid, first = ImTextureID_Invalid, second = ImTextureID_Invalid;
+    int callbacks = 0;
+    void render(vk::CommandBuffer) override {}
+    void update(float) override {}
+    void renderGUI() override
+    {
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 0.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 0));
+        ImGui::SetNextWindowPos(ImVec2(0, 0));
+        ImGui::SetNextWindowSize(ImGui::GetIO().DisplaySize);
+        ImGui::Begin("background", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings);
+        ImGui::SetCursorPos(ImVec2(4, 24));
+        ImGui::Image(background, ImVec2(16, 16));
+        ImGui::End();
+
+        if (!ImGui::IsPopupOpen("modal")) ImGui::OpenPopup("modal");
+        ImGui::SetNextWindowPos(ImVec2(32, 8));
+        ImGui::SetNextWindowSize(ImVec2(16, 32));
+        if (ImGui::BeginPopupModal(
+                "modal", nullptr,
+                ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove))
+        {
+            ImGui::Image(first, ImVec2(16, 16));
+            ImDrawList* drawList = ImGui::GetWindowDrawList();
+            drawList->AddCallback([](const ImDrawList*, const ImDrawCmd* cmd)
+                                  { ++*static_cast<int*>(cmd->UserCallbackData); }, &callbacks);
+            drawList->AddCallback(ImDrawCallback_ResetRenderState, nullptr);
+            ImGui::Image(second, ImVec2(16, 16));
+            ImGui::EndPopup();
+        }
+        ImGui::PopStyleVar(4);
+    }
+};
+}  // namespace
+
+// Each command draws from its own index offset, also when ImGui reorders the commands (the dimmed background of a
+// modal window); user callbacks are called and ImDrawCallback_ResetRenderState restores the renderer's state.
+TEST(VulkanImGui, ModalAndCallbacksDraw)
+{
+    if (!Vulkan::Instance::suitableDeviceAvailable()) GTEST_SKIP() << "No Vulkan 1.3 device available";
+    WindowParameters wp;
+    wp.width  = 64;
+    wp.height = 48;
+    wp.saigaParameters.shaderDirectory.push_back(SAIGA_PROJECT_SOURCE_DIR "/shader");
+    wp.imguiParameters.enable = true;
+    Vulkan::VulkanParameters vp;
+    vp.enableImgui = true;
+    auto window    = std::make_unique<Vulkan::HeadlessWindow>(wp);
+    auto renderer  = std::make_unique<Vulkan::VulkanForwardRenderer>(*window, vp);
+    ModalGuiApp app;
+    renderer->setRenderObject(app);
+    window->setUpdateObject(app);
+    renderer->should_render_imgui      = true;
+    Vulkan::ImGuiVulkanRenderer* imgui = renderer->imguiRenderer();
+    ASSERT_NE(imgui, nullptr);
+
+    const ucvec4 red(255, 0, 0, 255), green(0, 255, 0, 255), blue(0, 0, 255, 255);
+    Vulkan::Texture2D textures[3];
+    const ucvec4 colors[3] = {red, green, blue};
+    ImTextureID* ids[3]    = {&app.background, &app.first, &app.second};
+    for (int i = 0; i < 3; ++i)
+    {
+        TemplatedImage<ucvec4> img(4, 4);
+        img.getImageView().set(colors[i]);
+        textures[i].fromImage(renderer->base(), img);
+        const vk::DescriptorImageInfo info = textures[i].getDescriptorInfo();
+        *ids[i]                            = imgui->addTexture(info.imageView, info.sampler, info.imageLayout);
+    }
+
+    auto frame = [&]()
+    {
+        TemplatedImage<ucvec4> result;
+        renderer->requestScreenshot([&](const TemplatedImage<ucvec4>& img) { result = img; });
+        window->renderFrames(1);
+        return result;
+    };
+    // ImGui shows new windows and popups after a few frames and fades the dimmed background in (in 1/6 s)
+    for (int i = 0; i < 6; ++i)
+    {
+        frame();
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    const int callbacksBefore = app.callbacks;
+    auto img                  = frame();
+    ASSERT_EQ(img.w, 64);
+    EXPECT_EQ(app.callbacks, callbacksBefore + 1);
+    // The modal's images, the second after the reset of the render state
+    EXPECT_EQ(img(16, 40), green);
+    EXPECT_EQ(img(32, 40), blue);
+    // The background's image behind the dimmed background: still reddish, but no longer pure red
+    const ucvec4 dimmed = img(32, 12);
+    EXPECT_NE(dimmed, red);
+    EXPECT_GT(dimmed.x(), dimmed.y());
+    EXPECT_GT(dimmed.x(), dimmed.z());
+
+    renderer->waitIdle();
+    for (auto& texture : textures) texture.destroy();
+}
+
+// A frame whose only command is a user callback (no geometry) still calls it.
+TEST(VulkanImGui, CallbackWithoutGeometry)
+{
+    if (!Vulkan::Instance::suitableDeviceAvailable()) GTEST_SKIP() << "No Vulkan 1.3 device available";
+    struct CallbackGuiApp : public Vulkan::VulkanForwardRenderingInterface, public Updating
+    {
+        int callbacks = 0;
+        void render(vk::CommandBuffer) override {}
+        void update(float) override {}
+        void renderGUI() override
+        {
+            ImGui::GetBackgroundDrawList()->AddCallback([](const ImDrawList*, const ImDrawCmd* cmd)
+                                                        { ++*static_cast<int*>(cmd->UserCallbackData); }, &callbacks);
+        }
+    };
+    WindowParameters wp;
+    wp.width  = 64;
+    wp.height = 48;
+    wp.saigaParameters.shaderDirectory.push_back(SAIGA_PROJECT_SOURCE_DIR "/shader");
+    wp.imguiParameters.enable = true;
+    Vulkan::VulkanParameters vp;
+    vp.enableImgui = true;
+    auto window    = std::make_unique<Vulkan::HeadlessWindow>(wp);
+    auto renderer  = std::make_unique<Vulkan::VulkanForwardRenderer>(*window, vp);
+    CallbackGuiApp app;
+    renderer->setRenderObject(app);
+    window->setUpdateObject(app);
+    renderer->should_render_imgui = true;
+
+    window->renderFrames(1);
+    const int before = app.callbacks;
+    window->renderFrames(2);
+    EXPECT_EQ(app.callbacks, before + 2);
+    renderer->waitIdle();
 }
 
 TEST(VulkanImGui, FrameTexturesDraw)
