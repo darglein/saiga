@@ -133,6 +133,8 @@ struct SAIGA_VULKAN_API VulkanBase
      */
     bool pushDescriptors                               = false;
     PFN_vkCmdPushDescriptorSetKHR cmdPushDescriptorSet = nullptr;
+    // VK_EXT_memory_budget is supported (a query of the physical device, not enabled on the device): see deviceMemory()
+    bool memoryBudget = false;
 
     // The descriptors written to the bindings a descriptor set doesn't assign (see DefaultDescriptors), created on
     // first use.
@@ -149,6 +151,21 @@ struct SAIGA_VULKAN_API VulkanBase
     void recordUploads(vk::CommandBuffer cmd);
     // The API version the device is used with (SAIGA_VULKAN_API_VERSION = 1.3)
     uint32_t apiVersion = 0;
+
+    struct DeviceMemoryInfo
+    {
+        // The size of the device local heaps
+        uint64_t total = 0;
+        // With VK_EXT_memory_budget (budgetKnown): what this process can still allocate in them before the driver
+        // moves memory out, each heap's budget for this process minus what it uses. Without it the total.
+        uint64_t available = 0;
+        bool budgetKnown   = false;
+    };
+    /**
+     * The device local memory (the heaps with eDeviceLocal), e.g. to check whether data fits before uploading it.
+     * The budget is queried on each call. On integrated GPUs the device local heap is part of system memory.
+     */
+    DeviceMemoryInfo deviceMemory() const;
 
     Saiga::Vulkan::Memory::VulkanMemory memory;
 

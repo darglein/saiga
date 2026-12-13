@@ -57,3 +57,14 @@ TEST_F(VulkanDevice, DeferredDelete)
     base().processDeferredDeletes();
     EXPECT_TRUE(deleted);
 }
+
+TEST_F(VulkanDevice, DeviceMemory)
+{
+    auto memory = base().deviceMemory();
+    EXPECT_GT(memory.total, 0u);
+    EXPECT_LE(memory.available, memory.total);
+    if (!memory.budgetKnown)
+    {
+        EXPECT_EQ(memory.available, memory.total);
+    }
+}
