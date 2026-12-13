@@ -32,10 +32,13 @@ struct Texture;
  *
  * Without a renderer, record() them into a command buffer that is submitted as part of the current frame (see
  * VulkanBase::endFrame), or flush() them (blocking). Texture::download and the blocking uploads flush the queue first,
- * so a download reads what was queued and a later blocking upload isn't overwritten by an earlier queued one. Queued
- * uploads of a destroyed texture are dropped. An upload that covers the whole image replaces the
- * texture's earlier queued uploads, so a texture that is updated every frame while no frame is recorded (a minimized
- * window) keeps only one staging buffer.
+ * so a download reads what was queued and a later blocking upload isn't overwritten by an earlier queued one. That
+ * covers only the uploads still in the queue: once a frame has recorded them, they run when that frame is submitted.
+ * So don't download or upload a texture with the blocking functions while a frame is recorded (in a renderer's
+ * transfer() or render(), or between record() and the submission): a download would read the old texels, and the
+ * frame would overwrite a blocking upload with the queued one. Queued uploads of a destroyed texture are dropped. An
+ * upload that covers the whole image replaces the texture's earlier queued uploads, so a texture that is updated every
+ * frame while no frame is recorded (a minimized window) keeps only one staging buffer.
  */
 class SAIGA_VULKAN_API TextureUploadQueue
 {

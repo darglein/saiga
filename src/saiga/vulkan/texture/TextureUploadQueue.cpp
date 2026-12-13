@@ -18,6 +18,18 @@ namespace Saiga
 {
 namespace Vulkan
 {
+namespace
+{
+bool overlap(uint32_t layer_a, vk::Offset3D a, vk::Extent3D a_extent, uint32_t layer_b, vk::Offset3D b,
+             vk::Extent3D b_extent)
+{
+    auto axis = [](int32_t a0, uint32_t a_size, int32_t b0, uint32_t b_size)
+    { return a0 < b0 + int32_t(b_size) && b0 < a0 + int32_t(a_size); };
+    return layer_a == layer_b && axis(a.x, a_extent.width, b.x, b_extent.width) &&
+           axis(a.y, a_extent.height, b.y, b_extent.height) && axis(a.z, a_extent.depth, b.z, b_extent.depth);
+}
+}  // namespace
+
 TextureUploadQueue::TextureUploadQueue(VulkanBase& base) : base(base) {}
 
 TextureUploadQueue::~TextureUploadQueue()
@@ -94,10 +106,25 @@ void TextureUploadQueue::record(vk::CommandBuffer cmd)
     {
         // Keeps the content outside of the regions, and waits for the earlier uses of the image on the queue.
         texture->transitionImageLayout(cmd, vk::ImageLayout::eTransferDstOptimal);
+        // The copies since the last barrier: copies that write the same texels need a barrier between them, or the
+        // later one isn't guaranteed to win.
+        std::vector<const Upload*> unordered;
         for (auto& upload : recorded)
         {
             if (upload.texture != texture) continue;
+            for (const Upload* earlier : unordered)
+            {
+                if (!overlap(earlier->layer, earlier->offset, earlier->extent, upload.layer, upload.offset,
+                             upload.extent))
+                    continue;
+                vk::MemoryBarrier2 waw(vk::PipelineStageFlagBits2::eAllTransfer, vk::AccessFlagBits2::eTransferWrite,
+                                       vk::PipelineStageFlagBits2::eAllTransfer, vk::AccessFlagBits2::eTransferWrite);
+                cmd.pipelineBarrier2(vk::DependencyInfo({}, waw, nullptr, nullptr));
+                unordered.clear();
+                break;
+            }
             texture->recordCopyFromStaging(cmd, *upload.staging, upload.layer, upload.offset, upload.extent);
+            unordered.push_back(&upload);
         }
         if (texture->mipLevels > 1)
             texture->recordGenerateMipmaps(cmd, texture->uploadedLayout());
