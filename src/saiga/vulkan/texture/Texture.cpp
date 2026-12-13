@@ -7,6 +7,7 @@
 #include "Texture.h"
 
 #include "saiga/vulkan/buffer/StagingBuffer.h"
+#include "saiga/vulkan/texture/TextureUploadQueue.h"
 
 #include "vkImageFormat.h"
 
@@ -100,6 +101,8 @@ std::vector<uint8_t> packImage(const Image& img, bool flipY)
 
 void Texture::destroy()
 {
+    if (queuedUploads && base && base->device) base->uploads().remove(*this);
+    queuedUploads = false;
     if (!memoryLocation) return;
 
     // The device is gone after VulkanBase::destroy() (the allocator was destroyed with it).
@@ -112,6 +115,19 @@ void Texture::destroy()
     }
     memoryLocation = nullptr;
     movable        = false;
+}
+
+void Texture::takeQueuedUploads(Texture& other)
+{
+    queuedUploads       = other.queuedUploads;
+    other.queuedUploads = false;
+    if (queuedUploads && base && base->device) base->uploads().retarget(other, *this);
+}
+
+void Texture::queueTexels(uint32_t layer, vk::Offset3D offset, vk::Extent3D extent, const void* data)
+{
+    SAIGA_ASSERT(base && memoryLocation, "Texture: the texture was not created");
+    base->uploads().add(*this, layer, offset, extent, data);
 }
 
 void Texture::transitionImageLayout(vk::CommandBuffer cmd, vk::ImageLayout newLayout)
@@ -308,7 +324,14 @@ void Texture::recordCopy(vk::CommandBuffer cmd, const void* data, size_t size, S
                  "Texture: the data size does not match the region");
 
     staging.init(*base, size, data);
+    recordCopyFromStaging(cmd, staging, layer, offset, extent);
+}
 
+void Texture::recordCopyFromStaging(vk::CommandBuffer cmd, StagingBuffer& staging, uint32_t layer, vk::Offset3D offset,
+                                    vk::Extent3D extent)
+{
+    SAIGA_ASSERT(memoryLocation && memoryLocation->data.layout == vk::ImageLayout::eTransferDstOptimal);
+    size_t texel               = vk::blockSize(format);
     vk::BufferImageCopy region = staging.getBufferImageCopy(0);
     // vkCmdCopyBufferToImage: the buffer offset must be a multiple of the texel size.
     SAIGA_ASSERT(region.bufferOffset % texel == 0, "Texture: misaligned staging buffer");
@@ -419,6 +442,7 @@ std::vector<uint8_t> Texture::download(uint32_t mipLevel, uint32_t layer)
     SAIGA_ASSERT(samples == vk::SampleCountFlagBits::e1, "Texture::download: resolve multisampled images first");
     SAIGA_ASSERT(type.usageFlags & vk::ImageUsageFlagBits::eTransferSrc,
                  "Texture::download: the image was created without the transfer src usage");
+    if (queuedUploads) base->uploads().flush();
     auto layout = memoryLocation->data.layout;
     SAIGA_ASSERT(layout != vk::ImageLayout::eUndefined, "Texture::download: the image has no content");
 
@@ -455,6 +479,8 @@ std::vector<uint8_t> Texture::download(uint32_t mipLevel, uint32_t layer)
 void Texture::blockingUpload(const std::function<void(vk::CommandBuffer)>& func, bool mipmaps)
 {
     SAIGA_ASSERT(base && memoryLocation, "Texture: the texture was not created");
+    // Queued uploads are older and would overwrite these texels later.
+    if (queuedUploads) base->uploads().flush();
     vk::CommandBuffer cmd = base->mainQueue.commandPool.createAndBeginOneTimeBuffer();
     // The transition waits for all previous uses of the image on the queue. It keeps the content, which matters for
     // partial uploads.
@@ -560,6 +586,8 @@ void Texture2D::fromImage(VulkanBase& _base, const Image& img, Queue& queue, Com
 void Texture2D::uploadImage(const Image& img, bool flipY)
 {
     SAIGA_ASSERT(base && memoryLocation, "Texture2D::uploadImage: the texture was not created");
+    // Queued uploads are older and would overwrite these texels later.
+    if (queuedUploads) base->uploads().flush();
     StagingBuffer staging;
     vk::CommandBuffer cmd = base->mainQueue.commandPool.createAndBeginOneTimeBuffer();
     // The transition to TransferDst waits for all previous uses of the image on the queue.
@@ -615,6 +643,19 @@ void Texture2D::uploadRegion(ivec2 offset, ivec2 size, const void* data)
     SAIGA_ASSERT(size.x() > 0 && size.y() > 0, "Texture2D::uploadRegion: empty region");
     SAIGA_ASSERT(offset.x() >= 0 && offset.y() >= 0, "Texture2D::uploadRegion: the region is outside of the image");
     uploadTexels(vk::Offset3D(offset.x(), offset.y(), 0), vk::Extent3D(size.x(), size.y(), 1), data);
+}
+
+void Texture2D::queueUpload(const void* data)
+{
+    queueUploadRegion(ivec2(0, 0), ivec2(width, height), data);
+}
+
+void Texture2D::queueUploadRegion(ivec2 offset, ivec2 size, const void* data)
+{
+    SAIGA_ASSERT(size.x() > 0 && size.y() > 0, "Texture2D::queueUploadRegion: empty region");
+    SAIGA_ASSERT(offset.x() >= 0 && offset.y() >= 0,
+                 "Texture2D::queueUploadRegion: the region is outside of the image");
+    queueTexels(0, vk::Offset3D(offset.x(), offset.y(), 0), vk::Extent3D(size.x(), size.y(), 1), data);
 }
 
 void Texture2DArray::create(VulkanBase& _base, uint32_t _width, uint32_t _height, uint32_t layers, vk::Format _format,
@@ -711,6 +752,19 @@ void Texture3D::uploadRegion(ivec3 offset, ivec3 size, const void* data)
     SAIGA_ASSERT(offset.x() >= 0 && offset.y() >= 0 && offset.z() >= 0,
                  "Texture3D::uploadRegion: the region is outside of the image");
     uploadTexels(vk::Offset3D(offset.x(), offset.y(), offset.z()), vk::Extent3D(size.x(), size.y(), size.z()), data);
+}
+
+void Texture3D::queueUpload(const void* data)
+{
+    queueUploadRegion(ivec3(0, 0, 0), ivec3(width, height, depth), data);
+}
+
+void Texture3D::queueUploadRegion(ivec3 offset, ivec3 size, const void* data)
+{
+    SAIGA_ASSERT(size.x() > 0 && size.y() > 0 && size.z() > 0, "Texture3D::queueUploadRegion: empty region");
+    SAIGA_ASSERT(offset.x() >= 0 && offset.y() >= 0 && offset.z() >= 0,
+                 "Texture3D::queueUploadRegion: the region is outside of the image");
+    queueTexels(0, vk::Offset3D(offset.x(), offset.y(), offset.z()), vk::Extent3D(size.x(), size.y(), size.z()), data);
 }
 
 }  // namespace Vulkan

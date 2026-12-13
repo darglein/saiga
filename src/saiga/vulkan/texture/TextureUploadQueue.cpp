@@ -1,0 +1,144 @@
+/**
+ * Copyright (c) 2021 Darius Rückert
+ * Licensed under the MIT License.
+ * See LICENSE file for more information.
+ */
+
+#include "TextureUploadQueue.h"
+
+#include "saiga/core/util/assert.h"
+#include "saiga/vulkan/Base.h"
+#include "saiga/vulkan/texture/Texture.h"
+
+#include <algorithm>
+
+#include <vulkan/vulkan_format_traits.hpp>
+
+namespace Saiga
+{
+namespace Vulkan
+{
+TextureUploadQueue::TextureUploadQueue(VulkanBase& base) : base(base) {}
+
+TextureUploadQueue::~TextureUploadQueue()
+{
+    std::scoped_lock lock(mutex);
+    // No command buffer uses the staging buffers yet.
+    for (auto& upload : uploads) upload.staging->destroyImmediately();
+    uploads.clear();
+}
+
+void TextureUploadQueue::add(Texture& texture, uint32_t layer, vk::Offset3D offset, vk::Extent3D extent,
+                             const void* data)
+{
+    SAIGA_ASSERT(texture.memoryLocation, "TextureUploadQueue: the texture was not created");
+    SAIGA_ASSERT(data, "TextureUploadQueue: no data");
+    SAIGA_ASSERT(texture.samples == vk::SampleCountFlagBits::e1,
+                 "TextureUploadQueue: multisampled images can not be uploaded");
+    const auto blockExtent = vk::blockExtent(texture.format);
+    SAIGA_ASSERT(blockExtent[0] == 1 && blockExtent[1] == 1 && blockExtent[2] == 1,
+                 "TextureUploadQueue: tightly packed uploads need a format with one texel per block, not " +
+                     vk::to_string(texture.format));
+    SAIGA_ASSERT(Memory::ImageData::aspectFlags(texture.format) !=
+                     (vk::ImageAspectFlagBits::eDepth | vk::ImageAspectFlagBits::eStencil),
+                 "TextureUploadQueue: uploads to the combined depth-stencil format " + vk::to_string(texture.format) +
+                     " are not supported");
+    SAIGA_ASSERT(layer < texture.layerCount, "TextureUploadQueue: the layer is outside of the texture");
+    SAIGA_ASSERT(extent.width > 0 && extent.height > 0 && extent.depth > 0, "TextureUploadQueue: empty region");
+    SAIGA_ASSERT(offset.x >= 0 && offset.y >= 0 && offset.z >= 0 && offset.x + extent.width <= texture.width &&
+                     offset.y + extent.height <= texture.height && offset.z + extent.depth <= texture.depth,
+                 "TextureUploadQueue: the region is outside of the image");
+
+    const size_t size = size_t(extent.width) * extent.height * extent.depth * vk::blockSize(texture.format);
+    Upload upload;
+    upload.texture = &texture;
+    upload.layer   = layer;
+    upload.offset  = offset;
+    upload.extent  = extent;
+    upload.staging = std::make_unique<StagingBuffer>();
+    upload.staging->init(base, size, data);
+
+    const bool whole = offset.x == 0 && offset.y == 0 && offset.z == 0 && extent.width == texture.width &&
+                       extent.height == texture.height && extent.depth == texture.depth;
+
+    std::scoped_lock lock(mutex);
+    if (whole)
+    {
+        // Their texels would be overwritten.
+        auto overwritten = [&](const Upload& u) { return u.texture == &texture && u.layer == layer; };
+        for (auto& u : uploads)
+            if (overwritten(u)) u.staging->destroyImmediately();
+        uploads.erase(std::remove_if(uploads.begin(), uploads.end(), overwritten), uploads.end());
+    }
+    uploads.push_back(std::move(upload));
+    texture.queuedUploads = true;
+}
+
+void TextureUploadQueue::record(vk::CommandBuffer cmd)
+{
+    std::vector<Upload> recorded;
+    {
+        std::scoped_lock lock(mutex);
+        recorded.swap(uploads);
+    }
+    if (recorded.empty()) return;
+
+    // One transition and one mipmap generation per texture; its uploads keep their order.
+    std::vector<Texture*> textures;
+    for (auto& upload : recorded)
+    {
+        if (std::find(textures.begin(), textures.end(), upload.texture) == textures.end())
+            textures.push_back(upload.texture);
+    }
+    for (Texture* texture : textures)
+    {
+        // Keeps the content outside of the regions, and waits for the earlier uses of the image on the queue.
+        texture->transitionImageLayout(cmd, vk::ImageLayout::eTransferDstOptimal);
+        for (auto& upload : recorded)
+        {
+            if (upload.texture != texture) continue;
+            texture->recordCopyFromStaging(cmd, *upload.staging, upload.layer, upload.offset, upload.extent);
+        }
+        if (texture->mipLevels > 1)
+            texture->recordGenerateMipmaps(cmd, texture->uploadedLayout());
+        else
+            texture->transitionImageLayout(cmd, texture->uploadedLayout());
+    }
+    // The staging buffers are freed once the current frame has completed (Buffer::destroy).
+    recorded.clear();
+}
+
+void TextureUploadQueue::flush()
+{
+    if (pending() == 0) return;
+    vk::CommandBuffer cmd = base.mainQueue.commandPool.createAndBeginOneTimeBuffer();
+    record(cmd);
+    cmd.end();
+    base.mainQueue.submitAndWait(cmd);
+    base.mainQueue.commandPool.freeCommandBuffer(cmd);
+}
+
+size_t TextureUploadQueue::pending() const
+{
+    std::scoped_lock lock(mutex);
+    return uploads.size();
+}
+
+void TextureUploadQueue::remove(const Texture& texture)
+{
+    std::scoped_lock lock(mutex);
+    auto queued = [&](const Upload& u) { return u.texture == &texture; };
+    for (auto& u : uploads)
+        if (queued(u)) u.staging->destroyImmediately();
+    uploads.erase(std::remove_if(uploads.begin(), uploads.end(), queued), uploads.end());
+}
+
+void TextureUploadQueue::retarget(const Texture& from, Texture& to)
+{
+    std::scoped_lock lock(mutex);
+    for (auto& u : uploads)
+        if (u.texture == &from) u.texture = &to;
+}
+
+}  // namespace Vulkan
+}  // namespace Saiga

@@ -327,6 +327,8 @@ vk::CommandBuffer VulkanRenderer::beginCommands(const FrameInfo& frame)
     vk::CommandBuffer cmd = drawCmdBuffers[frame.frameIndex];
     cmd.reset();
     cmd.begin(vk::CommandBufferBeginInfo(vk::CommandBufferUsageFlagBits::eOneTimeSubmit));
+    // Before everything the frame draws
+    base().recordUploads(cmd);
     return cmd;
 }
 

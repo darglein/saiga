@@ -186,6 +186,7 @@ if (MODULE_VULKAN)
     saiga_test(test_vulkan_headless_device.cpp "saiga_vulkan")
     saiga_test(test_vulkan_buffer.cpp "saiga_vulkan")
     saiga_test(test_vulkan_texture.cpp "saiga_vulkan")
+    saiga_test(test_vulkan_texture_upload_queue.cpp "saiga_vulkan")
     saiga_test(test_vulkan_shader.cpp "saiga_vulkan")
     # Layouts from the shaders' reflection, resources by name, layouts by hand checked, reloads that change the layout
     saiga_test(test_vulkan_pipeline_layout.cpp "saiga_vulkan")

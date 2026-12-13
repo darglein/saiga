@@ -57,6 +57,7 @@ struct SAIGA_VULKAN_API Texture
           movable(other.movable)
     {
         other.memoryLocation = nullptr;
+        takeQueuedUploads(other);
     }
 
     Texture& operator=(Texture&& other) noexcept
@@ -76,6 +77,7 @@ struct SAIGA_VULKAN_API Texture
             samples              = other.samples;
             movable              = other.movable;
             other.memoryLocation = nullptr;
+            takeQueuedUploads(other);
         }
         return *this;
     }
@@ -150,7 +152,8 @@ struct SAIGA_VULKAN_API Texture
 
     /**
      * Reads back one mip level of one layer (blocking, on the main queue): tightly packed texels of the format, for 3D
-     * textures all depth slices. The layout is kept. Depth-stencil formats return the depth aspect.
+     * textures all depth slices. The layout is kept. Depth-stencil formats return the depth aspect. Uploads queued in
+     * VulkanBase::uploads() are flushed first.
      */
     std::vector<uint8_t> download(uint32_t mipLevel = 0, uint32_t layer = 0);
     // The number of bytes download() returns
@@ -168,8 +171,14 @@ struct SAIGA_VULKAN_API Texture
     bool is_movable() const { return movable; }
 
    protected:
+    friend class TextureUploadQueue;
+
     // The image was created with eTransferSrc and eTransferDst (needed by the defragmentation).
     bool movable = false;
+    // The texture may have uploads in VulkanBase::uploads(), which hold a pointer to it.
+    bool queuedUploads = false;
+    // After a move from other: its queued uploads go to this texture.
+    void takeQueuedUploads(Texture& other);
 
     struct ImageDescription
     {
@@ -194,6 +203,11 @@ struct SAIGA_VULKAN_API Texture
      */
     void recordCopy(vk::CommandBuffer cmd, const void* data, size_t size, StagingBuffer& staging, uint32_t layer,
                     vk::Offset3D offset, vk::Extent3D extent);
+    // The same from a staging buffer that holds the texels
+    void recordCopyFromStaging(vk::CommandBuffer cmd, StagingBuffer& staging, uint32_t layer, vk::Offset3D offset,
+                               vk::Extent3D extent);
+    // Queues the upload of tightly packed texels into a region of mip level 0 of one layer (VulkanBase::uploads()).
+    void queueTexels(uint32_t layer, vk::Offset3D offset, vk::Extent3D extent, const void* data);
 
     // Blocking upload of the images into the layers [firstLayer, firstLayer + images.size()) of mip level 0.
     void uploadLayers(const std::vector<const Image*>& images, uint32_t firstLayer, bool flipY, bool mipmaps);
@@ -256,6 +270,13 @@ struct SAIGA_VULKAN_API Texture2D : public Texture
     // Replaces the texels of a rectangle in mip level 0 (blocking) and regenerates the mipmaps of the whole image. The
     // data is size.x() * size.y() tightly packed texels.
     void uploadRegion(ivec2 offset, ivec2 size, const void* data);
+
+    /**
+     * upload and uploadRegion without waiting: the data is copied now, and the copy into the image is recorded at the
+     * start of the next frame (see TextureUploadQueue). Until then the texture keeps its old content.
+     */
+    void queueUpload(const void* data);
+    void queueUploadRegion(ivec2 offset, ivec2 size, const void* data);
 
     /**
      * Creates the image, view and sampler without content (in eUndefined layout), e.g. for a render target.
@@ -341,6 +362,10 @@ struct SAIGA_VULKAN_API Texture3D : public Texture
 
     // Replaces the texels of a box in mip level 0 (blocking) and regenerates the mipmaps of the whole volume.
     void uploadRegion(ivec3 offset, ivec3 size, const void* data);
+
+    // upload and uploadRegion without waiting, see Texture2D::queueUpload.
+    void queueUpload(const void* data);
+    void queueUploadRegion(ivec3 offset, ivec3 size, const void* data);
 };
 
 }  // namespace Vulkan
