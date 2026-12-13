@@ -168,12 +168,13 @@ InstanceSetHandle InstanceBuffer::addSet(const RegionId& region, const std::vect
     for (auto& i : s.instances) i.scale = 0;
     std::copy(instances.begin(), instances.end(), s.instances.begin());
     computeBounds(s, meshes);
+    // Before the slot: a failed allocation throws and leaves no slot behind
+    buffer.allocate(id, capacity);
     Slot slot;
     slot.kind   = Slot::Kind::Region;
     slot.region = region;
     s.slot      = allocateSlot(slot);
     if (s.used > 0) s.dirty.push_back({0, s.used});
-    buffer.allocate(id, capacity);
     setMap[id] = std::move(s);
     return InstanceSetHandle{id};
 }

@@ -133,9 +133,8 @@ BufferMemoryLocation* VulkanMemory::allocate(const BufferType& type, vk::DeviceS
     auto result            = vmaCreateBuffer(allocator, &vkBufferInfo, &createInfo, &buffer, &alloc, &info);
     if (result != VK_SUCCESS)
     {
-        LOG(ERROR) << "Buffer allocation of " << size << " bytes " << type
-                   << " failed: " << vk::to_string(vk::Result(result));
-        return nullptr;
+        throw vk::SystemError(vk::make_error_code(vk::Result(result)),
+                              "Buffer allocation of " + std::to_string(size) + " bytes failed");
     }
 
     auto location = std::make_unique<BufferMemoryLocation>(BufferData(buffer, usage), alloc, size,
@@ -162,8 +161,7 @@ ImageMemoryLocation* VulkanMemory::allocate(const ImageType& type, ImageData& im
     auto result                 = vmaCreateImage(allocator, &imageInfo, &createInfo, &image, &alloc, &info);
     if (result != VK_SUCCESS)
     {
-        LOG(ERROR) << "Image allocation " << type << " failed: " << vk::to_string(vk::Result(result));
-        return nullptr;
+        throw vk::SystemError(vk::make_error_code(vk::Result(result)), "Image allocation failed");
     }
 
     image_data.image                  = image;
