@@ -191,7 +191,8 @@ class SAIGA_VULKAN_API VulkanRenderer : public RendererBase
     // If the color images can be the source of a copy (screenshots).
     bool colorImagesSupportTransferSrc() const;
 
-    // The command buffer of the frame slot, reset and begun (one time submit)
+    // The command buffer of the frame slot, reset and begun (one time submit), with the queued texture uploads
+    // (VulkanBase::uploads()) recorded
     vk::CommandBuffer beginCommands(const FrameInfo& frame);
     // Ends and submits the frame's command buffer: waits for imageAvailable, signals renderComplete and the frame
     // timeline (see render(const FrameInfo&))

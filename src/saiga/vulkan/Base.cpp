@@ -13,6 +13,7 @@
 #include "saiga/vulkan/buffer/FrameUniformAllocator.h"
 #include "saiga/vulkan/buffer/ReadbackQueue.h"
 #include "saiga/vulkan/pipeline/DefaultDescriptors.h"
+#include "saiga/vulkan/texture/TextureUploadQueue.h"
 
 #include "Debug.h"
 
@@ -167,6 +168,23 @@ ReadbackQueue& VulkanBase::readbacks()
     return *readbackQueue;
 }
 
+TextureUploadQueue& VulkanBase::uploads()
+{
+    std::scoped_lock lock(sharedObjectsMutex);
+    if (!textureUploadQueue) textureUploadQueue = std::make_unique<TextureUploadQueue>(*this);
+    return *textureUploadQueue;
+}
+
+void VulkanBase::recordUploads(vk::CommandBuffer cmd)
+{
+    TextureUploadQueue* queue = nullptr;
+    {
+        std::scoped_lock lock(sharedObjectsMutex);
+        queue = textureUploadQueue.get();
+    }
+    if (queue) queue->record(cmd);
+}
+
 void VulkanBase::pollReadbacks()
 {
     ReadbackQueue* queue = nullptr;
@@ -197,6 +215,7 @@ void VulkanBase::destroyDeviceObjects()
         defaultDescriptorObjects.reset();
         frameUniformAllocator.reset();
         readbackQueue.reset();
+        textureUploadQueue.reset();
     }
     flushDeferredDeletes();
 

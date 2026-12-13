@@ -39,6 +39,7 @@ class Instance;
 class DefaultDescriptors;
 class FrameUniformAllocator;
 class ReadbackQueue;
+class TextureUploadQueue;
 
 struct SAIGA_VULKAN_API VulkanBase
 {
@@ -62,6 +63,7 @@ struct SAIGA_VULKAN_API VulkanBase
     std::unique_ptr<DefaultDescriptors> defaultDescriptorObjects;
     std::unique_ptr<FrameUniformAllocator> frameUniformAllocator;
     std::unique_ptr<ReadbackQueue> readbackQueue;
+    std::unique_ptr<TextureUploadQueue> textureUploadQueue;
 
     std::mutex pipelinePoolMutex;
     std::multimap<std::string, std::pair<vk::Pipeline, vk::PipelineLayout>> pipelinePool;
@@ -140,6 +142,11 @@ struct SAIGA_VULKAN_API VulkanBase
     FrameUniformAllocator& frameUniforms();
     // Reads of GPU data without a stall (ReadbackQueue); finish_frame calls their completed callbacks.
     ReadbackQueue& readbacks();
+    // Texture uploads without a stall (TextureUploadQueue), created on first use.
+    TextureUploadQueue& uploads();
+    // Records the queued uploads of uploads() (if it was created), outside of rendering. The renderers call it at the
+    // start of each frame's command buffer (VulkanRenderer::beginCommands).
+    void recordUploads(vk::CommandBuffer cmd);
     // The API version the device is used with (SAIGA_VULKAN_API_VERSION = 1.3)
     uint32_t apiVersion = 0;
 
