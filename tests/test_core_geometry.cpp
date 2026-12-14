@@ -423,6 +423,24 @@ TEST(Geometry, TriangleFunctions)
     EXPECT_NEAR(t.Distance(vec3(-1, -1, 0)), std::sqrt(2.f), 1e-5);
     EXPECT_NEAR(t.Distance(vec3(2, 2, 0)), std::sqrt(2.f), 1e-5);
 
+    EXPECT_GT(t.ClosestBarycentric(vec3(0.5, 0.5, 3)).minCoeff(), 0);
+    EXPECT_EQ(t.ClosestBarycentric(vec3(1, -1, 0)), vec3(0.5, 0.5, 0));
+    EXPECT_EQ(t.ClosestBarycentric(vec3(2, 2, 0)), vec3(0, 0.5, 0.5));
+    EXPECT_EQ(t.ClosestBarycentric(vec3(-1, 1, 5)), vec3(0.5, 0, 0.5));
+    EXPECT_EQ(t.ClosestBarycentric(vec3(-1, -1, 0)), vec3(1, 0, 0));
+    EXPECT_EQ(t.ClosestBarycentric(vec3(3, -1, 0)), vec3(0, 1, 0));
+    EXPECT_EQ(t.ClosestBarycentric(vec3(-1, 3, 0)), vec3(0, 0, 1));
+    EXPECT_EQ(Triangle(vec3(0, 0, 0), vec3(0, 0, 0), vec3(0, 2, 0)).ClosestBarycentric(vec3(1, 1, 0)),
+              vec3(0.5, 0, 0.5));
+    // Regression test: the interior case overflowed for a triangle this small.
+    vec3 tiny =
+        Triangle(vec3(0, 0, 0), vec3(1e-10, 0, 0), vec3(0, 1e-10, 0)).ClosestBarycentric(vec3(2.5e-11, 2.5e-11, 0));
+    EXPECT_NEAR(tiny(0), 0.5, 1e-3);
+    EXPECT_NEAR(tiny(1), 0.25, 1e-3);
+    EXPECT_NEAR(tiny(2), 0.25, 1e-3);
+    // Regression test: in float, the edge tests picked the wrong edge of this long sliver.
+    EXPECT_NEAR(Triangle(vec3(0, 0, 0), vec3(10000, 0, 0), vec3(10000, 1, 0)).Distance(vec3(5000, 1, 0)), 0.5, 1e-3);
+
     // Barycentric coordinates reproduce the projected point.
     vec3 p(0.5, 0.25, 7);
     vec3 bary = t.BarycentricCoordinates(p);
@@ -437,6 +455,32 @@ TEST(Geometry, TriangleFunctions)
         vec3 b = t.RandomBarycentric();
         EXPECT_NEAR(b.sum(), 1, 1e-5);
         EXPECT_GE(b.minCoeff(), 0);
+    }
+
+    // On a sliver, rounding in the region tests must not pick a point farther than the nearest edge point; the true
+    // closest point lies within the sliver's width of it.
+    for (int i = 0; i < 2000; ++i)
+    {
+        vec3 a      = Random::MatrixUniform<vec3>(-5, 5);
+        vec3 b      = Random::MatrixUniform<vec3>(-5, 5);
+        float along = Random::sampleDouble(-0.5, 1.5);
+        float off   = std::pow(10.0, Random::sampleDouble(-9, -3));
+        Triangle s(a, b, a + (b - a) * along + Random::MatrixUniform<vec3>(-off, off));
+        vec3 x = Random::MatrixUniform<vec3>(-8, 8);
+
+        auto segment = [&](const vec3& p, const vec3& q)
+        {
+            vec3 e    = q - p;
+            float len = e.squaredNorm();
+            float f   = len > 0 ? std::clamp(dot(x - p, e) / len, 0.f, 1.f) : 0.f;
+            return (p + f * e - x).norm();
+        };
+        float edges   = std::min({segment(s.a, s.b), segment(s.b, s.c), segment(s.c, s.a)});
+        float longest = std::max({(s.b - s.a).norm(), (s.c - s.b).norm(), (s.a - s.c).norm()});
+        float width   = 2 * s.Area() / longest;
+        float d       = s.Distance(x);
+        EXPECT_LE(d, edges + 1e-4) << i;
+        EXPECT_GE(d, edges - width - 1e-4) << i;
     }
 
     Triangle t2 = t;
@@ -687,6 +731,16 @@ TEST(Geometry, BVHMatchesBruteForce)
     AccelerationStructure::BruteForce brute(triangles);
     AccelerationStructure::ObjectMedianBVH bvh(triangles, 4);
 
+    std::vector<vec3> vertices;
+    std::vector<ivec3> faces;
+    for (auto& t : triangles)
+    {
+        int first = vertices.size();
+        vertices.insert(vertices.end(), {t.a, t.b, t.c});
+        faces.emplace_back(first, first + 1, first + 2);
+    }
+    AccelerationStructure::ObjectMedianBVH mesh_bvh(vertices, faces, 4);
+
     int hits = 0;
     for (int i = 0; i < 300; ++i)
     {
@@ -705,6 +759,13 @@ TEST(Geometry, BVHMatchesBruteForce)
             EXPECT_EQ(a.triangleIndex, b.triangleIndex) << i;
         }
         EXPECT_EQ(brute.getAll(r).size(), bvh.getAll(r).size()) << i;
+        auto c = mesh_bvh.getClosest(r);
+        ASSERT_EQ(c.valid, b.valid) << i;
+        if (c.valid)
+        {
+            EXPECT_EQ(c.triangleIndex, b.triangleIndex) << i;
+        }
+        EXPECT_EQ(mesh_bvh.getAll(r).size(), bvh.getAll(r).size()) << i;
 
         vec3 p    = Random::MatrixUniform<vec3>(-7, 7);
         auto cp   = bvh.ClosestPoint(p);
@@ -712,12 +773,26 @@ TEST(Geometry, BVHMatchesBruteForce)
         for (auto& t : triangles) ref = std::min(ref, t.Distance(p));
         EXPECT_NEAR(cp.first, ref, 1e-4) << i;
         EXPECT_NEAR(triangles[cp.second].Distance(p), ref, 1e-4) << i;
+
+        auto query = bvh.ClosestPoint(p, ref + 1e-3f);
+        ASSERT_TRUE(query.valid) << i;
+        EXPECT_NEAR(query.distance, ref, 1e-4) << i;
+        EXPECT_NEAR((query.point - p).norm(), ref, 1e-4) << i;
+        EXPECT_NEAR((triangles[query.triangleIndex].InterpolateBarycentric(query.barycentric) - query.point).norm(), 0,
+                    1e-5)
+            << i;
+        EXPECT_FALSE(bvh.ClosestPoint(p, ref * 0.99f).valid) << i;
+        EXPECT_FALSE(bvh.ClosestPoint(p, -ref - 1).valid) << i;
+        EXPECT_EQ(mesh_bvh.ClosestPoint(p, ref + 1e-3f).triangleIndex, query.triangleIndex) << i;
     }
     EXPECT_GT(hits, 150);
 
     // An empty structure never hits.
     AccelerationStructure::ObjectMedianBVH empty(std::vector<Triangle>{}, 4);
     EXPECT_FALSE(empty.getClosest(Ray(vec3(1, 0, 0), vec3(0, 0, 0))).valid);
+    EXPECT_FALSE(empty.ClosestPoint(vec3(0, 0, 0), 1).valid);
+    // Regression test: a bound this small squared to zero in float.
+    EXPECT_TRUE(bvh.ClosestPoint(triangles[0].a, 1e-30f).valid);
 }
 
 TEST(Geometry, BezierAndBspline)

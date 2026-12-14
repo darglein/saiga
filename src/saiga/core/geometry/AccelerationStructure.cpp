@@ -5,7 +5,11 @@
  */
 #include "AccelerationStructure.h"
 
+#include "saiga/core/util/assert.h"
+
 #include "algorithm"
+
+#include <numeric>
 
 namespace Saiga
 {
@@ -46,13 +50,37 @@ std::vector<RayTriangleIntersection> BruteForce::getAll(const Ray& ray) const
 }
 
 
-BVH::BVH(const std::vector<Saiga::Triangle>& triangles)
+BVH::BVH(const std::vector<Saiga::Triangle>& triangles) : order(triangles.size()), triangles(triangles)
 {
     static_assert(sizeof(BVHNode) == 8 * sizeof(float), "Node size broken.");
-    for (size_t i = 0; i < triangles.size(); ++i)
-    {
-        this->triangles.push_back({triangles[i], i});
-    }
+    std::iota(order.begin(), order.end(), 0);
+}
+
+BVH::BVH(ArrayView<const vec3> vertices, ArrayView<const ivec3> faces)
+    : order(faces.size()), vertices(vertices), faces(faces)
+{
+    std::iota(order.begin(), order.end(), 0);
+}
+
+Triangle BVH::triangleAt(int position) const
+{
+    if (!triangles.empty()) return triangles[position];
+    return inputTriangle(order[position]);
+}
+
+Triangle BVH::inputTriangle(int index) const
+{
+    if (!triangles.empty()) return triangles[index];
+    const ivec3& f = faces[index];
+    return Triangle(vertices[f(0)], vertices[f(1)], vertices[f(2)]);
+}
+
+void BVH::orderCopies()
+{
+    if (triangles.empty()) return;
+    std::vector<Triangle> ordered(triangles.size());
+    for (size_t i = 0; i < order.size(); ++i) ordered[i] = triangles[order[i]];
+    triangles = std::move(ordered);
 }
 
 
@@ -72,12 +100,17 @@ std::vector<Intersection::RayTriangleIntersection> BVH::getAll(const Ray& ray) c
 
 std::pair<float, int> BVH::ClosestPoint(const vec3& p) const
 {
-    std::pair<float, int> result = {std::numeric_limits<float>::infinity(), -1};
-    if (!nodes.empty())
-    {
-        ClosestPoint(0, p, result);
-        result.first = sqrt(result.first);
-    }
+    auto result = ClosestPoint(p, std::numeric_limits<float>::infinity());
+    return {result.distance, result.triangleIndex};
+}
+
+PointTriangleQuery BVH::ClosestPoint(const vec3& p, float max_distance) const
+{
+    PointTriangleQuery result;
+    if (!(max_distance >= 0)) return result;
+    double distance_squared = double(max_distance) * max_distance;
+    if (!nodes.empty()) ClosestPoint(0, p, distance_squared, result);
+    if (result.valid) result.distance = sqrt(distance_squared);
     return result;
 }
 
@@ -87,7 +120,7 @@ AABB BVH::computeBox(int start, int end) const
     box.makeNegative();
     for (int i = start; i < end; ++i)
     {
-        auto& t = triangles[i].first;
+        Triangle t = inputTriangle(order[i]);
         box.growBox(t.a);
         box.growBox(t.b);
         box.growBox(t.c);
@@ -96,11 +129,6 @@ AABB BVH::computeBox(int start, int end) const
     box.min -= vec3(bvh_epsilon, bvh_epsilon, bvh_epsilon);
     box.max += vec3(bvh_epsilon, bvh_epsilon, bvh_epsilon);
     return box;
-}
-
-void BVH::sortByAxis(int start, int end, int axis)
-{
-    std::sort(triangles.begin() + start, triangles.begin() + end, SortTriangleByAxis(axis));
 }
 
 void BVH::getClosest(int node, const Ray& ray, Intersection::RayTriangleIntersection& result) const
@@ -125,10 +153,10 @@ void BVH::getClosest(int node, const Ray& ray, Intersection::RayTriangleIntersec
         // Leaf node -> intersect with triangles
         for (uint32_t i = n._left; i < n._right; ++i)
         {
-            auto inter = Intersection::RayTriangle(ray, triangles[i].first, triangle_epsilon);
+            auto inter = Intersection::RayTriangle(ray, triangleAt(i), triangle_epsilon);
             if (inter && inter < result)
             {
-                inter.triangleIndex = triangles[i].second;
+                inter.triangleIndex = order[i];
                 result              = inter;
             }
         }
@@ -157,17 +185,17 @@ void BVH::getAll(int node, const Ray& ray, std::vector<Intersection::RayTriangle
         // Leaf node -> intersect with triangles
         for (uint32_t i = n._left; i < n._right; ++i)
         {
-            auto inter = Intersection::RayTriangle(ray, triangles[i].first, triangle_epsilon);
+            auto inter = Intersection::RayTriangle(ray, triangleAt(i), triangle_epsilon);
             if (inter)
             {
-                inter.triangleIndex = triangles[i].second;
+                inter.triangleIndex = order[i];
                 result.push_back(inter);
             }
         }
     }
 }
 
-void BVH::ClosestPoint(int node, const vec3& p, std::pair<float, int>& result) const
+void BVH::ClosestPoint(int node, const vec3& p, double& distance_squared, PointTriangleQuery& result) const
 {
     const BVHNode& n = nodes[node];
 
@@ -183,24 +211,24 @@ void BVH::ClosestPoint(int node, const vec3& p, std::pair<float, int>& result) c
         // go into closest box first
         if (ld < rd)
         {
-            if (ld < result.first)
+            if (ld < distance_squared)
             {
-                ClosestPoint(n._left, p, result);
+                ClosestPoint(n._left, p, distance_squared, result);
             }
-            if (rd < result.first)
+            if (rd < distance_squared)
             {
-                ClosestPoint(n._right, p, result);
+                ClosestPoint(n._right, p, distance_squared, result);
             }
         }
         else
         {
-            if (rd < result.first)
+            if (rd < distance_squared)
             {
-                ClosestPoint(n._right, p, result);
+                ClosestPoint(n._right, p, distance_squared, result);
             }
-            if (ld < result.first)
+            if (ld < distance_squared)
             {
-                ClosestPoint(n._left, p, result);
+                ClosestPoint(n._left, p, distance_squared, result);
             }
         }
     }
@@ -209,13 +237,17 @@ void BVH::ClosestPoint(int node, const vec3& p, std::pair<float, int>& result) c
         // Leaf node -> compute triangle distance
         for (uint32_t i = n._left; i < n._right; ++i)
         {
-            auto& tri = triangles[i].first;
-            auto d    = tri.Distance(p);
-            d         = d * d;
-            if (d < result.first)
+            Triangle tri = triangleAt(i);
+            vec3 bary    = tri.ClosestBarycentric(p);
+            vec3 point   = tri.InterpolateBarycentric(bary);
+            double d     = (p - point).cast<double>().squaredNorm();
+            if (d < distance_squared)
             {
-                result.first  = d;
-                result.second = triangles[i].second;
+                distance_squared     = d;
+                result.valid         = true;
+                result.triangleIndex = order[i];
+                result.barycentric   = bary;
+                result.point         = point;
             }
         }
     }
@@ -223,8 +255,10 @@ void BVH::ClosestPoint(int node, const vec3& p, std::pair<float, int>& result) c
 
 void ObjectMedianBVH::construct()
 {
-    nodes.reserve(triangles.size());
-    construct(0, triangles.size());
+    SAIGA_ASSERT(nodes.empty(), "a BVH is built once");
+    nodes.reserve(order.size());
+    construct(0, order.size());
+    orderCopies();
 }
 
 int ObjectMedianBVH::construct(int start, int end)
@@ -246,9 +280,9 @@ int ObjectMedianBVH::construct(int start, int end)
     {
         node._inner = 1;
         int axis    = node.box.maxDimension();
-        sortByAxis(start, end, axis);
-
-        int mid = (start + end) / 2;
+        int mid     = (start + end) / 2;
+        std::nth_element(order.begin() + start, order.begin() + mid, order.begin() + end, [&](int a, int b)
+                         { return inputTriangle(a).center()[axis] < inputTriangle(b).center()[axis]; });
 
         int l = construct(start, mid);
         int r = construct(mid, end);

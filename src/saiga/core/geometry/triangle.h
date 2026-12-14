@@ -90,6 +90,10 @@ class SAIGA_CORE_API Triangle
 
     vec3 InterpolateBarycentric(const vec3& bary) const;
 
+    // Returns the barycentric coordinates of the point of the triangle closest to the given point. Coordinates of
+    // exactly zero tell where it lies: none inside the triangle, one on an edge, two at a corner.
+    vec3 ClosestBarycentric(const vec3& x) const;
+
     // Distance of a point to the triangle
     float Distance(const vec3& x) const;
 
