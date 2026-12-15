@@ -220,6 +220,8 @@ bool Image::loadFromMemory(ArrayView<const char> data, const std::string& hint)
     if (type == "tif" || type == "tiff")
     {
 #ifdef SAIGA_USE_LIBTIFF
+        // A file without a usable resolution must not keep the previous image's.
+        clear();
         return loadImageFromMemoryLibTiff(data.data(), data.size(), *this);
 #endif
     }
