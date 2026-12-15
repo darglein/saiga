@@ -95,6 +95,8 @@ void VulkanForwardRenderer::render(const FrameInfo& frame)
     vk::CommandBuffer cmd = beginCommands(frame);
 
     timings.resetFrame(cmd);
+    // Before transfer(), whose passes may draw with them (e.g. text from the font atlas)
+    if (draw_imgui) imGui->updateTextures(cmd);
     timings.enterSection("TRANSFER", cmd);
     {
         // The buffers written in transfer() (uniform buffers, vertex data) are shared by all frames in flight:
