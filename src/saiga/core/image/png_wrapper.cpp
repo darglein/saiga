@@ -351,7 +351,10 @@ static std::optional<Image> ReadPng(ScopedPngReader& reader)
     int unit_type;
     if (png_get_pHYs(reader.png, reader.info, &res_x, &res_y, &unit_type))
     {
-        if (unit_type == PNG_RESOLUTION_METER && res_x > 0 && res_y > 0)
+        // 2835 and 3780 pixels per meter are 72 and 96 dpi, which many writers store when the application never set a
+        // resolution. Such a value says nothing about the pixel size, so it isn't reported as one.
+        const bool placeholder = res_x == res_y && (res_x == 2835 || res_x == 3780);
+        if (unit_type == PNG_RESOLUTION_METER && res_x > 0 && res_y > 0 && !placeholder)
         {
             vec2 pixelSizeMM = vec2(1000.f / res_x, 1000.f / res_y);
             img.set_resolution(pixelSizeMM);

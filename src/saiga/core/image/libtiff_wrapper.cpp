@@ -25,6 +25,14 @@ struct ScopedTiff
     }
 };
 
+// Many writers store 72 or 96 dpi when the application never set a resolution (the defaults of common Windows
+// imaging libraries and image editors). Such a value says nothing about the pixel size, so it isn't reported as one.
+// A missing ResolutionUnit means inch, too.
+bool IsPlaceholderDpi(float xres, float yres)
+{
+    return xres == yres && (xres == 72.f || xres == 96.f);
+}
+
 // Reads the first channel of the first directory of an open tiff into img.
 bool LoadTiff(TIFF* tif, Image& img, const std::string& name)
 {
@@ -161,7 +169,7 @@ bool LoadTiff(TIFF* tif, Image& img, const std::string& name)
             pixel_size_mm.x() = 10.f / xres;
             pixel_size_mm.y() = 10.f / yres;
         }
-        else if (unit == RESUNIT_INCH)
+        else if (unit == RESUNIT_INCH && !IsPlaceholderDpi(xres, yres))
         {
             // xres is pixels/inch -> 25.4 / res = mm/pixel
             pixel_size_mm.x() = 25.4f / xres;
