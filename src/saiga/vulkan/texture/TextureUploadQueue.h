@@ -28,7 +28,7 @@ struct Texture;
  *
  * Queue them through Texture2D::queueUpload, queueUploadRegion and Texture3D's. The texture keeps its old content until
  * the frame that records them, and every draw of that frame sees the new texels. Mipmaps are regenerated once per frame
- * for all uploads of a texture.
+ * for all uploads of a texture into level 0; uploads into other levels keep their texels (see record()).
  *
  * Without a renderer, record() them into a command buffer that is submitted as part of the current frame (see
  * VulkanBase::endFrame), or flush() them (blocking). Texture::download and the blocking uploads flush the queue first,
@@ -55,12 +55,17 @@ class SAIGA_VULKAN_API TextureUploadQueue
      * data is copied before this returns.
      */
     void add(Texture& texture, uint32_t layer, vk::Offset3D offset, vk::Extent3D extent, const void* data);
+    // The same into a region of a mip level (offset and extent within that level's size).
+    void add(Texture& texture, uint32_t mipLevel, uint32_t layer, vk::Offset3D offset, vk::Extent3D extent,
+             const void* data);
 
     /**
      * Records the queued uploads (outside of rendering) and empties the queue. Each texture is transitioned to the
      * transfer destination layout (after its earlier uses on the queue), copied into, and left in
-     * Texture::uploadedLayout() with regenerated mipmaps. The staging buffers are freed once the current frame has
-     * completed, so the command buffer must be submitted to the main queue as part of the current frame.
+     * Texture::uploadedLayout(). The mipmaps of a texture whose recorded uploads all go into level 0 are regenerated;
+     * those of a texture with uploads into other levels keep the uploaded texels. The staging buffers are freed once
+     * the current frame has completed, so the command buffer must be submitted to the main queue as part of the current
+     * frame.
      */
     void record(vk::CommandBuffer cmd);
     // Records the queued uploads into a command buffer of the main queue, submits it and waits.
@@ -76,8 +81,9 @@ class SAIGA_VULKAN_API TextureUploadQueue
    private:
     struct Upload
     {
-        Texture* texture = nullptr;
-        uint32_t layer   = 0;
+        Texture* texture  = nullptr;
+        uint32_t mipLevel = 0;
+        uint32_t layer    = 0;
         vk::Offset3D offset;
         vk::Extent3D extent;
         std::unique_ptr<StagingBuffer> staging;
