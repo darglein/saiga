@@ -71,19 +71,7 @@ ImGuiVulkanRenderer::~ImGuiVulkanRenderer()
         base->deferDelete([pool, set]() { pool->freeDescriptorSet(set); });
     }
     textures.clear();
-    for (auto& sets : frameTextureSets)
-    {
-        for (auto set : sets)
-        {
-            auto* pool = &base->descriptorPool;
-            base->deferDelete([pool, set]() { pool->freeDescriptorSet(set); });
-        }
-    }
-    frameTextureSets.clear();
-    for (auto& data : frameData)
-    {
-        data.destroy(*base);
-    }
+    frameData.clear();
     imguiSampler.destroy();
     Pipeline::destroy();
 }
@@ -126,15 +114,23 @@ void ImGuiVulkanRenderer::initResources(VulkanBase& _base, const RenderingFormat
     }
 
     frameData.reserve(frameCount);
-    for (auto i = 0UL; i < frameCount; ++i)
-    {
-        frameData.emplace_back(*base, initialMaxVertexCount, initialMaxIndexCount);
-    }
+    for (auto i = 0UL; i < frameCount; ++i) frameData.push_back(createDrawData());
 
     std::cout << "Vulkan imgui created." << std::endl;
 }
 
+std::unique_ptr<ImGuiVulkanRenderer::DrawData> ImGuiVulkanRenderer::createDrawData()
+{
+    SAIGA_ASSERT(base, "ImGuiVulkanRenderer::createDrawData before initResources");
+    return std::make_unique<DrawData>(*base, initialMaxVertexCount, initialMaxIndexCount);
+}
+
 void ImGuiVulkanRenderer::updateBuffers(vk::CommandBuffer cmd, size_t index)
+{
+    updateBuffers(cmd, *frameData[index]);
+}
+
+void ImGuiVulkanRenderer::updateBuffers(vk::CommandBuffer cmd, DrawData& draw)
 {
     ImDrawData* imDrawData = ImGui::GetDrawData();
     SAIGA_ASSERT(imDrawData);
@@ -142,13 +138,8 @@ void ImGuiVulkanRenderer::updateBuffers(vk::CommandBuffer cmd, size_t index)
     // Outside of rendering, before the draws that sample the textures
     updateTextures(cmd);
 
-    // The frame textures, into the slot's sets: the slot's previous frame is done (the renderer waited for it).
-    if (frameTextureSets.size() < frameCount)
-    {
-        frameTextureSets.resize(frameCount);
-        frameTextureCounts.resize(frameCount, 0);
-    }
-    auto& sets = frameTextureSets[index];
+    // The frame textures, into the draw's sets: its previous draw is done (the renderer waited for the frame slot).
+    auto& sets = draw.textureSets;
     while (sets.size() < pendingFrameTextures.size()) sets.push_back(createRawDescriptorSet());
     if (!pendingFrameTextures.empty())
     {
@@ -162,7 +153,7 @@ void ImGuiVulkanRenderer::updateBuffers(vk::CommandBuffer cmd, size_t index)
         }
         device.updateDescriptorSets(writes, nullptr);
     }
-    frameTextureCounts[index] = pendingFrameTextures.size();
+    draw.textureCount = pendingFrameTextures.size();
 
     vertexCount = imDrawData->TotalVtxCount;
     indexCount  = imDrawData->TotalIdxCount;
@@ -172,13 +163,10 @@ void ImGuiVulkanRenderer::updateBuffers(vk::CommandBuffer cmd, size_t index)
         return;
     }
 
+    draw.resizeIfNecessary(vertexCount, indexCount);
 
-    auto& currentFrameData = frameData[index];
-
-    currentFrameData.resizeIfNecessary(*base, vertexCount, indexCount);
-
-    ImDrawVert* vtxDst = currentFrameData.vertexData;
-    ImDrawIdx* idxDst  = currentFrameData.indexData;
+    ImDrawVert* vtxDst = draw.vertexData;
+    ImDrawIdx* idxDst  = draw.indexData;
 
     for (int n = 0; n < imDrawData->CmdListsCount; n++)
     {
@@ -188,12 +176,14 @@ void ImGuiVulkanRenderer::updateBuffers(vk::CommandBuffer cmd, size_t index)
         vtxDst += cmd_list->VtxBuffer.Size;
         idxDst += cmd_list->IdxBuffer.Size;
     }
-    // Flush to make writes visible to GPU
-    // currentFrameData.vertexBuffer.flush(*base);
-    // currentFrameData.indexBuffer.flush(*base);
 }
 
 void ImGuiVulkanRenderer::render(vk::CommandBuffer commandBuffer, size_t frameIndex)
+{
+    render(commandBuffer, *frameData[frameIndex]);
+}
+
+void ImGuiVulkanRenderer::render(vk::CommandBuffer commandBuffer, DrawData& draw)
 {
     // A frame without geometry may still have user callbacks
     ImDrawData* imDrawData = ImGui::GetDrawData();
@@ -210,8 +200,6 @@ void ImGuiVulkanRenderer::render(vk::CommandBuffer commandBuffer, size_t frameIn
     float fb_height = io.DisplaySize.y * fb_scale.y;
     if (fb_width <= 0 || fb_height <= 0) return;
 
-    auto& currentFrameData = frameData[frameIndex];
-
     // Each command binds the set of its texture (the sets of addTexture are raw: their layout never changes)
     vk::DescriptorSet bound;
     // The pipeline, viewport, UI scale and buffers: at the start and again after a user callback asked for it
@@ -225,8 +213,8 @@ void ImGuiVulkanRenderer::render(vk::CommandBuffer commandBuffer, size_t frameIn
         pushConstBlock.scale     = vec2(2.0f / io.DisplaySize.x, 2.0f / io.DisplaySize.y);
         pushConstBlock.translate = make_vec2(-1.0f);
         pushConstant(cmd, pushConstBlock);
-        currentFrameData.vertexBuffer.bind(commandBuffer);
-        currentFrameData.indexBuffer.bind(commandBuffer);
+        draw.vertexBuffer.bind(commandBuffer);
+        draw.indexBuffer.bind(commandBuffer);
         bound = vk::DescriptorSet();
         return true;
     };
@@ -271,8 +259,8 @@ void ImGuiVulkanRenderer::render(vk::CommandBuffer commandBuffer, size_t frameIn
             if (id >= kFrameTextureBase)
             {
                 const size_t n = size_t(id - kFrameTextureBase);
-                if (frameIndex >= frameTextureCounts.size() || n >= frameTextureCounts[frameIndex]) continue;
-                set = frameTextureSets[frameIndex][n];
+                if (n >= draw.textureCount) continue;
+                set = draw.textureSets[n];
             }
             else
             {
@@ -483,7 +471,8 @@ void ImGuiVulkanRenderer::endFrame()
 
 
 
-ImGuiVulkanRenderer::FrameData::FrameData(VulkanBase& base, const uint32_t maxVertexCount, const uint32_t maxIndexCount)
+ImGuiVulkanRenderer::DrawData::DrawData(VulkanBase& base, const uint32_t maxVertexCount, const uint32_t maxIndexCount)
+    : base(base)
 {
     indexBuffer.init(base, maxIndexCount,
                      vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
@@ -496,10 +485,47 @@ ImGuiVulkanRenderer::FrameData::FrameData(VulkanBase& base, const uint32_t maxVe
     indexData  = (ImDrawIdx*)indexBuffer.getMappedPointer();
 }
 
-void ImGuiVulkanRenderer::FrameData::destroy(VulkanBase& base)
+ImGuiVulkanRenderer::DrawData::~DrawData()
 {
+    for (auto set : textureSets)
+    {
+        auto* pool = &base.descriptorPool;
+        base.deferDelete([pool, set]() { pool->freeDescriptorSet(set); });
+    }
     vertexBuffer.destroy();
     indexBuffer.destroy();
+}
+
+void ImGuiVulkanRenderer::DrawData::resizeIfNecessary(uint32_t vertexCount, uint32_t indexCount)
+{
+    if (vertexCount > vertexBuffer.vertexCount)
+    {
+        uint32_t currentCount = vertexBuffer.vertexCount;
+        while (currentCount < vertexCount)
+        {
+            currentCount = currentCount << 1;
+        }
+        vertexBuffer.destroy();
+        vertexBuffer.init(base, currentCount,
+                          vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
+
+        vertexData = static_cast<ImDrawVert*>(vertexBuffer.getMappedPointer());
+        VLOG(3) << "Resizing imgui vertex buffer: " << currentCount << " vertices";
+    }
+    if (indexCount > indexBuffer.indexCount)
+    {
+        uint32_t currentCount = indexBuffer.indexCount;
+        while (currentCount < indexCount)
+        {
+            currentCount = currentCount << 1;
+        }
+        indexBuffer.destroy();
+        indexBuffer.init(base, currentCount,
+                         vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
+
+        indexData = static_cast<ImDrawIdx*>(indexBuffer.getMappedPointer());
+        VLOG(3) << "Resizing imgui index buffer: " << currentCount << " vertices";
+    }
 }
 }  // namespace Vulkan
 }  // namespace Saiga
