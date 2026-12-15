@@ -615,6 +615,15 @@ TEST(VulkanImGui, FontAtlasInTransfer)
     EXPECT_EQ(layout, vk::ImageLayout::eShaderReadOnlyOptimal);
     EXPECT_TRUE(read == expected);
 
+    // Also while the overlay isn't drawn: the GUI still runs and adds glyphs.
+    renderer->should_render_imgui = false;
+    app.fontSize                  = 60;
+    frame();
+    ASSERT_TRUE(found);
+    EXPECT_EQ(layout, vk::ImageLayout::eShaderReadOnlyOptimal);
+    EXPECT_TRUE(read == expected);
+    renderer->should_render_imgui = true;
+
     // Other IDs are not ImGui's textures
     EXPECT_EQ(imgui->imguiTexture(ImTextureID_Invalid), nullptr);
     EXPECT_EQ(imgui->imguiTexture(ImTextureID(12345)), nullptr);
