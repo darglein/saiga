@@ -7,6 +7,7 @@
 #include "saiga/core/imgui/imgui.h"
 #include "saiga/vulkan/FrameTimings.h"
 #include "saiga/vulkan/VulkanAsset.h"
+#include "saiga/vulkan/buffer/ReadbackQueue.h"
 #include "saiga/vulkan/imgui/ImGuiVulkanRenderer.h"
 #include "saiga/vulkan/renderModules/AssetRenderer.h"
 #include "saiga/vulkan/renderModules/TextureDisplay.h"
@@ -158,6 +159,11 @@ struct ImageGuiApp : public Vulkan::VulkanForwardRenderingInterface, public Upda
     std::function<ImTextureID()> frameTexture;
     // > 0: the text in this font size (ImGui rasterizes the glyphs of a new size into its atlas)
     float fontSize = 0;
+    std::function<void(vk::CommandBuffer)> onTransfer;
+    void transfer(vk::CommandBuffer cmd) override
+    {
+        if (onTransfer) onTransfer(cmd);
+    }
     void render(vk::CommandBuffer) override {}
     void update(float) override {}
     void renderGUI() override
@@ -542,6 +548,87 @@ TEST(VulkanImGui, FontAtlasUpdatesAndRebuilds)
     // ImGui's textures are not counted as added ones
     EXPECT_EQ(imgui->textureCount(), 0u);
 
+    renderer->waitIdle();
+}
+
+// The font atlas holds the frame's glyphs during transfer(), also those of a new font size that ImGui rasterized in
+// this frame, so passes recorded there can draw text with it.
+TEST(VulkanImGui, FontAtlasInTransfer)
+{
+    if (!Vulkan::Instance::suitableDeviceAvailable()) GTEST_SKIP() << "No Vulkan 1.3 device available";
+    WindowParameters wp;
+    wp.width  = 96;
+    wp.height = 64;
+    wp.saigaParameters.shaderDirectory.push_back(SAIGA_PROJECT_SOURCE_DIR "/shader");
+    wp.imguiParameters.enable = true;
+    Vulkan::VulkanParameters vp;
+    vp.enableImgui = true;
+    auto window    = std::make_unique<Vulkan::HeadlessWindow>(wp);
+    auto renderer  = std::make_unique<Vulkan::VulkanForwardRenderer>(*window, vp);
+    ImageGuiApp app;
+    renderer->setRenderObject(app);
+    window->setUpdateObject(app);
+    renderer->should_render_imgui      = true;
+    Vulkan::ImGuiVulkanRenderer* imgui = renderer->imguiRenderer();
+    ASSERT_NE(imgui, nullptr);
+
+    // In transfer(): the atlas's texture and the atlas's pixels as ImGui has them in this frame, then the texture's
+    // texels once the frame has completed
+    int transfers = 0;
+    bool found    = false;
+    vk::ImageLayout layout;
+    std::vector<unsigned char> expected, read;
+    app.onTransfer = [&](vk::CommandBuffer cmd)
+    {
+        transfers++;
+        ImTextureData* data      = ImGui::GetIO().Fonts->TexData;
+        Vulkan::Texture2D* atlas = imgui->imguiTexture(ImGui::GetIO().Fonts->TexRef.GetTexID());
+        found                    = atlas != nullptr;
+        if (!atlas) return;
+        layout = atlas->getImageLayout();
+        expected.assign((const unsigned char*)data->GetPixels(),
+                        (const unsigned char*)data->GetPixels() + data->GetSizeInBytes());
+        renderer->base().readbacks().readTexture(
+            cmd, *atlas, [&](const void* bytes, size_t size)
+            { read.assign((const unsigned char*)bytes, (const unsigned char*)bytes + size); });
+    };
+    auto frame = [&]()
+    {
+        read.clear();
+        window->renderFrames(1);
+        renderer->waitIdle();
+        renderer->base().readbacks().flush();
+    };
+
+    // The first frame creates the atlas
+    frame();
+    EXPECT_EQ(transfers, 1);
+    ASSERT_TRUE(found);
+    EXPECT_EQ(layout, vk::ImageLayout::eShaderReadOnlyOptimal);
+    ASSERT_FALSE(expected.empty());
+    EXPECT_TRUE(read == expected);
+
+    // A new size: its glyphs are added to the atlas in this frame
+    app.fontSize = 40;
+    frame();
+    ASSERT_TRUE(found);
+    EXPECT_EQ(layout, vk::ImageLayout::eShaderReadOnlyOptimal);
+    EXPECT_TRUE(read == expected);
+
+    // Also while the overlay isn't drawn: the GUI still runs and adds glyphs.
+    renderer->should_render_imgui = false;
+    app.fontSize                  = 60;
+    frame();
+    ASSERT_TRUE(found);
+    EXPECT_EQ(layout, vk::ImageLayout::eShaderReadOnlyOptimal);
+    EXPECT_TRUE(read == expected);
+    renderer->should_render_imgui = true;
+
+    // Other IDs are not ImGui's textures
+    EXPECT_EQ(imgui->imguiTexture(ImTextureID_Invalid), nullptr);
+    EXPECT_EQ(imgui->imguiTexture(ImTextureID(12345)), nullptr);
+
+    app.onTransfer = nullptr;
     renderer->waitIdle();
 }
 

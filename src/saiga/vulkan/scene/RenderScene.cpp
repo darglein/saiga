@@ -474,6 +474,9 @@ void SceneFrameRenderer::render(const FrameInfo& frame)
     // The lighting block of this frame (written after the environment section)
     SceneLighting lighting;
 
+    // Before the transfer callback, whose passes may draw with them (e.g. text from the font atlas), also when the
+    // overlay isn't drawn: the GUI still ran and may have added glyphs.
+    if (imGui) imGui->updateTextures(cmd);
     timings.enterSection("transfer", cmd);
     {
         // The buffers written in transfer (uniform buffers, vertex data, the scene's instances, meshes and indirect

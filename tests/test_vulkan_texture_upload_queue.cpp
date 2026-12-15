@@ -162,6 +162,56 @@ TEST_F(VulkanTextureUploadQueue, VolumeRegion)
     EXPECT_EQ(texture.download(), data);
 }
 
+// Levels such as the minimum and maximum of the level above, which a regeneration would average: uploads into levels
+// other than 0 keep the texels as uploaded, also with an upload into level 0 in the same frame. A later frame with
+// uploads into level 0 only regenerates them.
+TEST_F(VulkanTextureUploadQueue, UploadsIntoMipLevelsKeepTheirTexels)
+{
+    std::vector<uint8_t> zeros(4 * 4 * 4, 0);
+    Vulkan::Texture3D texture;
+    texture.create(base(), 4, 4, 4, vk::Format::eR8Unorm, vk::ImageUsageFlagBits::eSampled, 3);
+    texture.queueUpload(zeros.data());
+    const std::vector<uint8_t> level1 = {1, 2, 3, 4, 5, 6, 7, 8};
+    texture.queueUpload(level1.data(), 1);
+    const uint8_t level2 = 99;
+    texture.queueUploadRegion(ivec3(0, 0, 0), ivec3(1, 1, 1), &level2, 2);
+    EXPECT_EQ(queue().pending(), 3u);
+    RenderFrame();
+    EXPECT_EQ(texture.download(0), zeros);
+    EXPECT_EQ(texture.download(1), level1);
+    EXPECT_EQ(texture.download(2), std::vector<uint8_t>{99});
+
+    // A region of level 1 alone replaces only its texels.
+    const uint8_t corner = 50;
+    texture.queueUploadRegion(ivec3(1, 1, 1), ivec3(1, 1, 1), &corner, 1);
+    RenderFrame();
+    std::vector<uint8_t> expected = level1;
+    expected[7]                   = corner;
+    EXPECT_EQ(texture.download(1), expected);
+    EXPECT_EQ(texture.download(2), std::vector<uint8_t>{99});
+
+    // Level 0 alone: the levels are generated from it again.
+    std::vector<uint8_t> full(4 * 4 * 4, 200);
+    texture.queueUpload(full.data());
+    RenderFrame();
+    EXPECT_EQ(texture.download(1), std::vector<uint8_t>(8, 200));
+    EXPECT_EQ(texture.download(2), std::vector<uint8_t>{200});
+}
+
+// A whole level replaces the earlier uploads into that level only.
+TEST_F(VulkanTextureUploadQueue, AWholeLevelReplacesOnlyItsOwnUploads)
+{
+    auto texture = Solid(4, 4, 0, true);
+    std::vector<uint8_t> level0(16, 7), level1(4, 8), last(4, 9);
+    texture.queueUpload(level0.data());
+    texture.queueUpload(level1.data(), 1);
+    texture.queueUpload(last.data(), 1);
+    EXPECT_EQ(queue().pending(), 2u);
+    RenderFrame();
+    EXPECT_EQ(texture.download(0), level0);
+    EXPECT_EQ(texture.download(1), last);
+}
+
 TEST_F(VulkanTextureUploadQueue, DownloadAndBlockingUploadsFlushTheQueue)
 {
     auto texture        = Solid(1, 1, 0);

@@ -451,6 +451,10 @@ void VulkanBase::createLogicalDevice(VulkanParameters& parameters, vk::SurfaceKH
     disableIfMissing(featuresToEnable.multiDrawIndirect, availableFeatures.multiDrawIndirect, "multiDrawIndirect");
     disableIfMissing(featuresToEnable.drawIndirectFirstInstance, availableFeatures.drawIndirectFirstInstance,
                      "drawIndirectFirstInstance");
+    disableIfMissing(featuresToEnable.fragmentStoresAndAtomics, availableFeatures.fragmentStoresAndAtomics,
+                     "fragmentStoresAndAtomics");
+    disableIfMissing(featuresToEnable.shaderStorageImageExtendedFormats,
+                     availableFeatures.shaderStorageImageExtendedFormats, "shaderStorageImageExtendedFormats");
 
     // Vulkan 1.2/1.3 features saiga requires (checked in Instance::pickPhysicalDevice).
     vk::StructureChain<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan12Features,

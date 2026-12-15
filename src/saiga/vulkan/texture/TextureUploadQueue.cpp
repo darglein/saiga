@@ -43,6 +43,12 @@ TextureUploadQueue::~TextureUploadQueue()
 void TextureUploadQueue::add(Texture& texture, uint32_t layer, vk::Offset3D offset, vk::Extent3D extent,
                              const void* data)
 {
+    add(texture, 0, layer, offset, extent, data);
+}
+
+void TextureUploadQueue::add(Texture& texture, uint32_t mipLevel, uint32_t layer, vk::Offset3D offset,
+                             vk::Extent3D extent, const void* data)
+{
     SAIGA_ASSERT(texture.memoryLocation, "TextureUploadQueue: the texture was not created");
     SAIGA_ASSERT(data, "TextureUploadQueue: no data");
     SAIGA_ASSERT(texture.samples == vk::SampleCountFlagBits::e1,
@@ -56,28 +62,33 @@ void TextureUploadQueue::add(Texture& texture, uint32_t layer, vk::Offset3D offs
                  "TextureUploadQueue: uploads to the combined depth-stencil format " + vk::to_string(texture.format) +
                      " are not supported");
     SAIGA_ASSERT(layer < texture.layerCount, "TextureUploadQueue: the layer is outside of the texture");
+    SAIGA_ASSERT(mipLevel < texture.mipLevels, "TextureUploadQueue: the mip level is outside of the texture");
     SAIGA_ASSERT(extent.width > 0 && extent.height > 0 && extent.depth > 0, "TextureUploadQueue: empty region");
-    SAIGA_ASSERT(offset.x >= 0 && offset.y >= 0 && offset.z >= 0 && offset.x + extent.width <= texture.width &&
-                     offset.y + extent.height <= texture.height && offset.z + extent.depth <= texture.depth,
+    const uint32_t width = texture.mipWidth(mipLevel), height = texture.mipHeight(mipLevel),
+                   depth = texture.mipDepth(mipLevel);
+    SAIGA_ASSERT(offset.x >= 0 && offset.y >= 0 && offset.z >= 0 && offset.x + extent.width <= width &&
+                     offset.y + extent.height <= height && offset.z + extent.depth <= depth,
                  "TextureUploadQueue: the region is outside of the image");
 
     const size_t size = size_t(extent.width) * extent.height * extent.depth * vk::blockSize(texture.format);
     Upload upload;
-    upload.texture = &texture;
-    upload.layer   = layer;
+    upload.texture  = &texture;
+    upload.mipLevel = mipLevel;
+    upload.layer    = layer;
     upload.offset  = offset;
     upload.extent  = extent;
     upload.staging = std::make_unique<StagingBuffer>();
     upload.staging->init(base, size, data);
 
-    const bool whole = offset.x == 0 && offset.y == 0 && offset.z == 0 && extent.width == texture.width &&
-                       extent.height == texture.height && extent.depth == texture.depth;
+    const bool whole = offset.x == 0 && offset.y == 0 && offset.z == 0 && extent.width == width &&
+                       extent.height == height && extent.depth == depth;
 
     std::scoped_lock lock(mutex);
     if (whole)
     {
         // Their texels would be overwritten.
-        auto overwritten = [&](const Upload& u) { return u.texture == &texture && u.layer == layer; };
+        auto overwritten = [&](const Upload& u)
+        { return u.texture == &texture && u.mipLevel == mipLevel && u.layer == layer; };
         for (auto& u : uploads)
             if (overwritten(u)) u.staging->destroyImmediately();
         uploads.erase(std::remove_if(uploads.begin(), uploads.end(), overwritten), uploads.end());
@@ -109,13 +120,15 @@ void TextureUploadQueue::record(vk::CommandBuffer cmd)
         // The copies since the last barrier: copies that write the same texels need a barrier between them, or the
         // later one isn't guaranteed to win.
         std::vector<const Upload*> unordered;
+        // Uploads into levels other than 0 keep the levels as uploaded.
+        bool uploadedLevels = false;
         for (auto& upload : recorded)
         {
             if (upload.texture != texture) continue;
             for (const Upload* earlier : unordered)
             {
-                if (!overlap(earlier->layer, earlier->offset, earlier->extent, upload.layer, upload.offset,
-                             upload.extent))
+                if (earlier->mipLevel != upload.mipLevel || !overlap(earlier->layer, earlier->offset, earlier->extent,
+                                                                     upload.layer, upload.offset, upload.extent))
                     continue;
                 vk::MemoryBarrier2 waw(vk::PipelineStageFlagBits2::eAllTransfer, vk::AccessFlagBits2::eTransferWrite,
                                        vk::PipelineStageFlagBits2::eAllTransfer, vk::AccessFlagBits2::eTransferWrite);
@@ -123,10 +136,12 @@ void TextureUploadQueue::record(vk::CommandBuffer cmd)
                 unordered.clear();
                 break;
             }
-            texture->recordCopyFromStaging(cmd, *upload.staging, upload.layer, upload.offset, upload.extent);
+            texture->recordCopyFromStaging(cmd, *upload.staging, upload.mipLevel, upload.layer, upload.offset,
+                                           upload.extent);
             unordered.push_back(&upload);
+            uploadedLevels |= upload.mipLevel > 0;
         }
-        if (texture->mipLevels > 1)
+        if (texture->mipLevels > 1 && !uploadedLevels)
             texture->recordGenerateMipmaps(cmd, texture->uploadedLayout());
         else
             texture->transitionImageLayout(cmd, texture->uploadedLayout());

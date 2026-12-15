@@ -124,10 +124,10 @@ void Texture::takeQueuedUploads(Texture& other)
     if (queuedUploads && base && base->device) base->uploads().retarget(other, *this);
 }
 
-void Texture::queueTexels(uint32_t layer, vk::Offset3D offset, vk::Extent3D extent, const void* data)
+void Texture::queueTexels(uint32_t mipLevel, uint32_t layer, vk::Offset3D offset, vk::Extent3D extent, const void* data)
 {
     SAIGA_ASSERT(base && memoryLocation, "Texture: the texture was not created");
-    base->uploads().add(*this, layer, offset, extent, data);
+    base->uploads().add(*this, mipLevel, layer, offset, extent, data);
 }
 
 void Texture::transitionImageLayout(vk::CommandBuffer cmd, vk::ImageLayout newLayout)
@@ -324,13 +324,14 @@ void Texture::recordCopy(vk::CommandBuffer cmd, const void* data, size_t size, S
                  "Texture: the data size does not match the region");
 
     staging.init(*base, size, data);
-    recordCopyFromStaging(cmd, staging, layer, offset, extent);
+    recordCopyFromStaging(cmd, staging, 0, layer, offset, extent);
 }
 
-void Texture::recordCopyFromStaging(vk::CommandBuffer cmd, StagingBuffer& staging, uint32_t layer, vk::Offset3D offset,
-                                    vk::Extent3D extent)
+void Texture::recordCopyFromStaging(vk::CommandBuffer cmd, StagingBuffer& staging, uint32_t mipLevel, uint32_t layer,
+                                    vk::Offset3D offset, vk::Extent3D extent)
 {
     SAIGA_ASSERT(memoryLocation && memoryLocation->data.layout == vk::ImageLayout::eTransferDstOptimal);
+    SAIGA_ASSERT(mipLevel < mipLevels, "Texture: the mip level is outside of the texture");
     size_t texel               = vk::blockSize(format);
     vk::BufferImageCopy region = staging.getBufferImageCopy(0);
     // vkCmdCopyBufferToImage: the buffer offset must be a multiple of the texel size.
@@ -341,7 +342,7 @@ void Texture::recordCopyFromStaging(vk::CommandBuffer cmd, StagingBuffer& stagin
     SAIGA_ASSERT(
         aspect != (vk::ImageAspectFlagBits::eDepth | vk::ImageAspectFlagBits::eStencil),
         "Texture: uploads to the combined depth-stencil format " + vk::to_string(format) + " are not supported");
-    region.imageSubresource = vk::ImageSubresourceLayers(aspect, 0, layer, 1);
+    region.imageSubresource = vk::ImageSubresourceLayers(aspect, mipLevel, layer, 1);
     // The staging data is tightly packed.
     region.bufferRowLength   = 0;
     region.bufferImageHeight = 0;
@@ -559,7 +560,7 @@ void Texture2D::recordUpload(vk::CommandBuffer cmd, const Image& img, bool flipY
     // Before the transition: a failed staging allocation throws and leaves the tracked layout as it was
     staging.init(*base, data.size(), data.data());
     transitionImageLayout(cmd, vk::ImageLayout::eTransferDstOptimal);
-    recordCopyFromStaging(cmd, staging, 0, vk::Offset3D(0, 0, 0), vk::Extent3D(width, height, 1));
+    recordCopyFromStaging(cmd, staging, 0, 0, vk::Offset3D(0, 0, 0), vk::Extent3D(width, height, 1));
     // Generates the mip levels if there are any.
     recordGenerateMipmaps(cmd, uploadedLayout());
 }
@@ -663,17 +664,17 @@ void Texture2D::uploadRegion(ivec2 offset, ivec2 size, const void* data)
     uploadTexels(vk::Offset3D(offset.x(), offset.y(), 0), vk::Extent3D(size.x(), size.y(), 1), data);
 }
 
-void Texture2D::queueUpload(const void* data)
+void Texture2D::queueUpload(const void* data, uint32_t mipLevel)
 {
-    queueUploadRegion(ivec2(0, 0), ivec2(width, height), data);
+    queueUploadRegion(ivec2(0, 0), ivec2(mipWidth(mipLevel), mipHeight(mipLevel)), data, mipLevel);
 }
 
-void Texture2D::queueUploadRegion(ivec2 offset, ivec2 size, const void* data)
+void Texture2D::queueUploadRegion(ivec2 offset, ivec2 size, const void* data, uint32_t mipLevel)
 {
     SAIGA_ASSERT(size.x() > 0 && size.y() > 0, "Texture2D::queueUploadRegion: empty region");
     SAIGA_ASSERT(offset.x() >= 0 && offset.y() >= 0,
                  "Texture2D::queueUploadRegion: the region is outside of the image");
-    queueTexels(0, vk::Offset3D(offset.x(), offset.y(), 0), vk::Extent3D(size.x(), size.y(), 1), data);
+    queueTexels(mipLevel, 0, vk::Offset3D(offset.x(), offset.y(), 0), vk::Extent3D(size.x(), size.y(), 1), data);
 }
 
 void Texture2DArray::create(VulkanBase& _base, uint32_t _width, uint32_t _height, uint32_t layers, vk::Format _format,
@@ -772,17 +773,19 @@ void Texture3D::uploadRegion(ivec3 offset, ivec3 size, const void* data)
     uploadTexels(vk::Offset3D(offset.x(), offset.y(), offset.z()), vk::Extent3D(size.x(), size.y(), size.z()), data);
 }
 
-void Texture3D::queueUpload(const void* data)
+void Texture3D::queueUpload(const void* data, uint32_t mipLevel)
 {
-    queueUploadRegion(ivec3(0, 0, 0), ivec3(width, height, depth), data);
+    queueUploadRegion(ivec3(0, 0, 0), ivec3(mipWidth(mipLevel), mipHeight(mipLevel), mipDepth(mipLevel)), data,
+                      mipLevel);
 }
 
-void Texture3D::queueUploadRegion(ivec3 offset, ivec3 size, const void* data)
+void Texture3D::queueUploadRegion(ivec3 offset, ivec3 size, const void* data, uint32_t mipLevel)
 {
     SAIGA_ASSERT(size.x() > 0 && size.y() > 0 && size.z() > 0, "Texture3D::queueUploadRegion: empty region");
     SAIGA_ASSERT(offset.x() >= 0 && offset.y() >= 0 && offset.z() >= 0,
                  "Texture3D::queueUploadRegion: the region is outside of the image");
-    queueTexels(0, vk::Offset3D(offset.x(), offset.y(), offset.z()), vk::Extent3D(size.x(), size.y(), size.z()), data);
+    queueTexels(mipLevel, 0, vk::Offset3D(offset.x(), offset.y(), offset.z()),
+                vk::Extent3D(size.x(), size.y(), size.z()), data);
 }
 
 }  // namespace Vulkan

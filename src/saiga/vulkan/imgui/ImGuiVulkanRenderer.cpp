@@ -388,6 +388,17 @@ void ImGuiVulkanRenderer::updateTextures(vk::CommandBuffer cmd)
     }
 }
 
+Texture2D* ImGuiVulkanRenderer::imguiTexture(ImTextureID id)
+{
+    if (id == ImTextureID_Invalid) return nullptr;
+    for (ImTextureData* tex : ImGui::GetPlatformIO().Textures)
+    {
+        auto* data = static_cast<ImGuiTexture*>(tex->BackendUserData);
+        if (data && data->id == id) return &data->texture;
+    }
+    return nullptr;
+}
+
 void ImGuiVulkanRenderer::createTexture(vk::CommandBuffer cmd, ImTextureData* tex)
 {
     SAIGA_ASSERT(tex->TexID == ImTextureID_Invalid && tex->BackendUserData == nullptr);

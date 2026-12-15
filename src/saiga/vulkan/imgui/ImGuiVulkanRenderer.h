@@ -98,6 +98,20 @@ class SAIGA_VULKAN_API ImGuiVulkanRenderer : public Pipeline, public ImGuiRender
     void endFrame();
 
     void updateBuffers(vk::CommandBuffer cmd, size_t frameIndex);
+
+    /**
+     * Creates, updates and destroys ImGui's own textures as the frame's ImDrawData asks (recorded into cmd, outside of
+     * rendering). updateBuffers calls it; the renderers call it before transfer(), so passes recorded there can sample
+     * the frame's textures (imguiTexture). Another call in the same frame does nothing.
+     */
+    void updateTextures(vk::CommandBuffer cmd);
+
+    /**
+     * ImGui's own texture of the ID, e.g. the font atlas (ImGui::GetIO().Fonts->TexRef.GetTexID()), for passes that
+     * draw with it, such as text in a 3D scene; null for other IDs. After updateTextures it holds the frame's content
+     * in eShaderReadOnlyOptimal. It is valid while the frame is recorded: ImGui may replace it in a later frame.
+     */
+    Texture2D* imguiTexture(ImTextureID id);
     using ImGuiRenderer::render;
     void render(vk::CommandBuffer commandBuffer, size_t frameIndex);
 
@@ -156,7 +170,6 @@ class SAIGA_VULKAN_API ImGuiVulkanRenderer : public Pipeline, public ImGuiRender
         Texture2D texture;
         ImTextureID id = ImTextureID_Invalid;
     };
-    void updateTextures(vk::CommandBuffer cmd);
     void createTexture(vk::CommandBuffer cmd, ImTextureData* tex);
     // Records the copy of the rectangles of tex's pixels into the image (back in eShaderReadOnlyOptimal)
     void uploadRects(vk::CommandBuffer cmd, Texture2D& texture, ImTextureData* tex, const ImTextureRect* rects,
