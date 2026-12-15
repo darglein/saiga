@@ -86,6 +86,18 @@ class SAIGA_VULKAN_API ImGuiVulkanRenderer : public Pipeline, public ImGuiRender
      * texture updates and copies its draw data; render (in the target's rendering pass) draws it.
      */
     std::unique_ptr<DrawData> createDrawData();
+
+    /**
+     * While render() calls ImGui's user callbacks, ImGui::GetPlatformIO().Renderer_RenderState points to this, as
+     * with ImGui's own backends: a callback can record draws into the rendering pass. It changes the bound pipeline,
+     * so add ImDrawCallback_ResetRenderState after it.
+     */
+    struct RenderState
+    {
+        vk::CommandBuffer commandBuffer;
+        // In pixels; ImGui's coordinates times DisplayFramebufferScale
+        vec2 framebufferSize;
+    };
     void updateBuffers(vk::CommandBuffer cmd, DrawData& draw);
     void render(vk::CommandBuffer cmd, DrawData& draw);
 

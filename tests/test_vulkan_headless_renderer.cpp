@@ -293,8 +293,17 @@ struct ModalGuiApp : public Vulkan::VulkanForwardRenderingInterface, public Upda
         {
             ImGui::Image(first, ImVec2(16, 16));
             ImDrawList* drawList = ImGui::GetWindowDrawList();
-            drawList->AddCallback([](const ImDrawList*, const ImDrawCmd* cmd)
-                                  { ++*static_cast<int*>(cmd->UserCallbackData); }, &callbacks);
+            // Counted only with the render state, through which a callback records its own draws
+            drawList->AddCallback(
+                [](const ImDrawList*, const ImDrawCmd* cmd)
+                {
+                    auto* state = static_cast<Vulkan::ImGuiVulkanRenderer::RenderState*>(
+                        ImGui::GetPlatformIO().Renderer_RenderState);
+                    if (state && state->commandBuffer && state->framebufferSize.x() > 0 &&
+                        state->framebufferSize.y() > 0)
+                        ++*static_cast<int*>(cmd->UserCallbackData);
+                },
+                &callbacks);
             drawList->AddCallback(ImDrawCallback_ResetRenderState, nullptr);
             ImGui::Image(second, ImVec2(16, 16));
             ImGui::EndPopup();

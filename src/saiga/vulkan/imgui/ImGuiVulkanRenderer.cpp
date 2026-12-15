@@ -240,7 +240,11 @@ void ImGuiVulkanRenderer::render(vk::CommandBuffer commandBuffer, DrawData& draw
                 }
                 else
                 {
+                    RenderState state{commandBuffer, vec2(fb_width, fb_height)};
+                    ImGuiPlatformIO& platform     = ImGui::GetPlatformIO();
+                    platform.Renderer_RenderState = &state;
                     pcmd->UserCallback(cmd_list, pcmd);
+                    platform.Renderer_RenderState = nullptr;
                 }
                 continue;
             }
