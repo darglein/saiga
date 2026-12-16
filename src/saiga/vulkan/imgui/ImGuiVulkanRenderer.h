@@ -34,59 +34,39 @@ namespace Vulkan
 {
 class SAIGA_VULKAN_API ImGuiVulkanRenderer : public Pipeline, public ImGuiRenderer
 {
-   private:
-    struct FrameData
+   public:
+    /**
+     * What one recorded draw of ImGui reads while the GPU runs it: the vertices and indices of the draw data and the
+     * descriptor sets of its frame textures. The renderer keeps one per frame in flight; a draw of another ImGui
+     * context into an offscreen target (createDrawData) needs its own, which must live until the GPU has finished it.
+     */
+    class SAIGA_VULKAN_API DrawData
     {
+       public:
+        DrawData(VulkanBase& base, uint32_t maxVertexCount, uint32_t maxIndexCount);
+        ~DrawData();
+
+        DrawData(const DrawData& other)            = delete;
+        DrawData& operator=(const DrawData& other) = delete;
+
+       private:
+        friend class ImGuiVulkanRenderer;
+        VulkanBase& base;
         VertexBuffer<ImDrawVert> vertexBuffer;
         IndexBuffer<ImDrawIdx> indexBuffer;
-        ImDrawVert* vertexData;
-        ImDrawIdx* indexData;
+        ImDrawVert* vertexData = nullptr;
+        ImDrawIdx* indexData   = nullptr;
+        // Raw sets of the renderer's pipeline (freed through deferDelete); the first textureCount hold this draw's
+        // frame textures.
+        std::vector<vk::DescriptorSet> textureSets;
+        size_t textureCount = 0;
 
-        FrameData(VulkanBase& base, uint32_t maxVertexCount, uint32_t maxIndexCount);
-
-        FrameData(const FrameData& other) = delete;
-        FrameData(FrameData&& other)      = default;
-
-        FrameData& operator=(const FrameData& other) = delete;
-        FrameData& operator=(FrameData&& other)      = default;
-
-        void destroy(VulkanBase& base);
-
-        void resizeIfNecessary(VulkanBase& base, uint32_t vertexCount, uint32_t indexCount)
-        {
-            if (vertexCount > vertexBuffer.vertexCount)
-            {
-                uint32_t currentCount = vertexBuffer.vertexCount;
-                while (currentCount < vertexCount)
-                {
-                    currentCount = currentCount << 1;
-                }
-                vertexBuffer.destroy();
-                vertexBuffer.init(base, currentCount,
-                                  vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
-
-                vertexData = static_cast<ImDrawVert*>(vertexBuffer.getMappedPointer());
-                VLOG(3) << "Resizing imgui vertex buffer: " << currentCount << " vertices";
-            }
-            if (indexCount > indexBuffer.indexCount)
-            {
-                uint32_t currentCount = indexBuffer.indexCount;
-                while (currentCount < indexCount)
-                {
-                    currentCount = currentCount << 1;
-                }
-                indexBuffer.destroy();
-                indexBuffer.init(base, currentCount,
-                                 vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
-
-                indexData = static_cast<ImDrawIdx*>(indexBuffer.getMappedPointer());
-                VLOG(3) << "Resizing imgui index buffer: " << currentCount << " vertices";
-            }
-        }
+        void resizeIfNecessary(uint32_t vertexCount, uint32_t indexCount);
     };
 
+   private:
     size_t frameCount;
-    std::vector<FrameData> frameData;
+    std::vector<std::unique_ptr<DrawData>> frameData;
 
    public:
     ImGuiVulkanRenderer(size_t _frameCount, const ImGuiParameters& params);
@@ -98,6 +78,28 @@ class SAIGA_VULKAN_API ImGuiVulkanRenderer : public Pipeline, public ImGuiRender
     void endFrame();
 
     void updateBuffers(vk::CommandBuffer cmd, size_t frameIndex);
+
+    /**
+     * For drawing the ImGui context that is current when updateBuffers and render are called into another target than
+     * the window, e.g. a second context rendered into a RenderTarget for a screenshot. The target needs the formats
+     * the renderer was created with (initResources). updateBuffers (outside of rendering) records the context's
+     * texture updates and copies its draw data; render (in the target's rendering pass) draws it.
+     */
+    std::unique_ptr<DrawData> createDrawData();
+
+    /**
+     * While render() calls ImGui's user callbacks, ImGui::GetPlatformIO().Renderer_RenderState points to this, as
+     * with ImGui's own backends: a callback can record draws into the rendering pass. It changes the bound pipeline,
+     * so add ImDrawCallback_ResetRenderState after it.
+     */
+    struct RenderState
+    {
+        vk::CommandBuffer commandBuffer;
+        // In pixels; ImGui's coordinates times DisplayFramebufferScale
+        vec2 framebufferSize;
+    };
+    void updateBuffers(vk::CommandBuffer cmd, DrawData& draw);
+    void render(vk::CommandBuffer cmd, DrawData& draw);
 
     /**
      * Creates, updates and destroys ImGui's own textures as the frame's ImDrawData asks (recorded into cmd, outside of
@@ -183,11 +185,6 @@ class SAIGA_VULKAN_API ImGuiVulkanRenderer : public Pipeline, public ImGuiRender
 
     // frameTexture's images of the frame being built, by index
     std::vector<vk::DescriptorImageInfo> pendingFrameTextures;
-    // The raw descriptor sets of the frame textures, per frame slot; updateBuffers writes the pending images into the
-    // slot's sets and render binds them
-    std::vector<std::vector<vk::DescriptorSet>> frameTextureSets;
-    // The number of frame textures each slot's sets hold for its current frame
-    std::vector<size_t> frameTextureCounts;
     ImTextureID nextTexture = kFontTexture + 1;
     Saiga::Vulkan::VulkanBase* vulkanDevice;
 

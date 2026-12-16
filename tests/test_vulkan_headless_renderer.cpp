@@ -11,6 +11,7 @@
 #include "saiga/vulkan/imgui/ImGuiVulkanRenderer.h"
 #include "saiga/vulkan/renderModules/AssetRenderer.h"
 #include "saiga/vulkan/renderModules/TextureDisplay.h"
+#include "saiga/vulkan/texture/RenderTarget.h"
 
 #include <chrono>
 #include <thread>
@@ -292,8 +293,17 @@ struct ModalGuiApp : public Vulkan::VulkanForwardRenderingInterface, public Upda
         {
             ImGui::Image(first, ImVec2(16, 16));
             ImDrawList* drawList = ImGui::GetWindowDrawList();
-            drawList->AddCallback([](const ImDrawList*, const ImDrawCmd* cmd)
-                                  { ++*static_cast<int*>(cmd->UserCallbackData); }, &callbacks);
+            // Counted only with the render state, through which a callback records its own draws
+            drawList->AddCallback(
+                [](const ImDrawList*, const ImDrawCmd* cmd)
+                {
+                    auto* state = static_cast<Vulkan::ImGuiVulkanRenderer::RenderState*>(
+                        ImGui::GetPlatformIO().Renderer_RenderState);
+                    if (state && state->commandBuffer && state->framebufferSize.x() > 0 &&
+                        state->framebufferSize.y() > 0)
+                        ++*static_cast<int*>(cmd->UserCallbackData);
+                },
+                &callbacks);
             drawList->AddCallback(ImDrawCallback_ResetRenderState, nullptr);
             ImGui::Image(second, ImVec2(16, 16));
             ImGui::EndPopup();
@@ -630,6 +640,105 @@ TEST(VulkanImGui, FontAtlasInTransfer)
 
     app.onTransfer = nullptr;
     renderer->waitIdle();
+}
+
+// A second ImGui context (e.g. one laid out for a screenshot) draws into a render target with its own draw data, while
+// the window's frames go on with theirs.
+TEST(VulkanImGui, SecondContextDrawsIntoARenderTarget)
+{
+    if (!Vulkan::Instance::suitableDeviceAvailable()) GTEST_SKIP() << "No Vulkan 1.3 device available";
+    WindowParameters wp;
+    wp.width  = 64;
+    wp.height = 48;
+    wp.saigaParameters.shaderDirectory.push_back(SAIGA_PROJECT_SOURCE_DIR "/shader");
+    wp.imguiParameters.enable = true;
+    Vulkan::VulkanParameters vp;
+    vp.enableImgui = true;
+    auto window    = std::make_unique<Vulkan::HeadlessWindow>(wp);
+    auto renderer  = std::make_unique<Vulkan::VulkanForwardRenderer>(*window, vp);
+    ImageGuiApp app;
+    renderer->setRenderObject(app);
+    window->setUpdateObject(app);
+    renderer->should_render_imgui      = true;
+    Vulkan::ImGuiVulkanRenderer* imgui = renderer->imguiRenderer();
+    ASSERT_NE(imgui, nullptr);
+    Vulkan::VulkanBase& base = renderer->base();
+    window->renderFrames(1);
+
+    Vulkan::Texture2D texture;
+    {
+        TemplatedImage<ucvec4> img(4, 4);
+        img.getImageView().set(ucvec4(0, 255, 0, 255));
+        texture.fromImage(base, img);
+    }
+    const vk::DescriptorImageInfo info = texture.getDescriptorInfo();
+    const ImTextureID green            = imgui->addTexture(info.imageView, info.sampler, info.imageLayout);
+
+    const Vulkan::RenderingFormats formats = renderer->renderingFormats();
+    Vulkan::RenderTargetParameters parameters;
+    parameters.colorFormats = formats.color;
+    parameters.depthFormat  = formats.depth;
+    parameters.samples      = formats.samples;
+    Vulkan::RenderTarget target;
+    target.create(base, 32, 32, parameters);
+    auto draw = imgui->createDrawData();
+
+    ImGuiContext* main               = ImGui::GetCurrentContext();
+    const ImGuiBackendFlags backends = ImGui::GetIO().BackendFlags;
+    ImGuiContext* second             = ImGui::CreateContext(ImGui::GetIO().Fonts);
+    ImGui::SetCurrentContext(second);
+    ImGui::GetIO().BackendFlags = backends;
+    ImGui::GetIO().DisplaySize  = ImVec2(32, 32);
+    ImGui::GetIO().IniFilename  = nullptr;
+    // ImGui shows a new window from its second frame on
+    for (int i = 0; i < 2; ++i)
+    {
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(0, 0));
+        ImGui::SetNextWindowSize(ImVec2(32, 32));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+        ImGui::Begin("second", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoBackground);
+        ImGui::SetCursorPos(ImVec2(8, 8));
+        ImGui::Image(green, ImVec2(16, 16));
+        ImGui::End();
+        ImGui::PopStyleVar();
+        ImGui::Render();
+    }
+    vk::CommandBuffer cmd = base.mainQueue.commandPool.createAndBeginOneTimeBuffer();
+    imgui->updateBuffers(cmd, *draw);
+    target.begin(cmd, true, vec4(0, 0, 0, 0));
+    imgui->render(cmd, *draw);
+    target.end(cmd);
+    cmd.end();
+    base.mainQueue.submitAndWait(cmd);
+    base.mainQueue.commandPool.freeCommandBuffer(cmd);
+    ImGui::SetCurrentContext(main);
+    ImGui::DestroyContext(second);
+
+    const std::vector<uint8_t> pixels = target.colorTexture().download();
+    ASSERT_EQ(pixels.size(), 32u * 32u * 4u);
+    auto at = [&](int x, int y)
+    {
+        return ucvec4(pixels[(y * 32 + x) * 4], pixels[(y * 32 + x) * 4 + 1], pixels[(y * 32 + x) * 4 + 2],
+                      pixels[(y * 32 + x) * 4 + 3]);
+    };
+    // Green in both RGBA and BGRA
+    EXPECT_EQ(at(16, 16), ucvec4(0, 255, 0, 255));
+    EXPECT_EQ(at(9, 22), ucvec4(0, 255, 0, 255));
+    EXPECT_EQ(at(28, 28), ucvec4(0, 0, 0, 0));
+    EXPECT_EQ(at(4, 16), ucvec4(0, 0, 0, 0));
+
+    // The window's frames are unaffected
+    TemplatedImage<ucvec4> result;
+    renderer->requestScreenshot([&](const TemplatedImage<ucvec4>& img) { result = img; });
+    window->renderFrames(1);
+    EXPECT_EQ(result.w, 64);
+
+    renderer->waitIdle();
+    imgui->removeTexture(green);
+    draw.reset();
+    target.destroy();
+    texture.destroy();
 }
 
 // Each renderer destroys the textures of its own ImGui context, whichever context is current (here none) when
