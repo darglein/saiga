@@ -9,6 +9,8 @@
 
 #include "saiga/vulkan/svulkan.h"
 
+#include <filesystem>
+
 namespace Saiga
 {
 namespace Vulkan
@@ -37,6 +39,13 @@ struct SAIGA_VULKAN_API VulkanParameters
     vk::Format offscreenFormat = vk::Format::eR8G8B8A8Unorm;
     // for {uniformBuffer,texture}
     std::array<uint32_t, 4> descriptorCounts = {4096, 4096, 4096, 4096};
+    /**
+     * The pipeline cache of the device is loaded from a file in this folder and written back to it when the device is
+     * destroyed, so that the next run of the application doesn't compile its pipelines again. Each GPU has its own
+     * file; the data of another driver version is ignored. Empty: the cache is kept only for the devices created later
+     * in the same process.
+     */
+    std::filesystem::path pipelineCacheDirectory;
 
 
 

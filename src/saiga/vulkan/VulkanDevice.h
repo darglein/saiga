@@ -82,7 +82,8 @@ SAIGA_VULKAN_API std::unique_ptr<VulkanDevice> createHeadlessVulkanDevice(
  * allocator, queues and command pools, descriptor pool, frame timeline; VulkanBase::destroyDeviceObjects), and they are
  * created again on the reuse. Objects a renderer leaked stay on the device until the pool is released: the validation
  * layer reports them then (releasePooledDevices, at exit) instead of when the renderer is destroyed. Windows with a
- * surface never reuse a device.
+ * surface and devices with a VulkanParameters::pipelineCacheDirectory (written when the device is destroyed) never
+ * reuse a device.
  */
 SAIGA_VULKAN_API void setHeadlessDeviceReuse(bool enable);
 SAIGA_VULKAN_API bool headlessDeviceReuse();

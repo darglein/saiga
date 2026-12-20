@@ -109,7 +109,7 @@ std::unique_ptr<VulkanDevice> createDevice(VulkanWindow* window, VulkanParameter
     parameters.physicalDeviceFeatures.drawIndirectFirstInstance = VK_TRUE;
 
     const bool headless   = !window || dynamic_cast<HeadlessWindow*>(window) != nullptr;
-    const bool reusable   = headlessDeviceReuse() && headless;
+    const bool reusable   = headlessDeviceReuse() && headless && parameters.pipelineCacheDirectory.empty();
     const std::string key = reusable ? deviceKey(parameters) : std::string();
     if (reusable)
     {

@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <fstream>
 #include <iostream>
+#include <random>
 
 namespace Saiga
 {
@@ -141,6 +142,25 @@ void saveFileBinary(const std::filesystem::path& file, const void* data, size_t 
     {
         std::cout << "Could not write " << file << std::endl;
     }
+}
+
+bool saveFileBinaryAtomic(const std::filesystem::path& file, const void* data, size_t size)
+{
+    std::filesystem::path temporary = file;
+    temporary += ".tmp" + std::to_string(std::random_device{}());
+    bool written;
+    {
+        std::ofstream stream(temporary, std::ios::binary | std::ios::trunc);
+        stream.write(static_cast<const char*>(data), std::streamsize(size));
+        // Closed before the check: a failing final flush is only seen then
+        stream.close();
+        written = !stream.fail();
+    }
+    std::error_code ec;
+    if (written) std::filesystem::rename(temporary, file, ec);
+    if (written && !ec) return true;
+    std::filesystem::remove(temporary, ec);
+    return false;
 }
 
 void removeWindowsLineEnding(std::string& line)

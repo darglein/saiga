@@ -6,6 +6,8 @@
 
 #include "Base.h"
 
+#include "saiga/core/util/file.h"
+#include "saiga/core/util/string_to_path.h"
 #include "saiga/core/util/table.h"
 #include "saiga/core/util/tostring.h"
 #include "saiga/vulkan/Instance.h"
@@ -19,6 +21,7 @@
 
 #include <array>
 #include <cstring>
+#include <fstream>
 #include <limits>
 #include <map>
 #include <mutex>
@@ -27,10 +30,10 @@ namespace Saiga
 {
 namespace Vulkan
 {
-// The pipeline cache data of the devices destroyed in this process, per physical device (vendor, device id and the
-// driver's pipelineCacheUUID): a device created later on the same physical device starts with the pipelines of the
-// previous ones (e.g. the tests, which create a device and the same pipelines per test). The driver checks the data's
-// header again and ignores data it cannot use.
+// The pipeline cache data of the devices without a VulkanParameters::pipelineCacheDirectory destroyed in this process,
+// per physical device (vendor, device id and the driver's pipelineCacheUUID): a device created later on the same
+// physical device starts with the pipelines of the previous ones (e.g. the tests, which create a device and the same
+// pipelines per test). The driver checks the data's header again and ignores data it cannot use.
 namespace
 {
 struct PipelineCacheStore
@@ -49,6 +52,42 @@ std::string pipelineCacheKey(vk::PhysicalDevice physicalDevice)
     std::string key(reinterpret_cast<const char*>(p.pipelineCacheUUID.data()), VK_UUID_SIZE);
     key += std::to_string(p.vendorID) + ":" + std::to_string(p.deviceID) + ":" + std::to_string(p.driverVersion);
     return key;
+}
+
+// One file per GPU, so that a device on another GPU doesn't replace the cache. A new driver replaces the file.
+std::filesystem::path pipelineCacheFile(const std::filesystem::path& directory, vk::PhysicalDevice physicalDevice)
+{
+    const auto properties = physicalDevice.getProperties();
+    return directory / ("pipeline_cache_" + std::to_string(properties.vendorID) + "_" +
+                        std::to_string(properties.deviceID) + ".bin");
+}
+
+// A cache file only grows: the entries of pipelines the application no longer creates stay in it. A larger file is
+// not loaded, so the next write starts it again with the pipelines of one run.
+constexpr std::streamoff maxPipelineCacheFileSize = 64 << 20;
+
+// The data of the file, if its header is that of the physical device. The driver has to check the header too, but not
+// every driver copes with the data of another device.
+std::vector<uint8_t> loadPipelineCacheFile(const std::filesystem::path& file, vk::PhysicalDevice physicalDevice)
+{
+    std::ifstream stream(file, std::ios::binary | std::ios::ate);
+    if (!stream) return {};
+    const std::streamoff size = stream.tellg();
+    if (size < std::streamoff(sizeof(VkPipelineCacheHeaderVersionOne)) || size > maxPipelineCacheFileSize) return {};
+    std::vector<uint8_t> data(static_cast<size_t>(size));
+    stream.seekg(0);
+    if (!stream.read(reinterpret_cast<char*>(data.data()), size)) return {};
+
+    // The header is stored least significant byte first, as the supported hosts store integers.
+    VkPipelineCacheHeaderVersionOne header;
+    std::memcpy(&header, data.data(), sizeof(header));
+    const auto properties = physicalDevice.getProperties();
+    const bool fits = header.headerSize == sizeof(header) &&
+                      header.headerVersion == VK_PIPELINE_CACHE_HEADER_VERSION_ONE &&
+                      header.vendorID == properties.vendorID && header.deviceID == properties.deviceID &&
+                      std::memcmp(header.pipelineCacheUUID, properties.pipelineCacheUUID.data(), VK_UUID_SIZE) == 0;
+    if (!fits) return {};
+    return data;
 }
 }  // namespace
 
@@ -122,10 +161,22 @@ void VulkanBase::destroy()
 
     if (pipelineCache)
     {
-        auto data   = device.getPipelineCacheData(pipelineCache);
-        auto& store = pipelineCacheStore();
-        std::lock_guard<std::mutex> lock(store.mutex);
-        store.data[pipelineCacheKey(physicalDevice)] = std::move(data);
+        auto data             = device.getPipelineCacheData(pipelineCache);
+        const auto& directory = m_parameters.pipelineCacheDirectory;
+        if (!directory.empty())
+        {
+            const auto file = pipelineCacheFile(directory, physicalDevice);
+            std::error_code ec;
+            std::filesystem::create_directories(directory, ec);
+            if (!File::saveFileBinaryAtomic(file, data.data(), data.size()))
+                LOG(WARNING) << "Could not write the pipeline cache " << path_to_string(file);
+        }
+        else
+        {
+            auto& store = pipelineCacheStore();
+            std::lock_guard<std::mutex> lock(store.mutex);
+            store.data[pipelineCacheKey(physicalDevice)] = std::move(data);
+        }
     }
     vkDestroyPipelineCache(device, pipelineCache, nullptr);
     pipelineCache = nullptr;
@@ -477,8 +528,8 @@ void VulkanBase::createLogicalDevice(VulkanParameters& parameters, vk::SurfaceKH
     deviceCreateInfo.enabledExtensionCount   = (uint32_t)deviceExtensions.size();
     deviceCreateInfo.ppEnabledExtensionNames = deviceExtensions.data();
 
-    device          = physicalDevice.createDevice(deviceCreateInfo);
-    enabledFeatures = featuresToEnable;
+    device               = physicalDevice.createDevice(deviceCreateInfo);
+    enabledFeatures      = featuresToEnable;
     cmdPushDescriptorSet = pushDescriptors ? reinterpret_cast<PFN_vkCmdPushDescriptorSetKHR>(vkGetDeviceProcAddr(
                                                  static_cast<VkDevice>(device), "vkCmdPushDescriptorSetKHR"))
                                            : nullptr;
@@ -486,6 +537,12 @@ void VulkanBase::createLogicalDevice(VulkanParameters& parameters, vk::SurfaceKH
 
     vk::PipelineCacheCreateInfo pipelineCacheCreateInfo = {};
     std::vector<uint8_t> initialCacheData;
+    if (!parameters.pipelineCacheDirectory.empty())
+    {
+        initialCacheData =
+            loadPipelineCacheFile(pipelineCacheFile(parameters.pipelineCacheDirectory, physicalDevice), physicalDevice);
+    }
+    else
     {
         auto& store = pipelineCacheStore();
         std::lock_guard<std::mutex> lock(store.mutex);
