@@ -172,6 +172,8 @@ struct SAIGA_VULKAN_API VulkanBase
     std::vector<vk::QueueFamilyProperties> queueFamilyProperties;
 
     vk::PipelineCache pipelineCache;
+    // The bytes of cache data the pipeline cache was created with (from the cache file or the cache of the process)
+    size_t pipelineCacheInitialSize = 0;
 
     /**
      * The main queue must be able to do Graphics and Compute (and Transfer).
@@ -270,6 +272,20 @@ struct SAIGA_VULKAN_API VulkanBase
     // The callbacks of the completed reads of readbacks() (if it was created)
     void pollReadbacks();
 };
+
+/**
+ * The pipeline cache file of the physical device in the folder (VulkanParameters::pipelineCacheDirectory). One file per
+ * GPU, so that a device on another GPU doesn't replace the cache; a new driver replaces the file.
+ */
+SAIGA_VULKAN_API std::filesystem::path pipelineCacheFile(const std::filesystem::path& directory,
+                                                         vk::PhysicalDevice physicalDevice);
+
+/**
+ * The data of a pipeline cache file, or nothing if its header is not that of the physical device or it is larger than
+ * 64 MiB. The driver has to check the header too, but not every driver copes with the data of another device.
+ */
+SAIGA_VULKAN_API std::vector<uint8_t> loadPipelineCacheFile(const std::filesystem::path& file,
+                                                            vk::PhysicalDevice physicalDevice);
 
 }  // namespace Vulkan
 }  // namespace Saiga

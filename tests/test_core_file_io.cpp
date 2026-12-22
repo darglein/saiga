@@ -71,6 +71,28 @@ TEST(FileIO, BinaryRoundtrip)
     EXPECT_EQ(File::loadFileBinary(dir / "data.bin"), data);
 }
 
+TEST(FileIO, BinaryAtomicReplacesTheFile)
+{
+    auto dir = TestDir();
+    WriteText(dir / "data.bin", "old");
+    std::vector<char> data(1000, 'x');
+    EXPECT_TRUE(File::saveFileBinaryAtomic(dir / "data.bin", data.data(), data.size()));
+    EXPECT_EQ(File::loadFileBinary(dir / "data.bin"), data);
+    // Only the file: the folder of the temporary file is gone.
+    EXPECT_EQ(std::distance(std::filesystem::directory_iterator(dir), std::filesystem::directory_iterator()), 1);
+}
+
+TEST(FileIO, BinaryAtomicKeepsTheFileOnFailure)
+{
+    auto dir = TestDir();
+    // A folder in place of the file: the rename fails.
+    std::filesystem::create_directories(dir / "data.bin" / "inside");
+    EXPECT_FALSE(File::saveFileBinaryAtomic(dir / "data.bin", "new", 3));
+    EXPECT_TRUE(std::filesystem::is_directory(dir / "data.bin" / "inside"));
+    EXPECT_FALSE(File::saveFileBinaryAtomic(dir / "missing" / "data.bin", "new", 3));
+    EXPECT_EQ(std::distance(std::filesystem::directory_iterator(dir), std::filesystem::directory_iterator()), 1);
+}
+
 TEST(FileIO, DirectoryGetFilesWithSymlink)
 {
     auto dir = TestDir();

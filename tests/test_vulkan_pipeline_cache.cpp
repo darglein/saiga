@@ -67,6 +67,7 @@ class VulkanPipelineCacheDirectory : public ::testing::Test
         auto& base       = device->base;
         properties       = base.physicalDevice.getProperties();
         auto initialData = base.device.getPipelineCacheData(base.pipelineCache);
+        initialSize      = base.pipelineCacheInitialSize;
 
         Vulkan::ComputePipeline pipeline;
         pipeline.init(base);
@@ -96,9 +97,18 @@ class VulkanPipelineCacheDirectory : public ::testing::Test
         return files[0];
     }
 
+    // What loadPipelineCacheFile gives a device on the same GPU (as createLogicalDevice does) for the file
+    static std::vector<uint8_t> loadedForDevice(const std::filesystem::path& file)
+    {
+        auto device = Vulkan::createHeadlessVulkanDevice();
+        return Vulkan::loadPipelineCacheFile(file, device->base.physicalDevice);
+    }
+
     std::filesystem::path directory;
     Vulkan::VulkanParameters parameters;
     vk::PhysicalDeviceProperties properties;
+    // VulkanBase::pipelineCacheInitialSize of the last device
+    size_t initialSize = 0;
 };
 
 TEST_F(VulkanPipelineCacheDirectory, IsWrittenWhenTheDeviceIsDestroyed)
@@ -111,8 +121,11 @@ TEST_F(VulkanPipelineCacheDirectory, SeedsTheNextDevice)
 {
     createPipelineOnDevice();
     const auto written = readFile(expectCacheOfDevice());
-    // The driver keeps what it loaded (some drivers write only the header).
+    // The file is given to the driver as written, also if the driver writes only the header.
+    EXPECT_EQ(loadedForDevice(expectCacheOfDevice()), written);
+    // The next device is created with it, and the driver keeps what it loaded.
     EXPECT_GE(createPipelineOnDevice().size(), written.size());
+    EXPECT_EQ(initialSize, written.size());
 }
 
 TEST_F(VulkanPipelineCacheDirectory, IgnoresTheDataOfAnotherDevice)
@@ -129,6 +142,9 @@ TEST_F(VulkanPipelineCacheDirectory, IgnoresTheDataOfAnotherDevice)
     std::ofstream(file, std::ios::binary)
         .write(reinterpret_cast<const char*>(foreign.data()), std::streamsize(foreign.size()));
 
+    // Rejected before it reaches the driver, then replaced by the cache of the device
+    EXPECT_TRUE(loadedForDevice(file).empty());
     EXPECT_LT(createPipelineOnDevice().size(), foreign.size());
+    EXPECT_EQ(initialSize, 0u);
     expectCacheOfDevice();
 }

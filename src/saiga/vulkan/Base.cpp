@@ -54,7 +54,11 @@ std::string pipelineCacheKey(vk::PhysicalDevice physicalDevice)
     return key;
 }
 
-// One file per GPU, so that a device on another GPU doesn't replace the cache. A new driver replaces the file.
+// A cache file only grows: the entries of pipelines the application no longer creates stay in it. A larger file is
+// not loaded, so the next write starts it again with the pipelines of one run.
+constexpr std::streamoff maxPipelineCacheFileSize = 64 << 20;
+}  // namespace
+
 std::filesystem::path pipelineCacheFile(const std::filesystem::path& directory, vk::PhysicalDevice physicalDevice)
 {
     const auto properties = physicalDevice.getProperties();
@@ -62,12 +66,6 @@ std::filesystem::path pipelineCacheFile(const std::filesystem::path& directory, 
                         std::to_string(properties.deviceID) + ".bin");
 }
 
-// A cache file only grows: the entries of pipelines the application no longer creates stay in it. A larger file is
-// not loaded, so the next write starts it again with the pipelines of one run.
-constexpr std::streamoff maxPipelineCacheFileSize = 64 << 20;
-
-// The data of the file, if its header is that of the physical device. The driver has to check the header too, but not
-// every driver copes with the data of another device.
 std::vector<uint8_t> loadPipelineCacheFile(const std::filesystem::path& file, vk::PhysicalDevice physicalDevice)
 {
     std::ifstream stream(file, std::ios::binary | std::ios::ate);
@@ -89,7 +87,6 @@ std::vector<uint8_t> loadPipelineCacheFile(const std::filesystem::path& file, vk
     if (!fits) return {};
     return data;
 }
-}  // namespace
 
 VulkanBase::VulkanBase()
 {
@@ -550,6 +547,7 @@ void VulkanBase::createLogicalDevice(VulkanParameters& parameters, vk::SurfaceKH
         if (it != store.data.end()) initialCacheData = it->second;
     }
     pipelineCacheCreateInfo.initialDataSize = initialCacheData.size();
+    pipelineCacheInitialSize                = initialCacheData.size();
     pipelineCacheCreateInfo.pInitialData    = initialCacheData.empty() ? nullptr : initialCacheData.data();
     pipelineCache                           = device.createPipelineCache(pipelineCacheCreateInfo);
     SAIGA_ASSERT(pipelineCache);

@@ -146,8 +146,20 @@ void saveFileBinary(const std::filesystem::path& file, const void* data, size_t 
 
 bool saveFileBinaryAtomic(const std::filesystem::path& file, const void* data, size_t size)
 {
-    std::filesystem::path temporary = file;
-    temporary += ".tmp" + std::to_string(std::random_device{}());
+    // The temporary file goes into a folder that this call creates: creating a folder fails if it exists, so two
+    // writers never share a temporary file, even if they draw the same name.
+    std::error_code ec;
+    std::filesystem::path folder;
+    std::random_device random;
+    for (int attempt = 0; attempt < 16 && folder.empty() && !ec; ++attempt)
+    {
+        std::filesystem::path candidate = file;
+        candidate += ".tmp" + std::to_string(random());
+        if (std::filesystem::create_directory(candidate, ec)) folder = candidate;
+    }
+    if (folder.empty()) return false;
+
+    const std::filesystem::path temporary = folder / file.filename();
     bool written;
     {
         std::ofstream stream(temporary, std::ios::binary | std::ios::trunc);
@@ -156,11 +168,10 @@ bool saveFileBinaryAtomic(const std::filesystem::path& file, const void* data, s
         stream.close();
         written = !stream.fail();
     }
-    std::error_code ec;
     if (written) std::filesystem::rename(temporary, file, ec);
-    if (written && !ec) return true;
-    std::filesystem::remove(temporary, ec);
-    return false;
+    const bool saved = written && !ec;
+    std::filesystem::remove_all(folder, ec);
+    return saved;
 }
 
 void removeWindowsLineEnding(std::string& line)
