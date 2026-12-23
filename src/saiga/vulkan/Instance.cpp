@@ -22,6 +22,16 @@ static std::string versionString(uint32_t version)
            std::to_string(VK_API_VERSION_PATCH(version));
 }
 
+static bool hasInstanceExtension(const std::string& name)
+{
+    auto prop = vk::enumerateInstanceExtensionProperties();
+    for (auto l : prop)
+    {
+        if (std::string(l.extensionName.data()) == name) return true;
+    }
+    return false;
+}
+
 void Instance::destroy()
 {
     if (instance)
@@ -56,6 +66,18 @@ void Instance::create(const std::vector<std::string>& _instanceExtensions, bool 
 
     vk::InstanceCreateInfo instanceCreateInfo;
     instanceCreateInfo.pApplicationInfo = &appInfo;
+
+#ifdef VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME
+    if (hasExtension(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME))
+    {
+        if (std::find(instanceExtensions.begin(), instanceExtensions.end(),
+                      VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME) == instanceExtensions.end())
+        {
+            instanceExtensions.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+        }
+        instanceCreateInfo.flags |= vk::InstanceCreateFlagBits::eEnumeratePortabilityKHR;
+    }
+#endif
 
     if (enableValidation)
     {
@@ -161,7 +183,17 @@ bool Instance::checkSuitableDevice()
         appInfo.apiVersion = SAIGA_VULKAN_API_VERSION;
         vk::InstanceCreateInfo instanceCreateInfo;
         instanceCreateInfo.pApplicationInfo = &appInfo;
-        vk::Instance instance               = vk::createInstance(instanceCreateInfo);
+        std::vector<const char*> probeExtensions;
+#ifdef VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME
+        if (hasInstanceExtension(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME))
+        {
+            probeExtensions.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+            instanceCreateInfo.flags |= vk::InstanceCreateFlagBits::eEnumeratePortabilityKHR;
+        }
+#endif
+        instanceCreateInfo.enabledExtensionCount   = static_cast<uint32_t>(probeExtensions.size());
+        instanceCreateInfo.ppEnabledExtensionNames = probeExtensions.data();
+        vk::Instance instance                      = vk::createInstance(instanceCreateInfo);
 
         bool found = false;
         try
@@ -234,12 +266,7 @@ bool Instance::hasLayer(const std::string& name)
 
 bool Instance::hasExtension(const std::string& name)
 {
-    auto prop = vk::enumerateInstanceExtensionProperties();
-    for (auto l : prop)
-    {
-        if (std::string(l.extensionName.data()) == name) return true;
-    }
-    return false;
+    return hasInstanceExtension(name);
 }
 
 }  // namespace Vulkan
