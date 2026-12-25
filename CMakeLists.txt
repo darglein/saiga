@@ -319,10 +319,12 @@ endif ()
 ############# INSTALL ###############
 
 #install config file to share/
-install(
-        FILES "${SAIGA_CONFIG_CMAKE_FILE}" "${SAIGA_VERSION_CMAKE_FILE}"
-        DESTINATION ${INSTALL_SHARE}
-)
+if (NOT SAIGA_NO_INSTALL)
+    install(
+            FILES "${SAIGA_CONFIG_CMAKE_FILE}" "${SAIGA_VERSION_CMAKE_FILE}"
+            DESTINATION ${INSTALL_SHARE}
+    )
+endif ()
 
 #install buildconfig include/
 install(

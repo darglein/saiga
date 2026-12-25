@@ -4,10 +4,6 @@
  * See LICENSE file for more information.
  */
 
-#ifndef VK_ENABLE_BETA_EXTENSIONS
-#    define VK_ENABLE_BETA_EXTENSIONS
-#endif
-
 #include "Base.h"
 
 #include "saiga/core/util/table.h"

@@ -87,16 +87,21 @@ static size_t getUsedSystemMemory()
 #elif defined(__APPLE__) && defined(__MACH__)
     vm_size_t page_size = 0;
     mach_port_t host    = mach_host_self();
-    vm_statistics64_data_t vm_stats;
-    mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
-    if (host_page_size(host, &page_size) == KERN_SUCCESS &&
-        host_statistics64(host, HOST_VM_INFO64, reinterpret_cast<host_info64_t>(&vm_stats), &count) == KERN_SUCCESS)
+    size_t used_bytes   = 0;
+    if (host != MACH_PORT_NULL)
     {
-        size_t used_pages = static_cast<size_t>(vm_stats.active_count) + static_cast<size_t>(vm_stats.wire_count) +
-                            static_cast<size_t>(vm_stats.compressor_page_count);
-        return used_pages * static_cast<size_t>(page_size);
+        vm_statistics64_data_t vm_stats;
+        mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+        if (host_page_size(host, &page_size) == KERN_SUCCESS &&
+            host_statistics64(host, HOST_VM_INFO64, reinterpret_cast<host_info64_t>(&vm_stats), &count) == KERN_SUCCESS)
+        {
+            size_t used_pages = static_cast<size_t>(vm_stats.active_count) + static_cast<size_t>(vm_stats.wire_count) +
+                                static_cast<size_t>(vm_stats.compressor_page_count);
+            used_bytes = used_pages * static_cast<size_t>(page_size);
+        }
+        mach_port_deallocate(mach_task_self(), host);
     }
-    return 0;
+    return used_bytes;
 #elif defined(__linux__) || defined(__linux) || defined(linux) || defined(__gnu_linux__)
     std::ifstream proc_meminfo("/proc/meminfo");
     if (proc_meminfo.good())
