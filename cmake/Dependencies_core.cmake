@@ -65,6 +65,10 @@ if (SAIGA_OPENMP)
         endif ()
     endif ()
 endif ()
+if (NOT SAIGA_USE_OPENMP AND SAIGA_CXX_FLAGS_GNU)
+    # Without -fopenmp, GCC/Clang warn on #pragma omp under -Wall (which fails SAIGA_WARNINGS_AS_ERRORS builds)
+    list(APPEND SAIGA_CXX_FLAGS "-Wno-unknown-pragmas")
+endif ()
 
 
 #dbghelp for crash.cpp
