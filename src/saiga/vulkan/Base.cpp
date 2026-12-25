@@ -426,12 +426,19 @@ void VulkanBase::createLogicalDevice(VulkanParameters& parameters, vk::SurfaceKH
     {
         deviceExtensions.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
     }
-    pushDescriptors = false;
+    pushDescriptors            = false;
+    bool hasPortabilitySubset  = false;
     for (const auto& extension : physicalDevice.enumerateDeviceExtensionProperties())
+    {
         if (std::strcmp(extension.extensionName, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME) == 0) pushDescriptors = true;
+        if (std::strcmp(extension.extensionName, "VK_KHR_portability_subset") == 0) hasPortabilitySubset = true;
+    }
     if (pushDescriptors && std::none_of(deviceExtensions.begin(), deviceExtensions.end(), [](const char* e)
                                         { return std::strcmp(e, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME) == 0; }))
         deviceExtensions.push_back(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
+    if (hasPortabilitySubset && std::none_of(deviceExtensions.begin(), deviceExtensions.end(),
+                                             [](const char* e) { return std::strcmp(e, "VK_KHR_portability_subset") == 0; }))
+        deviceExtensions.push_back("VK_KHR_portability_subset");
 
     // Core features: enable the requested ones that are available.
     auto featuresToEnable  = parameters.physicalDeviceFeatures;
@@ -468,6 +475,20 @@ void VulkanBase::createLogicalDevice(VulkanParameters& parameters, vk::SurfaceKH
     features.get<vk::PhysicalDeviceVulkan13Features>().shaderDemoteToHelperInvocation = VK_TRUE;
     // SPIR-V 1.6 compiles local_size_x_id (specialized workgroup sizes) to LocalSizeId, which needs maintenance4
     features.get<vk::PhysicalDeviceVulkan13Features>().maintenance4 = VK_TRUE;
+
+#ifdef VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME
+    VkPhysicalDevicePortabilitySubsetFeaturesKHR portabilityFeatures{};
+    if (hasPortabilitySubset)
+    {
+        portabilityFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PORTABILITY_SUBSET_FEATURES_KHR;
+        VkPhysicalDeviceFeatures2 queryFeatures{};
+        queryFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+        queryFeatures.pNext = &portabilityFeatures;
+        vkGetPhysicalDeviceFeatures2(static_cast<VkPhysicalDevice>(physicalDevice), &queryFeatures);
+        portabilityFeatures.pNext                                = nullptr;
+        features.get<vk::PhysicalDeviceVulkan13Features>().pNext = &portabilityFeatures;
+    }
+#endif
 
     vk::DeviceCreateInfo deviceCreateInfo    = {};
     deviceCreateInfo.pNext                   = &features.get<vk::PhysicalDeviceFeatures2>();

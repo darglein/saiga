@@ -13,7 +13,9 @@
 
 
 #elif defined(__unix__) || defined(__unix) || defined(unix) || (defined(__APPLE__) && defined(__MACH__))
-#    include "sys/sysinfo.h"
+#    if defined(__linux__) || defined(__linux) || defined(linux) || defined(__gnu_linux__)
+#        include "sys/sysinfo.h"
+#    endif
 #    include "sys/types.h"
 
 #    include <sys/resource.h>
@@ -60,7 +62,7 @@ static size_t getMaxSystemMemory()
 }
 
 
-#if !defined(_WIN32)
+#if defined(__linux__) || defined(__linux) || defined(linux) || defined(__gnu_linux__)
 // Returns the value of 'target' in /proc/meminfo in bytes or -1 if it is missing.
 inline long long get_val(const std::string& target, const std::string& content)
 {
@@ -82,7 +84,25 @@ static size_t getUsedSystemMemory()
     status.dwLength = sizeof(status);
     GlobalMemoryStatusEx(&status);
     return status.ullTotalPhys - status.ullAvailPhys;
-#else
+#elif defined(__APPLE__) && defined(__MACH__)
+    vm_size_t page_size = 0;
+    mach_port_t host    = mach_host_self();
+    size_t used_bytes   = 0;
+    if (host != MACH_PORT_NULL)
+    {
+        vm_statistics64_data_t vm_stats;
+        mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+        if (host_page_size(host, &page_size) == KERN_SUCCESS &&
+            host_statistics64(host, HOST_VM_INFO64, reinterpret_cast<host_info64_t>(&vm_stats), &count) == KERN_SUCCESS)
+        {
+            size_t used_pages = static_cast<size_t>(vm_stats.active_count) + static_cast<size_t>(vm_stats.wire_count) +
+                                static_cast<size_t>(vm_stats.compressor_page_count);
+            used_bytes = used_pages * static_cast<size_t>(page_size);
+        }
+        mach_port_deallocate(mach_task_self(), host);
+    }
+    return used_bytes;
+#elif defined(__linux__) || defined(__linux) || defined(linux) || defined(__gnu_linux__)
     std::ifstream proc_meminfo("/proc/meminfo");
     if (proc_meminfo.good())
     {
@@ -100,7 +120,8 @@ static size_t getUsedSystemMemory()
     // Multiply in next statement to avoid int overflow on right hand side...
     physMemUsed *= memInfo.mem_unit;
     return physMemUsed;
-
+#else
+    return 0;
 #endif
 }
 /**

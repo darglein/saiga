@@ -160,6 +160,7 @@ if (SAIGA_WITH_ASSIMP)
 
     set(ASSIMP_BUILD_TESTS OFF CACHE INTERNAL "")
     set(ASSIMP_BUILD_ASSIMP_TOOLS OFF CACHE INTERNAL "")
+    set(ASSIMP_WARNINGS_AS_ERRORS OFF CACHE INTERNAL "")
 
     add_subdirectory(assimp)
     # assimp compiles only its C++ code with -fvisibility=hidden. Its bundled C libraries (kuba zip, miniz) would
