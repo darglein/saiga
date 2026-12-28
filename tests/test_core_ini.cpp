@@ -25,6 +25,7 @@ struct TestParams : public Saiga::ParamsBase
     {
         SAIGA_PARAM(d);
         SAIGA_PARAM(i64);
+        SAIGA_PARAM(i);
         SAIGA_PARAM_LIST(v, ' ');
         SAIGA_PARAM_LIST(dl, ',');
         SAIGA_PARAM_LIST(il, ',');
@@ -39,6 +40,7 @@ struct TestParams : public Saiga::ParamsBase
 
     double d               = 0.1;
     int64_t i64            = 5000000000;
+    int i                  = 7;
     Vec3 v                 = Vec3(0.1, 1.0 / 3.0, -2e-17);
     std::vector<double> dl = {0.2, 1e300, -3.5};
     std::vector<int> il    = {1, -2, 3};
@@ -215,6 +217,25 @@ TEST(Ini, InvalidValuesThrow)
     catch (const std::runtime_error& e)
     {
         EXPECT_NE(std::string(e.what()).find("[TestParams] v"), std::string::npos) << e.what();
+    }
+}
+
+// A value that does not fit into an int must not wrap to another valid one.
+TEST(Ini, IntRange)
+{
+    auto file = TestFile("int_range.ini");
+    TestParams p;
+
+    for (const char* value : {"2147483647", "-2147483648"})
+    {
+        WriteText(file, std::string("[TestParams]\ni = ") + value + "\n");
+        p.Load(file);
+        EXPECT_EQ(std::to_string(p.i), value);
+    }
+    for (const char* value : {"2147483648", "-2147483649", "4294967301", "0x100000005"})
+    {
+        WriteText(file, std::string("[TestParams]\ni = ") + value + "\n");
+        EXPECT_THROW(p.Load(file), std::runtime_error) << value;
     }
 }
 

@@ -131,11 +131,16 @@ inline int64_t ReadWriteIni(Saiga::SimpleIni& ini, int64_t variable, std::string
                           comment.length() == 0 ? nullptr : comment.c_str());
 }
 
-inline int64_t ReadWriteIni(Saiga::SimpleIni& ini, int variable, std::string section, std::string variable_name,
-                            std::string comment)
+inline int ReadWriteIni(Saiga::SimpleIni& ini, int variable, std::string section, std::string variable_name,
+                        std::string comment)
 {
-    return ini.GetAddLong(section.c_str(), variable_name.c_str(), variable,
-                          comment.length() == 0 ? nullptr : comment.c_str());
+    const int64_t value = ini.GetAddLong(section.c_str(), variable_name.c_str(), variable,
+                                         comment.length() == 0 ? nullptr : comment.c_str());
+    if (value < std::numeric_limits<int>::min() || value > std::numeric_limits<int>::max())
+    {
+        throw std::runtime_error("Invalid value '" + std::to_string(value) + "' in [" + section + "] " + variable_name);
+    }
+    return int(value);
 }
 
 // template <>
