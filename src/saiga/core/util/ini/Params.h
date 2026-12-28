@@ -15,6 +15,11 @@
 
 #include "ini.h"
 
+#include <cmath>
+#include <limits>
+
+#include <type_traits>
+
 
 namespace Saiga
 {
@@ -87,6 +92,12 @@ struct ApplicationParamIterator
                     {
                         double v;
                         if (!Saiga::ParseNumber(result[i * _Cols + j], v)) return false;
+                        if constexpr (std::is_integral_v<_Scalar>)
+                        {
+                            // 2^digits is max + 1, exact as double. Also false for nan.
+                            const double bound = std::ldexp(1.0, std::numeric_limits<_Scalar>::digits);
+                            if (!(v < bound && v >= (std::is_signed_v<_Scalar> ? -bound : 0.0))) return false;
+                        }
                         tmp(i, j) = _Scalar(v);
                     }
                 }
