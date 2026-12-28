@@ -27,6 +27,7 @@ struct TestParams : public Saiga::ParamsBase
         SAIGA_PARAM(i64);
         SAIGA_PARAM(i);
         SAIGA_PARAM_LIST(v, ' ');
+        SAIGA_PARAM_LIST(iv, ' ');
         SAIGA_PARAM_LIST(dl, ',');
         SAIGA_PARAM_LIST(il, ',');
         SAIGA_PARAM_LIST(q, ' ');
@@ -41,6 +42,7 @@ struct TestParams : public Saiga::ParamsBase
     double d               = 0.1;
     int64_t i64            = 5000000000;
     int i                  = 7;
+    ivec2 iv               = ivec2(1, 2);
     Vec3 v                 = Vec3(0.1, 1.0 / 3.0, -2e-17);
     std::vector<double> dl = {0.2, 1e300, -3.5};
     std::vector<int> il    = {1, -2, 3};
@@ -276,5 +278,19 @@ TEST(Ini, CommandLineMatrix)
         p.Load(app);
         const char* argv[] = {"test", "--TestParams.v", "1", "x", "3"};
         EXPECT_THROW(app.parse(5, argv), CLI::ParseError);
+    }
+    {
+        CLI::App app;
+        p.Load(app);
+        const char* argv[] = {"test", "--TestParams.iv", "2147483647", "-2147483648"};
+        EXPECT_NO_THROW(app.parse(4, argv));
+        EXPECT_EQ(p.iv, ivec2(2147483647, -2147483647 - 1));
+    }
+    for (const char* value : {"2147483648", "-2147483649", "4294967301", "nan"})
+    {
+        CLI::App app;
+        p.Load(app);
+        const char* argv[] = {"test", "--TestParams.iv", value, "2"};
+        EXPECT_THROW(app.parse(4, argv), CLI::ParseError) << value;
     }
 }
