@@ -28,7 +28,9 @@
 #    include <stdio.h>
 #    include <stdlib.h>
 #    include <string.h>
-#    include <ucontext.h>
+#    if defined(__unix__)
+#        include <ucontext.h>
+#    endif
 #    include <unistd.h>
 #endif
 #include "internal/noGraphicsAPI.h"

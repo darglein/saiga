@@ -198,7 +198,7 @@ void LocalLights::writeRecords(uint32_t frameIndex)
     const size_t bytes = kHeaderBytes + std::max<size_t>(records.size(), 1) * sizeof(GpuLight);
     if (buf.size() < bytes)
     {
-        buf.createBuffer(*base, std::max(bytes, 2 * buf.size()), vk::BufferUsageFlagBits::eStorageBuffer,
+        buf.createBuffer(*base, std::max<vk::DeviceSize>(bytes, 2 * buf.size()), vk::BufferUsageFlagBits::eStorageBuffer,
                          vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
     }
     auto* dst                = static_cast<uint8_t*>(buf.getMappedPointer());

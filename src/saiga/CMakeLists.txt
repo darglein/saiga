@@ -31,10 +31,11 @@ if(MODULE_CUDA)
 endif()
 
 
-install(
-    EXPORT ${LIB_EXPORT}
-    FILE SaigaTargets.cmake
-    NAMESPACE Saiga::
-    DESTINATION ${INSTALL_SHARE}
-
-    )
+if(NOT SAIGA_NO_INSTALL)
+    install(
+        EXPORT ${LIB_EXPORT}
+        FILE SaigaTargets.cmake
+        NAMESPACE Saiga::
+        DESTINATION ${INSTALL_SHARE}
+        )
+endif()

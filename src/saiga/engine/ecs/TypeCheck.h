@@ -24,11 +24,20 @@ namespace Engine
  */
 inline bool isRegisteredType(const std::type_info& registered, const std::type_info& t)
 {
+    if (&registered == &t) return true;
+#ifdef __APPLE__
+    // On Apple ARM64 (libc++), std::type_info::operator== compares pointers for hidden-visibility types, which fails
+    // across shared library boundaries (libsaiga_engine.dylib vs executables). Compare the mangled names instead,
+    // while still rejecting distinct unnamed-namespace types (_GLOBAL__N_) from different translation units.
+    if (std::strstr(t.name(), "_GLOBAL__N_")) return false;
+    return std::strcmp(registered.name(), t.name()) == 0;
+#else
     if (!(registered == t)) return false;
-#ifndef _MSC_VER
+#    ifndef _MSC_VER
     if (std::strstr(t.name(), "_GLOBAL__N_")) return &registered == &t;
-#endif
+#    endif
     return true;
+#endif
 }
 
 }  // namespace Engine
